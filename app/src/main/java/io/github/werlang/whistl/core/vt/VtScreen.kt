@@ -61,7 +61,9 @@ class VtScreen(cols: Int, rows: Int, private val engine: VtEngine) {
     }
 
     /**
-     * The screen as it is now: up to [historyLines] lines of history, then the screen rows, with the cursor.
+     * The screen as it is now: up to [historyLines] lines of history, then the screen rows, with the cursor. While the program
+     * is on the alternate screen the frame carries its screen rows only: the main screen's history is kept by the engine but
+     * hidden until the program comes back, so the frame has nothing above the program's own screen.
      *
      * @param historyLines the most history lines to include, the newest kept.
      * @return the frame.
@@ -70,8 +72,11 @@ class VtScreen(cols: Int, rows: Int, private val engine: VtEngine) {
     fun frame(historyLines: Int = SHOWN_HISTORY_LINES): TerminalFrame {
         val snapshot = engine.snapshot(historyLines)
         val history = snapshot.history
-        val lines = ArrayList<List<CellRun>>(history.size + snapshot.rows.size)
-        for (row in history) lines += lineRuns.getOrPut(row) { runs(row, cursorCol = -1) }
+        // A full-screen program draws over the whole terminal: the main screen's scrollback is not part of its view. The
+        // converted history lines stay in the cache, so leaving the alternate screen does not convert them again.
+        val shownHistory = if (snapshot.alternateScreen) emptyList() else history
+        val lines = ArrayList<List<CellRun>>(shownHistory.size + snapshot.rows.size)
+        for (row in shownHistory) lines += lineRuns.getOrPut(row) { runs(row, cursorCol = -1) }
         val keep: MutableSet<VtRow> = Collections.newSetFromMap(IdentityHashMap())
         keep.addAll(history)
         lineRuns.keys.retainAll(keep)

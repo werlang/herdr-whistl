@@ -63,6 +63,7 @@ class JohnanEngine(cols: Int, rows: Int, maxScrollback: Int) : VtEngine {
             cursorRow = state.cursorRow,
             cursorCol = state.cursorCol,
             cursorVisible = state.cursorVisible,
+            alternateScreen = emulator.getScreenBuffer().isUsingAlternateScreen(),
         )
     }
 

@@ -62,6 +62,9 @@ class VtRow(val cells: List<VtCell>)
  * @property cursorRow the cursor's row on the screen.
  * @property cursorCol the cursor's column.
  * @property cursorVisible whether the program has the cursor shown.
+ * @property alternateScreen whether the program is drawing on the alternate screen (htop, vim, Claude Code). Its main screen
+ *   and its scrollback are kept by the engine but are not part of what the program shows: the screen hides them until the
+ *   program leaves the alternate screen.
  */
 class VtSnapshot(
     val history: List<VtRow>,
@@ -69,6 +72,7 @@ class VtSnapshot(
     val cursorRow: Int,
     val cursorCol: Int,
     val cursorVisible: Boolean,
+    val alternateScreen: Boolean = false,
 )
 
 /**

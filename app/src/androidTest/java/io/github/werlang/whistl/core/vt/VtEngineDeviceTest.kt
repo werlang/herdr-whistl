@@ -123,6 +123,35 @@ class VtEngineDeviceTest {
     }
 
     /**
+     * The alternate screen is reported by the engine (SPEC §2.5): a main screen with more lines than rows, then
+     * `ESC [ ? 1049 h` while a program draws, then `ESC [ ? 1049 l`. The engine says which screen is up, the frame carries only
+     * the program's rows during the alternate screen, and the main history is back when it is left.
+     */
+    @Test
+    fun theAlternateScreenIsReportedAndHidesTheMainHistory() {
+        val engine = JohnanEngine(cols = 80, rows = 6, maxScrollback = VtScreen.MAX_SCROLLBACK)
+        val vt = VtScreen(80, 6, engine)
+        for (n in 0 until 20) vt.write("shell %02d\r\n".format(n).toByteArray())
+        val before = vt.frame()
+        assertTrue("the main screen has history", before.hasHistory)
+
+        vt.write("\u001b[?1049h".toByteArray())
+        vt.write("program 0\r\nprogram 1".toByteArray())
+        assertTrue("the engine reports the alternate screen", engine.snapshot(VtScreen.SHOWN_HISTORY_LINES).alternateScreen)
+        val during = vt.frame()
+        assertEquals("only the program rows are carried", 6, during.lines.size)
+        assertEquals(0, during.screenStart)
+        assertFalse(during.hasHistory)
+        assertFalse("no shell line is drawn", during.plainText().contains("shell 00"))
+
+        vt.write("\u001b[?1049l".toByteArray())
+        assertFalse("the engine reports the main screen", engine.snapshot(VtScreen.SHOWN_HISTORY_LINES).alternateScreen)
+        val after = vt.frame()
+        assertTrue("the main history is back", after.hasHistory)
+        assertTrue("the old shell lines are back", after.plainText().contains("shell 00"))
+    }
+
+    /**
      * Output that outruns the redraw: 300 KiB of numbered lines, written in pieces, with the emulator keeping 2000 lines of history. The
      * history and the screen hold consecutive lines, each exactly as written, and the newest line is on the screen.
      */
