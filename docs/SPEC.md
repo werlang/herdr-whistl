@@ -164,34 +164,57 @@ and the label **New agent**.
    core refused it. With no agent anywhere, the empty list says how to start the
    first one — connect a machine, open a space and start one there — unlike an
    empty filter, which says "No agents with this status."
-5. **Agent** — a tmux-like **terminal only**, no chat UI: full-height monospace
-   screen, a one-line status bar `[machine] space · agent    status`, where the
-   pair is `space / tab` from the Herdr document (never the dynamic title), then a
-   horizontally scrolling **shortcut key bar**, then a text field + Send.
-   The screen is the terminal's own: its bytes come from a framed stream
-   (`terminal.attach`, §5.1) into a VT emulator, and the screen draws the
-   emulator's cells on a Canvas. Colour (16, 256 and 24-bit), bold, italic,
-   underline, strike-through, dim, inverse, the cursor and the alternate screen
-   (htop, vim) are drawn as the program sent them. The pane is measured in cells
-   and the core is told the size with a RESIZE frame (§5.1). While the IME is
-   visible the font is 85% of the chosen size, and the cell metrics are derived
-   from it, so the shorter pane reports more rows to the core and the TUI
-   reflows instead of scrolling off the top. Each line is also
-   a node of its own, so a screen reader moves line by line (phase 7 r6).
-   Output that outruns the redraw never shows half an update: every frame is one
-   state of the emulator, redrawn at most every 33 ms. `Ctrl` is a sticky
-   modifier: armed, the next bar key is sent with Ctrl (`ctrl+<key>`).
-   With Ctrl armed and the field empty, one typed letter is sent as its Ctrl
-   combination (`s` → `ctrl+s`), is not inserted, and Ctrl disarms; a digit or
-   punctuation is inserted and Ctrl stays armed; typing into a field that has
-   text, or a paste or IME commit of more than one character, inserts and keeps
-   Ctrl armed (phase 7 r9, user decision). Send never applies Ctrl: the text
-   goes out plainly and clears the latch (phase 7 r5 amendment U3). Menu: the
-   same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close &
-   Remove, Rename, Pin/Unpin, Check limits — with the agent's name and address
-   at the top. Close & Remove asks inside the sheet, then closes the screen.
-   Dismissing the sheet also drops the question or the rename field, so it
-   reopens on the actions.
+5. **Agent** — a tmux-like **terminal**, with a **Terminal / Chat** switch; Terminal is the default. The
+   switch is a native segmented control under the header and changes only the surface: the terminal stream stays
+   attached while Chat shows, so toggling back keeps the emulator's canvas, cursor, alternate screen, scrollback,
+   pane size, scroll position and IME state, and restores the input row's line-by-line semantics. Terminal mode is
+   otherwise the screen described below: a full-height monospace screen, a one-line status bar
+   `[machine] space · agent    status`, where the pair is `space / tab` from the Herdr document (never the dynamic
+   title), then a horizontally scrolling **shortcut key bar**, then a text field + Send. The screen is the
+   terminal's own: its bytes come from a framed stream (`terminal.attach`, §5.1) into a VT emulator, and the screen
+   draws the emulator's cells on a Canvas. Colour (16, 256 and 24-bit), bold, italic, underline, strike-through,
+   dim, inverse, the cursor and the alternate screen (htop, vim) are drawn as the program sent them. The pane is
+   measured in cells and the core is told the size with a RESIZE frame (§5.1). While the IME is visible the font is
+   85% of the chosen size, and the cell metrics are derived from it, so the shorter pane reports more rows to the
+   core and the TUI reflows instead of scrolling off the top. Each line is also a node of its own, so a screen
+   reader moves line by line (phase 7 r6). Output that outruns the redraw never shows half an update: every frame is
+   one state of the emulator, redrawn at most every 33 ms. `Ctrl` is a sticky modifier: armed, the next bar key is
+   sent with Ctrl (`ctrl+<key>`).
+   With Ctrl armed and the field empty, one typed letter is sent as its Ctrl combination (`s` → `ctrl+s`), is not
+   inserted, and Ctrl disarms; a digit or punctuation is inserted and Ctrl stays armed; typing into a field that has
+   text, or a paste or IME commit of more than one character, inserts and keeps Ctrl armed (phase 7 r9, user
+   decision). Send never applies Ctrl: the text goes out plainly and clears the latch (phase 7 r5 amendment U3).
+   The key bar and the terminal-only gestures belong to Terminal; the composer is shared, and both surfaces show it
+   (Send goes through `terminal.send`; a long press presses the text as keys).
+   **Chat** shows the harness's own JSONL transcript, never a parse of the terminal screen, when a registered harness
+   adapter recognises the agent (Claude Code first; the adapter seam leaves room for Codex). It shows the user turns,
+   the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the
+   harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
+   a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
+   tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
+   assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
+   monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
+   output stays monospace and collapsed until opened. An agent whose harness no adapter recognises disables the Chat
+   segment and shows the reason under the switch ("Chat is available for Claude Code agents"). The transcript is
+   read-only: nothing is written, installed or left behind on the machine.
+   A backward page keeps the first visible message in place, and the view follows new messages only while it is at
+   the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
+   a paged mode that keeps its pages (up to 3 MiB and 600 items, then appends pause) and offers Jump to latest. The
+   status banner is fixed above the list, so a failure and its Retry stay visible at any scroll position. Chat is
+   polled immediately and then about
+   every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
+   read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
+   foreground PID or adapter support changes, or when a connection comes back; a status, turn or title change that
+   leaves those alone never wakes it. Each read is single-flight with a bounded timeout, and a late result is
+   discarded when the mode or target changes; a turn change alone does not discard it. A failed read backs off to 6,
+   12 and 24 seconds and then every 30 seconds, and a successful read or Retry resets it to 3 seconds. The states are
+   distinct: unsupported harness, waiting for metadata, waiting for the transcript, offline, connecting, read error
+   (with Retry), a machine without `base64` (its own message, no Retry), and finished; a session change shows a
+   transient notice, and earlier pagination has its own loading and retry states. The session and its JSONL file are
+   resolved and read by the fixed `machine.exec` command described in §5.
+   Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
+   Check limits — with the agent's name and address at the top. Close & Remove asks inside the sheet, then closes the
+   screen. Dismissing the sheet also drops the question or the rename field, so it reopens on the actions.
    The status lives only in the status bar, never repeated in the header: the
    header holds the back arrow, the name and address, the agent options, and —
    while the machine can be retried — Reconnect.
@@ -309,13 +332,18 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
 - `events.subscribe {labels?}` → result `{seq, terminals:[Terminal]}` snapshot,
   then notifications `{"method":"event","params":{type, terminal, seq, data}}`
   with `type` ∈ created, lost, restarted, keep, finished, removed, status,
-  turn, title, labels, size, doc; `heartbeat` every 15 s; `missed` + new
+  turn, title, labels, size, foreground, doc; `heartbeat` every 15 s; `missed` + new
   snapshot if the subscriber fell behind. No heartbeat for 40 s ⇒ connection dead.
   A failed subscription on a connected machine is retried on the same connection,
   with a backoff from 1 s doubling to 30 s; the backoff resets only after the
   subscription has stayed up for 30 s. When the machine leaves `Connected`, its
   agents leave the list and a pending retry is cancelled (phase 7 r8).
 - `terminal.list {labels?, all?}` → `{terminals, machines, hidden_finished}`.
+- Each terminal may carry an optional `foreground` object `{argv, cwd, name, pid}` (observed; see
+  `docs/event-shapes.md`). `terminal.list`, the events snapshot, a `created` event and the `foreground` event all
+  decode it tolerantly; a partial `foreground` event keeps the fields it omits and an explicit `null` clears one.
+  `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
+  The chat reads the foreground PID from this object; it never polls a separate target just to repair it.
 - `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
@@ -332,6 +360,27 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `terminal_list_agent_status.json`.
 - `terminal.send {terminal, text}` pastes text and presses Enter.
 - `terminal.keys {terminal, keys:["ctrl+c","up","enter","esc","tab",…]}`.
+- **Chat transcript (`machine.exec`, read-only).** Claude Code writes `~/.claude/sessions/<pid>.json`
+  (`sessionId`, `cwd`) and `~/.claude/projects/<dir>/<sessionId>.jsonl`, where `<dir>` is the cwd with every ASCII
+  non-alphanumeric replaced by `-`. One fixed POSIX `sh` script, passed from the app's assets as the body of
+  `sh -c`, does all the work:
+  `sh -c <asset> whistl-chat <pid> <relPath> <offset> <maxBytes> <scanSid> [<endOffset>]`. Every value is a
+  positional argument, never interpolated. Its stdout is ASCII sections: `@whistl-chat 1`; `@meta` (the session
+  metadata, at most 64 KiB, base64) or `@nometa`; `@file missing`, `@file direct` or `@file found <dir>`; `@size <n>`
+  and `@start <n>` when a file was used; `@data` (followed by its base64 bytes when the window is non-empty);
+  `@end`; or `@error nobase64` / `@error nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc` and
+  `base64`, and the transcript bytes are capped at 256 KiB per read. The app validates the session id and project
+  directory, tries the direct path whenever the metadata names a cwd, and scans `~/.claude/projects/*` only while
+  the direct path is not confirmed and a previous miss is older than 10 s. A refresh runs at most two `machine.exec`
+  calls (a metadata probe plus the tail on a first round, session change or truncation; one in the steady state).
+  A result the core flags `truncated`, or one that timed out, is a read error, and the items already loaded stay in the
+  feed. Nothing is written on the machine: no `hc get` subprocess, remote temporary file, daemon or extra polling is
+  used. The reader keeps a partial line, resets on a new session id or a smaller
+  file, skips a line larger than one read, keeps about 200 normalized items and at most 1 MiB of loaded lines, and
+  derives every item id from its line's byte offset and the item's index inside the line, so a prepended page never
+  changes an id already on screen. A backward page is bounded at 256 KiB and may grow the loaded history to 3 MiB
+  and 600 items; beyond that the newest lines are dropped and appends pause (detached) until the user jumps to the
+  latest.
 - `terminal.interrupt`, `terminal.kill`, `terminal.rm`, `terminal.label`.
 - `machine.exec {argv}` → `{code, stdout, stderr}` where **stdout/stderr are base64**.
 - `doc.get {name}` → `{value, version}` (version 0 = never written).

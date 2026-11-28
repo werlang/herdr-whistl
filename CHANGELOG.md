@@ -5,6 +5,33 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Chat beside the terminal, for Claude Code.** The Agent screen gains a native **Terminal / Chat** switch; Terminal
+  stays the default and keeps its canvas, scrollback, resize, IME and per-line semantics across a toggle. Chat reads the
+  harness's own JSONL transcript, shows user turns, assistant replies, thinking collapsed by default, tool calls with
+  their results associated, and relevant notices while filtering harness reminders and reinjections. A backward page
+  keeps the reading anchor, and new messages are followed only at the bottom. Messages and tool output are selectable;
+  an assistant reply gets a light markdown subset (bold, inline code, fenced blocks, lists) with no new dependency.
+- **Foreground process metadata.** `terminal.list`, the events snapshot, `created` and the observed `foreground` event
+  decode the optional `{argv, cwd, name, pid}` object tolerantly. Partial events preserve omitted fields, explicit nulls
+  clear them, and `restarted`, `finished` and `lost` clear a stale PID. A missing PID is shown as an honest waiting
+  state; there is no extra metadata RPC, no periodic list poll and no `hc get` subprocess.
+
+### Changed
+
+- **Chat polling is bounded and quiet.** It runs immediately and then about every 3 seconds only while Chat is selected,
+  the Agent destination is visible, the app is started and the machine is connected. Reads are single-flight with a
+  bounded timeout, and a late result is discarded when the mode or target changes. A failed read backs off through 6,
+  12 and 24 seconds and then waits 30 seconds; a success or Retry resets the cadence. A conversation that starts over
+  (a new harness session) shows a short notice, and a window left in the history offers **Jump to latest**.
+- **Unsupported agents say why Chat is off.** An agent whose harness this build cannot read has the Chat segment
+  disabled, with a caption that Chat is available for Claude Code agents.
+- **The transcript reader is incremental.** It resolves the session by PID, checks the direct project path first and
+  falls back to the global lookup while that path is unknown, remembering a miss for ten seconds. At most two fixed
+  `machine.exec` calls per refresh read the session metadata and only the new bytes, carrying a partial line,
+  recovering from truncation/rotation and skipping a giant line without rescanning the file.
+
 ## [0.8.1] - 2026-11-25
 
 ### Fixed
