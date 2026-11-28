@@ -513,6 +513,7 @@ private fun AgentRoute(machineId: String, address: String, onBack: () -> Unit) {
                     address,
                     pins = container.pins,
                     limits = container.limits,
+                    chat = container.chat,
                 )
             }
         },

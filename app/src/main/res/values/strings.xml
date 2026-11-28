@@ -64,6 +64,46 @@
     <string name="agent_notice_finished_a11y">This program has finished. It is read-only.</string>
     <string name="agent_notice_blocked">The program refused the text. Try again.</string>
     <string name="agent_notice_refused">The machine did not accept that. Try again.</string>
+
+    <!-- Agent chat (SPEC §2.5). Terminal is the default surface; the transcript is normalized and never parsed from the screen. -->
+    <string name="agent_view_terminal">Terminal</string>
+    <string name="agent_view_chat">Chat</string>
+    <string name="agent_chat_user">You</string>
+    <string name="agent_chat_assistant">Assistant</string>
+    <string name="agent_chat_thought">Thought</string>
+    <string name="agent_chat_show_thought">Show thought</string>
+    <string name="agent_chat_hide_thought">Hide thought</string>
+    <string name="agent_chat_show_output">Show output</string>
+    <string name="agent_chat_hide_output">Hide output</string>
+    <string name="agent_chat_tool_running">running</string>
+    <string name="agent_chat_tool_done">done</string>
+    <string name="agent_chat_tool_failed">failed</string>
+    <string name="agent_chat_compacted">The conversation was compacted.</string>
+    <string name="agent_chat_interrupted">Interrupted.</string>
+    <string name="agent_chat_command">Ran %1$s</string>
+    <string name="agent_chat_command_error">Command error: %1$s</string>
+    <string name="agent_chat_empty">No messages yet.</string>
+    <string name="agent_chat_loading">Reading the transcript…</string>
+    <string name="agent_chat_ready">Up to date</string>
+    <string name="agent_chat_unsupported">Chat is not available for this agent. Use Terminal to follow it.</string>
+    <string name="agent_chat_unsupported_caption">Chat is available for Claude Code agents.</string>
+    <string name="agent_chat_no_base64">This machine has no base64 command, so the transcript cannot be read.</string>
+    <string name="agent_chat_session_new">New session — the conversation started over.</string>
+    <string name="agent_chat_jump_to_latest">Jump to latest</string>
+    <string name="agent_chat_waiting_metadata">Waiting for the agent’s process to report its session.</string>
+    <string name="agent_chat_waiting_transcript">The session is open. Its transcript appears with the first message.</string>
+    <string name="agent_chat_offline">The machine is offline. The last conversation is kept.</string>
+    <string name="agent_chat_connecting">Connecting to the machine…</string>
+    <string name="agent_chat_read_error">The transcript could not be read.</string>
+    <string name="agent_chat_finished">The agent finished. Showing the last conversation.</string>
+    <string name="agent_chat_retry">Retry</string>
+    <string name="agent_chat_load_earlier">Load earlier messages</string>
+    <string name="agent_chat_loading_earlier">Loading earlier messages…</string>
+    <string name="agent_chat_retry_earlier">Retry earlier messages</string>
+    <plurals name="agent_chat_images">
+        <item quantity="one">%1$d image</item>
+        <item quantity="other">%1$d images</item>
+    </plurals>
     <!-- Shortcut key names, for accessibility. The glyphs on the keys are not translated. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>

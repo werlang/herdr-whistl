@@ -3,6 +3,7 @@ package io.github.werlang.whistl.demo
 import io.github.werlang.whistl.core.rpc.FramedSession
 import io.github.werlang.whistl.core.rpc.HcClient
 import io.github.werlang.whistl.core.rpc.TransportLost
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.data.ActionResult
 import io.github.werlang.whistl.data.AddResult
 import io.github.werlang.whistl.data.AgentAction
@@ -91,6 +92,20 @@ class FakeCore : DemoCore {
     override val installed: InstalledAgentsRepository = FakeInstalled(state)
 
     override val clientKey: ClientPublicKey = FakeClientKey
+
+    private val demoChat = DemoChatTranscriptService()
+
+    override val chat: ChatTranscriptService = demoChat
+
+    /**
+     * Seeds the chat conversation of a demo terminal, for a screenshot state. The app never calls it.
+     *
+     * @param address the terminal address.
+     * @param conversation the conversation to show.
+     */
+    fun setChat(address: String, conversation: DemoConversation) {
+        demoChat.set(address, conversation)
+    }
 
     /**
      * Adds a terminal to a demo machine, for the screenshot states that need one. The app never calls it.

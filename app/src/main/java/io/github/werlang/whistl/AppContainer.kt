@@ -6,6 +6,8 @@ import io.github.werlang.whistl.core.ssh.CryptoProviders
 import io.github.werlang.whistl.core.ssh.JavaSecurityRegistry
 import io.github.werlang.whistl.core.ssh.KeyManager
 import io.github.werlang.whistl.core.ssh.SshMachineConnector
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
+import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
 import io.github.werlang.whistl.data.AgentsRepository
 import io.github.werlang.whistl.data.ClientPublicKey
 import io.github.werlang.whistl.data.DefaultInstalledAgentsRepository
@@ -35,6 +37,7 @@ import io.github.werlang.whistl.data.DefaultPinnedAgents
 import io.github.werlang.whistl.data.DefaultLimitsRepository
 import io.github.werlang.whistl.data.HttpUpdateRepository
 import io.github.werlang.whistl.data.LimitsRepository
+import io.github.werlang.whistl.data.MachineChatTranscriptService
 import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.UpdateRepository
 import io.github.werlang.whistl.domain.AppVersion
@@ -80,6 +83,12 @@ class AppContainer(
 
     /** The terminals the Agent screen reads and drives. */
     val terminals: TerminalRepository = demo?.terminals ?: live.terminals
+
+    /**
+     * The normalized chat transcripts of agents whose harness exposes them (Claude Code today). The demo returns a fixed
+     * conversation; the live service reads the JSONL transcript over the machine's own core connection (SPEC §2.5).
+     */
+    val chat: ChatTranscriptService = demo?.chat ?: live.chat
 
     /** The app settings: language, font size, theme and the shortcut bar. */
     val settings: SettingsRepository = DefaultSettingsRepository(SharedPreferencesSettingsStore(context.applicationContext))
@@ -189,6 +198,14 @@ private class LiveCore(context: Context, scope: CoroutineScope) {
         scope = scope,
         machines = machines,
         display = DefaultTerminalRepository.VIEWER_DISPLAY,
+    )
+
+    val chat: ChatTranscriptService = MachineChatTranscriptService(
+        machines = machines,
+        script = context.applicationContext.assets
+            .open(ClaudeTranscriptCommand.ASSET_PATH)
+            .bufferedReader()
+            .use { it.readText() },
     )
 
     val installed: InstalledAgentsRepository = DefaultInstalledAgentsRepository(

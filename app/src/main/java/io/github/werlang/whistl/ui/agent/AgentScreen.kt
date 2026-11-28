@@ -2,6 +2,7 @@ package io.github.werlang.whistl.ui.agent
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,10 +21,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
@@ -38,23 +44,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -71,15 +88,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -91,12 +112,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.werlang.whistl.R
+import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatNoticeKind
+import io.github.werlang.whistl.core.chat.ChatNoticeLevel
+import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.data.FontSize
 import io.github.werlang.whistl.domain.CellColor
 import io.github.werlang.whistl.domain.CellRun
@@ -114,6 +140,7 @@ import io.github.werlang.whistl.ui.theme.WhistlMono
 import io.github.werlang.whistl.ui.theme.WhistlTerminalText
 import kotlin.math.max
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /** The test tag of the Agent screen, so a navigation test can see that it opened. */
@@ -161,6 +188,12 @@ fun AgentScreen(
         onShowLimits = viewModel::onShowLimits,
         onReconnect = viewModel::onReconnect,
         onPaneSize = viewModel::onPaneSize,
+        onMode = viewModel::onMode,
+        onScreenVisible = viewModel::onScreenVisible,
+        onLifecycleStarted = viewModel::onLifecycleStarted,
+        onRetryChat = viewModel::onRetryChat,
+        onLoadEarlierChat = viewModel::onLoadEarlierChat,
+        onJumpToLatestChat = viewModel::onJumpToLatestChat,
         modifier = modifier,
     )
 }
@@ -187,19 +220,58 @@ fun AgentContent(
     onShowLimits: () -> Unit = {},
     onReconnect: () -> Unit = {},
     onPaneSize: (Int, Int) -> Unit = { _, _ -> },
+    onMode: (AgentViewMode) -> Unit = {},
+    onScreenVisible: (Boolean) -> Unit = {},
+    onLifecycleStarted: (Boolean) -> Unit = {},
+    onRetryChat: () -> Unit = {},
+    onLoadEarlierChat: () -> Unit = {},
+    onJumpToLatestChat: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val lifecycle = LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        onScreenVisible(true)
+        onLifecycleStarted(lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) onLifecycleStarted(true)
+            if (event == Lifecycle.Event.ON_STOP) onLifecycleStarted(false)
+        }
+        lifecycle.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.lifecycle.removeObserver(observer)
+            onScreenVisible(false)
+            onLifecycleStarted(false)
+        }
+    }
     // Tapping the terminal asks for the keyboard, which is the only way in while the field is the way in (0.6.0).
     var keyboardRequest by remember { mutableStateOf(0) }
+    // Hoisted so switching surfaces does not lose where the user was reading in the terminal or whether output was
+    // still following the bottom (SPEC §2.5).
+    val terminalScroll = rememberScrollState()
+    var terminalFollowsBottom by remember { mutableStateOf(true) }
     Column(modifier = modifier.fillMaxSize().testTag(AGENT_SCREEN_TAG)) {
         AgentHeader(state = state, onBack = onBack, onReconnect = onReconnect, onOptions = onOpenMenu)
-        TerminalOutput(
-            state = state,
-            onPaneSize = onPaneSize,
-            onPage = { forward -> onKey(if (forward) ShortcutKey.PG_DN else ShortcutKey.PG_UP) },
-            onTap = { keyboardRequest++ },
-            modifier = Modifier.weight(1f),
-        )
+        ModeToggle(mode = state.mode, chatEnabled = state.chatEnabled, onMode = onMode)
+        when (state.mode) {
+            AgentViewMode.Terminal -> TerminalOutput(
+                state = state,
+                onPaneSize = onPaneSize,
+                onPage = { forward -> onKey(if (forward) ShortcutKey.PG_DN else ShortcutKey.PG_UP) },
+                onTap = { keyboardRequest++ },
+                scroll = terminalScroll,
+                followsBottom = terminalFollowsBottom,
+                onFollowsBottomChange = { terminalFollowsBottom = it },
+                modifier = Modifier.weight(1f),
+            )
+
+            AgentViewMode.Chat -> ChatTranscript(
+                state = state.chat,
+                onLoadEarlier = onLoadEarlierChat,
+                onRetry = onRetryChat,
+                onJumpToLatest = onJumpToLatestChat,
+                modifier = Modifier.weight(1f),
+            )
+        }
         StatusBar(state = state)
         Column(
             modifier = Modifier
@@ -208,8 +280,8 @@ fun AgentContent(
                 .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The shortcut
-            // keys keep their own row below: they are a palette, not the way text gets in.
+            // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The same
+            // composer feeds both surfaces: chat and terminal both send through terminal.send.
             InputRow(
                 state = state,
                 onInput = onInputChange,
@@ -217,7 +289,10 @@ fun AgentContent(
                 onSendKeys = onSendKeys,
                 keyboardRequest = keyboardRequest,
             )
-            KeyBar(state = state, onKey = onKey)
+            // Shortcuts and VT gestures belong to the terminal surface only (SPEC §2.5).
+            if (state.mode == AgentViewMode.Terminal) {
+                KeyBar(state = state, onKey = onKey)
+            }
         }
     }
     if (state.menuOpen) {
@@ -304,6 +379,56 @@ private fun AgentHeader(state: AgentUiState, onBack: () -> Unit, onReconnect: ()
 
 /** The terminal's padding inside its box, in dp. */
 private val TERMINAL_PADDING: Dp = 12.dp
+
+/**
+ * The Terminal / Chat switch, a native Material 3 segmented control. Terminal is first because it is the default
+ * (SPEC §2.5); the switch changes only the surface, never the live terminal stream. A terminal with no chat adapter
+ * disables the Chat segment and says why under the control (V7); the reason is also its TalkBack state description.
+ *
+ * @param mode the selected surface.
+ * @param chatEnabled whether this terminal has a chat adapter.
+ * @param onMode called with the surface tapped.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModeToggle(mode: AgentViewMode, chatEnabled: Boolean, onMode: (AgentViewMode) -> Unit) {
+    val choices = listOf(
+        AgentViewMode.Terminal to stringResource(R.string.agent_view_terminal),
+        AgentViewMode.Chat to stringResource(R.string.agent_view_chat),
+    )
+    val reason = stringResource(R.string.agent_chat_unsupported_caption)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            choices.forEachIndexed { index, (choice, label) ->
+                val enabled = choice != AgentViewMode.Chat || chatEnabled
+                SegmentedButton(
+                    selected = mode == choice,
+                    onClick = { onMode(choice) },
+                    enabled = enabled,
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
+                    modifier = Modifier
+                        .heightIn(min = MinTouchTarget)
+                        .semantics { if (!enabled) stateDescription = reason },
+                    label = { Text(label) },
+                )
+            }
+        }
+        if (!chatEnabled) {
+            Text(
+                text = reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalWhistlTokens.current.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 /**
  * Repeats [onPress] while the control is held, after [ARROW_HOLD_MS] and then every [ARROW_REPEAT_MS] (0.6.3). A tap and a
@@ -405,9 +530,11 @@ private fun TerminalOutput(
     onPaneSize: (Int, Int) -> Unit,
     onPage: (forward: Boolean) -> Unit,
     onTap: () -> Unit = {},
+    scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    followsBottom: Boolean = true,
+    onFollowsBottomChange: (Boolean) -> Unit = {},
     modifier: Modifier,
 ) {
-    val scroll = rememberScrollState()
     val description = stringResource(R.string.agent_terminal_description)
     val tokens = LocalWhistlTokens.current
     val density = LocalDensity.current
@@ -428,14 +555,14 @@ private fun TerminalOutput(
     var pane by remember { mutableStateOf(IntSize.Zero) }
     val frame = state.frame
     // Follow the output only while the user is at the bottom: a TUI emits frames constantly (cursor, spinner), and
-    // scrolling up used to be undone by the next one (0.5.5).
-    var stickToBottom by remember { mutableStateOf(true) }
+    // scrolling up used to be undone by the next one (0.5.5). The flag is hoisted, so a trip through Chat comes back to
+    // the same reading position instead of jumping to the bottom.
     LaunchedEffect(scroll.value, scroll.maxValue) {
         val slop = with(density) { 8.dp.toPx() }
-        stickToBottom = scroll.value >= scroll.maxValue - slop
+        onFollowsBottomChange(scroll.value >= scroll.maxValue - slop)
     }
     LaunchedEffect(frame) {
-        if (stickToBottom) scroll.scrollTo(scroll.maxValue)
+        if (followsBottom) scroll.scrollTo(scroll.maxValue)
     }
     val cols = ((pane.width - 2 * padding) / metrics.cellWidth).toInt().coerceAtLeast(1)
     val rows = ((pane.height - 2 * padding) / metrics.lineHeight).toInt().coerceAtLeast(1)
@@ -759,6 +886,530 @@ private fun StatusBar(state: AgentUiState) {
             modifier = a11yModifier,
         )
     }
+}
+
+/** The test tag of the chat transcript list. */
+const val AGENT_CHAT_TAG: String = "agent-chat"
+
+/** The test tag of the chat surface: the fixed banners and the list inside it. */
+const val AGENT_CHAT_SURFACE_TAG: String = "agent-chat-surface"
+
+/** The test tag of the Jump to latest button, shown while the window is detached. */
+const val AGENT_CHAT_JUMP_TAG: String = "agent-chat-jump"
+
+/** The test tag of the transient "new session" notice. */
+const val AGENT_CHAT_NOTICE_TAG: String = "agent-chat-notice"
+
+/** The vertical rhythm between chat rows. */
+private val CHAT_GAP: Dp = 10.dp
+
+/** The banner spacing and card radius of the chat surface. */
+private val CHAT_CARD_RADIUS: Dp = 12.dp
+
+/**
+ * The chat surface (SPEC §2.5): the normalized transcript, newest at the bottom. It follows new messages only while the
+ * user is at the bottom; scrolling up keeps the reading position while messages append, and loading an earlier page keeps
+ * the first visible message in place. The status banner sits above the list, not in it, so a user at the bottom still sees
+ * a failure and its Retry (V9). A detached window offers Jump to latest (V10).
+ *
+ * @param state the chat window and its availability.
+ * @param onLoadEarlier loads one bounded page before the oldest loaded message.
+ * @param onRetry retries a failed read.
+ * @param onJumpToLatest drops the history window and follows the tail again.
+ * @param modifier the modifier for the surface.
+ */
+@Composable
+private fun ChatTranscript(
+    state: ChatUiState,
+    onLoadEarlier: () -> Unit,
+    onRetry: () -> Unit,
+    onJumpToLatest: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    var followsBottom by remember { mutableStateOf(true) }
+    var anchor by remember { mutableStateOf<ChatAnchor?>(null) }
+    val pagination = state.hasEarlier || state.loadingEarlier || state.earlierFailed
+    val statusRow = state.availability != ChatAvailability.Ready
+    val leading = if (pagination) 1 else 0
+    val total = leading + state.items.size
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            if (last == null) null else last to listState.layoutInfo.totalItemsCount
+        }.collect { pair ->
+            if (pair != null) followsBottom = pair.first >= pair.second - 1
+        }
+    }
+    // Follow new messages only while the user is at the bottom. `Int.MAX_VALUE` lands on the end of the last item, so a
+    // reply that grows or a tool output that arrives keeps its newest line visible, not only the item's top (V11).
+    LaunchedEffect(total, state.items, state.detached) {
+        if (state.items.isNotEmpty() && followsBottom && !state.detached) {
+            listState.scrollToItem(total - 1, Int.MAX_VALUE)
+        }
+    }
+    LaunchedEffect(state.items.size) {
+        val pending = anchor ?: return@LaunchedEffect
+        val index = state.items.indexOfFirst { it.id == pending.id }
+        if (index >= 0) {
+            listState.scrollToItem(leading + index, pending.offset)
+            anchor = null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag(AGENT_CHAT_SURFACE_TAG),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            if (statusRow) {
+                ChatStatusBanner(
+                    state = state,
+                    onRetry = onRetry,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                )
+            }
+            if (state.sessionNotice) {
+                SessionNotice(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (statusRow) 6.dp else 12.dp,
+                    ),
+                )
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag(AGENT_CHAT_TAG),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(CHAT_GAP),
+            ) {
+                if (pagination) {
+                    item(key = "chat-earlier") {
+                        EarlierRow(
+                            state = state,
+                            onClick = {
+                                followsBottom = false
+                                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    (info.key as? String)?.startsWith("chat-item-") == true
+                                }
+                                val id = (first?.key as? String)?.removePrefix("chat-item-")?.toLongOrNull()
+                                if (first != null && id != null) anchor = ChatAnchor(id, first.offset)
+                                onLoadEarlier()
+                            },
+                        )
+                    }
+                }
+                items(state.items, key = { "chat-item-${it.id}" }) { item -> // i18n-ok: a lazy-list key, not user-visible
+                    ChatItemRow(item)
+                }
+                if (state.availability == ChatAvailability.Ready && state.items.isEmpty()) {
+                    item(key = "chat-empty") {
+                        Text(
+                            text = stringResource(R.string.agent_chat_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LocalWhistlTokens.current.muted,
+                        )
+                    }
+                }
+            }
+        }
+        if (state.detached) {
+            Button(
+                onClick = {
+                    followsBottom = true
+                    onJumpToLatest()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp)
+                    .testTag(AGENT_CHAT_JUMP_TAG),
+            ) {
+                Text(stringResource(R.string.agent_chat_jump_to_latest))
+            }
+        }
+    }
+}
+
+/** A message to keep in place when an earlier page is prepended. */
+private data class ChatAnchor(val id: Long, val offset: Int)
+
+/** The banner that explains why the conversation is not current. It is fixed above the list; the messages stay below it. */
+@Composable
+private fun ChatStatusBanner(state: ChatUiState, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val tokens = LocalWhistlTokens.current
+    val text = chatAvailabilityText(state.availability)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .padding(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = when (state.availability) {
+                    ChatAvailability.ReadError, ChatAvailability.NoBase64 -> MaterialTheme.colorScheme.error
+                    ChatAvailability.Offline, ChatAvailability.Connecting -> tokens.muted
+                    else -> tokens.dim
+                },
+            )
+            if (state.availability == ChatAvailability.ReadError) {
+                TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = MinTouchTarget)) {
+                    Text(stringResource(R.string.agent_chat_retry))
+                }
+            }
+        }
+    }
+}
+
+/** The transient notice for a new harness session: the conversation on screen belongs to the previous one (V6). */
+@Composable
+private fun SessionNotice(modifier: Modifier = Modifier) {
+    val tokens = LocalWhistlTokens.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.agent_chat_session_new),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.dim,
+            modifier = Modifier.testTag(AGENT_CHAT_NOTICE_TAG),
+        )
+    }
+}
+
+/** The top pagination row: load earlier, loading, or retry a failed earlier page. */
+@Composable
+private fun EarlierRow(state: ChatUiState, onClick: () -> Unit) {
+    val label = when {
+        state.loadingEarlier -> stringResource(R.string.agent_chat_loading_earlier)
+        state.earlierFailed -> stringResource(R.string.agent_chat_retry_earlier)
+        else -> stringResource(R.string.agent_chat_load_earlier)
+    }
+    TextButton(
+        onClick = onClick,
+        enabled = !state.loadingEarlier,
+        modifier = Modifier.heightIn(min = MinTouchTarget),
+    ) {
+        Text(label)
+    }
+}
+
+/** One normalized conversation item, in plain text and with a light markdown subset for the assistant (V13). */
+@Composable
+private fun ChatItemRow(item: ChatItem) {
+    when (item) {
+        is ChatItem.User -> ChatBubble(
+            label = stringResource(R.string.agent_chat_user),
+            text = item.text,
+            accent = true,
+            images = item.images,
+        )
+
+        is ChatItem.Assistant -> ChatBubble(
+            label = stringResource(R.string.agent_chat_assistant),
+            text = item.text,
+            accent = false,
+            markdown = true,
+        )
+
+        is ChatItem.Thought -> ThoughtRow(item)
+        is ChatItem.Tool -> ToolRow(item)
+        is ChatItem.Notice -> NoticeRow(item)
+    }
+}
+
+/** A user or assistant message: a small label, selectable text, and the image count when a prompt carried images. */
+@Composable
+private fun ChatBubble(
+    label: String,
+    text: String,
+    accent: Boolean,
+    images: Int = 0,
+    markdown: Boolean = false,
+) {
+    val tokens = LocalWhistlTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(if (accent) tokens.field else MaterialTheme.colorScheme.surface)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (accent) MaterialTheme.colorScheme.primary else tokens.dim,
+        )
+        SelectionContainer {
+            if (markdown) {
+                AssistantMarkdown(text)
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (images > 0) {
+            Text(
+                text = pluralStringResource(R.plurals.agent_chat_images, images, images),
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.muted,
+            )
+        }
+    }
+}
+
+/** The width of a list marker's column: wrapped lines align past the marker, a hanging indent. */
+private val LIST_MARKER_WIDTH: Dp = 28.dp
+
+/**
+ * The assistant's text in the light markdown subset: paragraphs with `**bold**` and inline monospace code, fenced code in a
+ * monospace box, and list lines with a hanging indent. It uses `AnnotatedString` only, so no dependency is added.
+ *
+ * @param text the assistant's text.
+ */
+@Composable
+private fun AssistantMarkdown(text: String) {
+    val blocks = remember(text) { parseChatMarkdown(text) }
+    val tokens = LocalWhistlTokens.current
+    val body = MaterialTheme.typography.bodyLarge
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is ChatMarkdownBlock.Code -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tokens.field)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = WhistlMono,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                is ChatMarkdownBlock.Paragraph -> {
+                    val annotated = annotatedMarkdown(block.spans)
+                    val marker = block.listMarker
+                    if (marker != null) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(
+                                text = marker,
+                                style = body,
+                                fontFamily = WhistlMono,
+                                color = tokens.dim,
+                                modifier = Modifier.width(LIST_MARKER_WIDTH),
+                            )
+                            Text(
+                                text = annotated,
+                                style = body,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = annotated,
+                            style = body,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Builds the styled text of one paragraph from its parsed spans. */
+private fun annotatedMarkdown(spans: List<ChatMarkdownSpan>): AnnotatedString = buildAnnotatedString {
+    spans.forEach { span ->
+        val style = when {
+            span.bold && span.code -> SpanStyle(fontWeight = FontWeight.Bold, fontFamily = WhistlMono)
+            span.bold -> SpanStyle(fontWeight = FontWeight.Bold)
+            span.code -> SpanStyle(fontFamily = WhistlMono)
+            else -> SpanStyle()
+        }
+        withStyle(style) { append(span.text) }
+    }
+}
+
+/** Thinking is in the public transcript but collapsed by default; expanding it shows selectable plain text. */
+@Composable
+private fun ThoughtRow(item: ChatItem.Thought) {
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val tokens = LocalWhistlTokens.current
+    val label = stringResource(R.string.agent_chat_thought)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .heightIn(min = MinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = tokens.muted,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = stringResource(
+                    if (expanded) R.string.agent_chat_hide_thought else R.string.agent_chat_show_thought,
+                ),
+                tint = tokens.muted,
+            )
+        }
+        if (expanded) {
+            SelectionContainer {
+                Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.dim,
+                )
+            }
+        }
+    }
+}
+
+/** One tool call and, when it has arrived, its result; the result is associated by the harness call id. */
+@Composable
+private fun ToolRow(item: ChatItem.Tool) {
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val tokens = LocalWhistlTokens.current
+    val status = when (item.status) {
+        ChatToolStatus.Running -> stringResource(R.string.agent_chat_tool_running)
+        ChatToolStatus.Done -> stringResource(R.string.agent_chat_tool_done)
+        ChatToolStatus.Failed -> stringResource(R.string.agent_chat_tool_failed)
+    }
+    val statusColour = when (item.status) {
+        ChatToolStatus.Running -> tokens.working
+        ChatToolStatus.Done -> tokens.dim
+        ChatToolStatus.Failed -> MaterialTheme.colorScheme.error
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = item.output.isNotEmpty()) { expanded = !expanded }
+                .heightIn(min = MinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = WhistlMono,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                item.title?.let { title ->
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = WhistlMono,
+                        color = tokens.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(text = status, style = MaterialTheme.typography.labelMedium, color = statusColour)
+            if (item.output.isNotEmpty()) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.agent_chat_hide_output else R.string.agent_chat_show_output,
+                    ),
+                    tint = tokens.muted,
+                )
+            }
+        }
+        if (expanded && item.output.isNotEmpty()) {
+            SelectionContainer {
+                Text(
+                    text = item.output,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = WhistlMono,
+                    color = tokens.dim,
+                )
+            }
+        }
+    }
+}
+
+/** A transcript notice: interruption, compaction, a slash command or a harness error. */
+@Composable
+private fun NoticeRow(item: ChatItem.Notice) {
+    val tokens = LocalWhistlTokens.current
+    val text = when (item.kind) {
+        ChatNoticeKind.Compacted -> stringResource(R.string.agent_chat_compacted)
+        ChatNoticeKind.Interrupted -> stringResource(R.string.agent_chat_interrupted)
+        ChatNoticeKind.Command -> stringResource(R.string.agent_chat_command, item.detail.orEmpty())
+        ChatNoticeKind.CommandError -> stringResource(R.string.agent_chat_command_error, item.detail.orEmpty())
+        ChatNoticeKind.Harness -> item.detail.orEmpty()
+    }
+    val colour = when (item.level) {
+        ChatNoticeLevel.Info -> tokens.muted
+        ChatNoticeLevel.Warning -> tokens.blocked
+        ChatNoticeLevel.Error -> MaterialTheme.colorScheme.error
+    }
+    SelectionContainer {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colour,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+/** The words for a chat availability state. */
+@Composable
+private fun chatAvailabilityText(availability: ChatAvailability): String = when (availability) {
+    ChatAvailability.Loading -> stringResource(R.string.agent_chat_loading)
+    ChatAvailability.Ready -> stringResource(R.string.agent_chat_ready)
+    ChatAvailability.Unsupported -> stringResource(R.string.agent_chat_unsupported)
+    ChatAvailability.WaitingMetadata -> stringResource(R.string.agent_chat_waiting_metadata)
+    ChatAvailability.WaitingTranscript -> stringResource(R.string.agent_chat_waiting_transcript)
+    ChatAvailability.Offline -> stringResource(R.string.agent_chat_offline)
+    ChatAvailability.Connecting -> stringResource(R.string.agent_chat_connecting)
+    ChatAvailability.ReadError -> stringResource(R.string.agent_chat_read_error)
+    ChatAvailability.NoBase64 -> stringResource(R.string.agent_chat_no_base64)
+    ChatAvailability.Finished -> stringResource(R.string.agent_chat_finished)
 }
 
 /** The shortcut keys in the order Settings holds them. Ctrl shows armed; a disabled bar does nothing when tapped. */

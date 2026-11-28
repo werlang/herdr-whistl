@@ -1,0 +1,569 @@
+package io.github.werlang.whistl.ui.agent
+
+import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatRead
+import io.github.werlang.whistl.core.chat.ChatReadReason
+import io.github.werlang.whistl.core.chat.ChatReadStatus
+import io.github.werlang.whistl.core.chat.ChatTranscriptReader
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
+import io.github.werlang.whistl.domain.Terminal
+import io.github.werlang.whistl.support.FakeMachineConnector
+import io.github.werlang.whistl.support.FakePins
+import io.github.werlang.whistl.support.InMemorySettingsStore
+import io.github.werlang.whistl.support.MainDispatcherRule
+import io.github.werlang.whistl.support.RecordingLog
+import io.github.werlang.whistl.support.RepoStack
+import io.github.werlang.whistl.support.dataOf
+import io.github.werlang.whistl.support.eventLine
+import io.github.werlang.whistl.support.eventsSnapshot
+import io.github.werlang.whistl.support.foregroundJson
+import io.github.werlang.whistl.support.snapshotPipe
+import io.github.werlang.whistl.support.terminalJson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+/**
+ * The Agent screen's chat polling (SPEC §2.5): immediate on selection, about every three seconds while Chat is selected,
+ * visible and started, single-flight, discarded when the mode changes, and woken only by a change of this terminal's chat
+ * target (V1) or by a connection coming back. The transcript service is a fake; no machine, process or real session is
+ * involved.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AgentChatViewModelTest {
+
+    @get:Rule
+    val main = MainDispatcherRule()
+
+    @get:Rule
+    val log = RecordingLog()
+
+    /** A chat loop left running must fail this class in bounded wall time, never spin the gate for half an hour (G1). */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
+
+    /** Every agent opened by the current test, so its chat poll loop is stopped before the test's final cleanup. */
+    private val agents = mutableListOf<AgentViewModel>()
+
+    /** A fake transcript service whose reads the test scripts and counts. */
+    private class FakeChat : ChatTranscriptService {
+        var supported = true
+        var refreshCount = 0
+        var earlierCount = 0
+        var latestCount = 0
+        var openPids = mutableListOf<Long?>()
+        var nextRead: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
+        var nextEarlier: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
+        var nextLatest: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
+        var gate: CompletableDeferred<Unit>? = null
+
+        override fun supports(terminal: Terminal): Boolean = supported
+
+        override fun open(machineId: String, terminal: Terminal): ChatTranscriptReader? {
+            if (!supported) return null
+            openPids += terminal.foreground?.pid
+            return object : ChatTranscriptReader {
+                override val hasEarlier: Boolean = true
+
+                override suspend fun refresh(): ChatRead {
+                    refreshCount++
+                    gate?.await()
+                    return nextRead()
+                }
+
+                override suspend fun earlier(): ChatRead {
+                    earlierCount++
+                    return nextEarlier()
+                }
+
+                override suspend fun latest(): ChatRead {
+                    latestCount++
+                    return nextLatest()
+                }
+            }
+        }
+    }
+
+    /**
+     * `runTest` with a guaranteed chat teardown. A poll loop left running is an endless stream of virtual-time tasks, and
+     * `runTest`'s end-of-test `advanceUntilIdle` would advance through them forever instead of returning (G1). However a
+     * test ends, every agent it opened is switched away from Chat and made invisible and stopped here, which cancels the
+     * loop's job; the scheduler is then drained with `runCurrent`, never `advanceUntilIdle`.
+     */
+    private fun chatTest(body: suspend TestScope.() -> Unit) = runTest {
+        try {
+            body()
+        } finally {
+            agents.forEach { vm ->
+                vm.onMode(AgentViewMode.Terminal)
+                vm.onScreenVisible(false)
+                vm.onLifecycleStarted(false)
+            }
+            runCurrent()
+        }
+    }
+
+    private suspend fun TestScope.openAgent(
+        chat: FakeChat,
+        terminal: JsonObject = terminalJson("t1", status = "working", app = "claude-code"),
+        others: List<JsonObject> = emptyList(),
+    ): Pair<RepoStack, AgentViewModel> {
+        val h = RepoStack(this)
+        h.core.terminals += terminal
+        h.core.terminals += others
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(eventsSnapshot(1, listOf(terminal) + others))
+        }
+        h.addMachine()
+        runCurrent()
+        val vm = AgentViewModel(
+            h.terminals,
+            h.agents,
+            h.machines,
+            io.github.werlang.whistl.data.DefaultSettingsRepository(InMemorySettingsStore()),
+            "m1",
+            "t1",
+            FakePins(),
+            chat = chat,
+        )
+        runCurrent()
+        agents += vm
+        return h to vm
+    }
+
+    /** Selects Chat on a visible, started screen. */
+    private fun AgentViewModel.startChat() {
+        onScreenVisible(true)
+        onLifecycleStarted(true)
+        onMode(AgentViewMode.Chat)
+    }
+
+    @Test
+    fun chatIsNotPolledUntilSelectedVisibleAndStarted() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+
+        vm.onMode(AgentViewMode.Chat)
+        runCurrent()
+        vm.onScreenVisible(true)
+        runCurrent()
+        assertEquals(0, fake.refreshCount)
+
+        vm.onLifecycleStarted(true)
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+    }
+
+    @Test
+    fun chatPollsAboutEveryThreeSecondsOnlyWhileSelected() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        advanceTimeBy(2_999)
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+
+        vm.onMode(AgentViewMode.Terminal)
+        runCurrent()
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals("switching to Terminal stops every read", 2, fake.refreshCount)
+    }
+
+    @Test
+    fun aStoppedAppPausesPollingAndStartingReadsAtOnce() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        vm.onLifecycleStarted(false)
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        vm.onLifecycleStarted(true)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+    }
+
+    @Test
+    fun anUnsupportedTerminalDisablesChatAndDoesNotRead() = chatTest {
+        val fake = FakeChat().apply { supported = false }
+        val (_, vm) = openAgent(fake)
+        vm.onScreenVisible(true)
+        vm.onLifecycleStarted(true)
+        vm.onMode(AgentViewMode.Chat)
+        runCurrent()
+
+        assertFalse("the Chat segment is disabled", vm.state.value.chatEnabled)
+        assertEquals(ChatAvailability.Unsupported, vm.state.value.chat.availability)
+        assertEquals(0, fake.refreshCount)
+        assertTrue("no reader is opened for an unsupported terminal", fake.openPids.isEmpty())
+    }
+
+    @Test
+    fun aShellThatStartsClaudeBecomesSupportedWithoutLeavingTheScreen() = chatTest {
+        val fake = FakeChat().apply { supported = false }
+        val (h, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertFalse(vm.state.value.chatEnabled)
+
+        fake.supported = true
+        h.pushEvent(
+            eventLine("foreground", "t1", 2, foregroundJson(pid = 7, name = "claude")),
+        )
+        runCurrent()
+
+        assertTrue("the Chat segment is enabled once the foreground is Claude Code", vm.state.value.chatEnabled)
+        vm.onMode(AgentViewMode.Chat)
+        runCurrent()
+        assertTrue(fake.openPids.isNotEmpty())
+    }
+
+    @Test
+    fun offlineAndConnectingReadNothingAndKeepTheItems() = chatTest {
+        val fake = FakeChat()
+        val (h, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+        val items = vm.state.value.chat.items
+        assertTrue(items.isNotEmpty())
+
+        // Keep the machine offline: the repository retries by itself at 1 s, 3 s and 7 s, so three failed opens cover the
+        // whole window; a healthy retry would reconnect and reading again would be correct, not a leak.
+        h.connector.script(
+            FakeMachineConnector.Attempt.Unreachable,
+            FakeMachineConnector.Attempt.Unreachable,
+            FakeMachineConnector.Attempt.Unreachable,
+        )
+        h.connector.lastSession!!.kill()
+        advanceTimeBy(500)
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertEquals("the loop never reads a disconnected machine", 1, fake.refreshCount)
+        assertEquals(items, vm.state.value.chat.items)
+        assertEquals(ChatAvailability.Offline, vm.state.value.chat.availability)
+
+        val before = fake.refreshCount
+        vm.onReconnect()
+        runCurrent()
+        // The read resumes as soon as the agent list lists the terminal again, which the repository re-reads after the
+        // connection comes back; one poll period covers that, and two reads cannot fit in it.
+        advanceTimeBy(3_500)
+        runCurrent()
+        assertEquals("reconnecting reads again", before + 1, fake.refreshCount)
+    }
+
+    @Test
+    fun statusAndTurnEventsOfAnyAgentDoNotWakeThePoll() = chatTest {
+        val fake = FakeChat()
+        val other = terminalJson(
+            "t2",
+            status = "idle",
+            app = "claude-code",
+            foreground = foregroundJson(pid = 9, name = "claude"),
+        )
+        val (h, vm) = openAgent(fake, others = listOf(other))
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        repeat(50) { index ->
+            h.pushEvent(
+                eventLine(
+                    "status",
+                    "t2",
+                    2L + index * 2,
+                    dataOf("status" to JsonPrimitive(if (index % 2 == 0) "working" else "idle")),
+                ),
+            )
+            h.pushEvent(
+                eventLine("turn", "t1", 3L + index * 2, dataOf("turn" to JsonPrimitive(index + 1L))),
+            )
+            advanceTimeBy(10)
+            runCurrent()
+        }
+
+        assertEquals("a status or turn event is not a chat target change", 1, fake.refreshCount)
+    }
+
+    @Test
+    fun aTurnChangeDuringAnInFlightReadDoesNotDiscardIt() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            this.gate = gate
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "kept"))) }
+        }
+        val (h, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        h.pushEvent(eventLine("turn", "t1", 2, dataOf("turn" to JsonPrimitive(7L))))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+        assertEquals(listOf("kept"), vm.state.value.chat.items.map { (it as ChatItem.Assistant).text })
+    }
+
+    @Test
+    fun anErrorBacksOffToSixTwelveTwentyFourThenThirtySeconds() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.ReadError) } }
+        val (h, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        advanceTimeBy(5_999)
+        runCurrent()
+        assertEquals("the first retry waits six seconds", 1, fake.refreshCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+
+        advanceTimeBy(11_999)
+        runCurrent()
+        assertEquals("the second retry waits twelve seconds", 2, fake.refreshCount)
+        // hc heartbeats every 15 s, but the fake events pipe is silent: without a line the machine would drop and
+        // reconnect after the 40 s watchdog, in the middle of the waits this test measures.
+        h.pushEvent("""{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":20}}""")
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, fake.refreshCount)
+
+        advanceTimeBy(23_999)
+        runCurrent()
+        assertEquals("the third retry waits twenty-four seconds", 3, fake.refreshCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(4, fake.refreshCount)
+
+        h.pushEvent("""{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":21}}""")
+        advanceTimeBy(29_999)
+        runCurrent()
+        assertEquals("then it waits thirty seconds", 4, fake.refreshCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(5, fake.refreshCount)
+
+        h.pushEvent("""{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":22}}""")
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "back"))) }
+        advanceTimeBy(29_999)
+        runCurrent()
+        assertEquals(5, fake.refreshCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(6, fake.refreshCount)
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+
+        advanceTimeBy(2_999)
+        runCurrent()
+        assertEquals("a successful read resets the cadence to three seconds", 6, fake.refreshCount)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(7, fake.refreshCount)
+    }
+
+    @Test
+    fun retryReadsAtOnceAndResetsTheBackoff() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.ReadError) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "ok"))) }
+        vm.onRetryChat()
+        runCurrent()
+        assertEquals("Retry reads now", 2, fake.refreshCount)
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+
+        advanceTimeBy(2_999)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals("the cadence is three seconds again", 3, fake.refreshCount)
+    }
+
+    @Test
+    fun waitingMetadataIsShownHonestlyWithoutAnExtraRpcCall() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.WaitingMetadata) } }
+        val (_, vm) = openAgent(fake, terminalJson("t1", status = "working", app = "claude-code", foreground = null))
+        vm.startChat()
+        runCurrent()
+
+        assertEquals(ChatAvailability.WaitingMetadata, vm.state.value.chat.availability)
+        assertEquals(1, fake.refreshCount)
+        assertEquals(listOf(null), fake.openPids)
+    }
+
+    @Test
+    fun aNewForegroundPidReopensTheReaderAndDiscardsTheOldTarget() = chatTest {
+        val fake = FakeChat()
+        val (h, vm) = openAgent(
+            fake,
+            terminalJson(
+                "t1",
+                status = "working",
+                app = "claude-code",
+                foreground = foregroundJson(pid = 1, name = "claude"),
+            ),
+        )
+        vm.startChat()
+        runCurrent()
+        assertEquals(listOf(1L), fake.openPids)
+
+        h.pushEvent(
+            eventLine(
+                "foreground", "t1", 2,
+                foregroundJson(pid = 2, name = "claude"),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(listOf(1L, 2L), fake.openPids)
+        assertTrue(fake.refreshCount >= 2)
+    }
+
+    @Test
+    fun switchingAwayWhileAReadIsInFlightDiscardsItsResult() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            this.gate = gate
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "late"))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        vm.onMode(AgentViewMode.Terminal)
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(ChatAvailability.Loading, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+    }
+
+    @Test
+    fun theEarlierPageIsRequestedFromTheOpenReader() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "new")), hasEarlier = true) }
+            nextEarlier = {
+                ChatRead(
+                    ChatReadStatus.Ready,
+                    listOf(ChatItem.User(1, "old"), ChatItem.Assistant(2, "new")),
+                    hasEarlier = false,
+                )
+            }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.hasEarlier)
+
+        vm.onLoadEarlierChat()
+        runCurrent()
+
+        assertEquals(1, fake.earlierCount)
+        assertEquals(listOf("old", "new"), vm.state.value.chat.items.map {
+            if (it is ChatItem.User) it.text else (it as ChatItem.Assistant).text
+        })
+        assertEquals(false, vm.state.value.chat.hasEarlier)
+    }
+
+    @Test
+    fun aNewSessionShowsTheNoticeUntilTheNextInteractionOrTenSeconds() = chatTest {
+        var first = true
+        val fake = FakeChat().apply {
+            nextRead = {
+                if (first) {
+                    first = false
+                    ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "new session")), sessionChanged = true)
+                } else {
+                    ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "new session")))
+                }
+            }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertTrue("the notice is shown after a session change", vm.state.value.chat.sessionNotice)
+
+        advanceTimeBy(9_999)
+        runCurrent()
+        assertTrue(vm.state.value.chat.sessionNotice)
+        advanceTimeBy(2)
+        runCurrent()
+        assertFalse("the notice is transient", vm.state.value.chat.sessionNotice)
+
+        first = true
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertTrue(vm.state.value.chat.sessionNotice)
+        vm.onInputChange(androidx.compose.ui.text.input.TextFieldValue("x"))
+        assertFalse("the next interaction hides the notice", vm.state.value.chat.sessionNotice)
+    }
+
+    @Test
+    fun aDetachedWindowOffersJumpToLatest() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "history")), detached = true) }
+            nextLatest = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(2, "latest"))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.detached)
+
+        vm.onJumpToLatestChat()
+        runCurrent()
+
+        assertEquals(1, fake.latestCount)
+        assertFalse(vm.state.value.chat.detached)
+        assertEquals(listOf("latest"), vm.state.value.chat.items.map { (it as ChatItem.User).text })
+    }
+
+    @Test
+    fun aMachineWithoutBase64HasItsOwnAvailability() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.ReadError, reason = ChatReadReason.NoBase64) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+
+        assertEquals(ChatAvailability.NoBase64, vm.state.value.chat.availability)
+        assertEquals(1, fake.refreshCount)
+    }
+}

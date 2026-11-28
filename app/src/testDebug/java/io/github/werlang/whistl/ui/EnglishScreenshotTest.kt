@@ -73,6 +73,18 @@ class EnglishScreenshotTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChat() {
+        checkThreeVariants(ShotScreen.AgentChat)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatThought() {
+        checkThreeVariants(ShotScreen.AgentChatThought)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
     fun settings() {
         checkThreeVariants(ShotScreen.Settings)
     }

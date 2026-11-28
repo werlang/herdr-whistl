@@ -4,6 +4,11 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.werlang.whistl.core.chat.ChatRead
+import io.github.werlang.whistl.core.chat.ChatReadReason
+import io.github.werlang.whistl.core.chat.ChatReadStatus
+import io.github.werlang.whistl.core.chat.ChatTranscriptReader
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.data.ActionResult
 import io.github.werlang.whistl.data.AgentAction
 import io.github.werlang.whistl.data.AgentsRepository
@@ -31,11 +36,16 @@ import io.github.werlang.whistl.domain.action
 import io.github.werlang.whistl.domain.ctrlCombination
 import io.github.werlang.whistl.domain.letterCombination
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -45,6 +55,7 @@ import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why the screen cannot type or send, or why the last action did not go through. */
 enum class AgentNotice {
@@ -158,6 +169,11 @@ data class AgentUiState(
     /** The limits answer, once Check limits was tapped in the menu (0.7.6). */
     val limits: LimitsResult? = null,
     val limitsLoading: Boolean = false,
+    /** Terminal is the default surface; Chat shows the normalized transcript of a supported harness. */
+    val mode: AgentViewMode = AgentViewMode.Terminal,
+    val chat: ChatUiState = ChatUiState(),
+    /** Whether this terminal has a chat adapter: the Chat segment is disabled when it does not (SPEC §2.5). */
+    val chatEnabled: Boolean = true,
 )
 
 /**
@@ -188,6 +204,8 @@ private data class Interaction(
     /** The limits, asked from the menu on the tap (0.7.6). */
     val limits: LimitsResult? = null,
     val limitsLoading: Boolean = false,
+    /** The selected surface. Terminal stays the default; toggling does not close the terminal stream. */
+    val mode: AgentViewMode = AgentViewMode.Terminal,
 )
 
 /**
@@ -228,9 +246,34 @@ class AgentViewModel(
     private val pins: PinnedAgents,
     private val agentsRepo: AgentsRepository = agents,
     private val limits: LimitsRepository? = null,
+    private val chat: ChatTranscriptService? = null,
 ) : ViewModel() {
     private val handle = MutableStateFlow<TerminalHandle?>(null)
     private val interaction = MutableStateFlow(Interaction())
+    private val chatState = MutableStateFlow(ChatUiState())
+
+    /** The open transcript reader, and the foreground PID it was opened for. */
+    private var chatReader: ChatTranscriptReader? = null
+    private var chatReaderPid: Long? = null
+
+    /** The terminal metadata the reader was built from, to notice a restart or a new foreground process. */
+    private var chatSignature: ChatSignature? = null
+
+    /** The screen's own activity: Chat selected, the Agent destination visible, and the app started. */
+    private var screenVisible: Boolean = false
+    private var lifecycleStarted: Boolean = false
+    private var chatActive: Boolean = false
+
+    /** Bumped whenever Chat stops being active, so a late read never lands in another mode or target. */
+    private var chatGeneration: Long = 0L
+    private var chatJob: Job? = null
+    private val chatWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** How long the loop waits before its next automatic read: three seconds, or the error backoff (V3). */
+    private var chatPollDelayMs: Long = CHAT_POLL_MS
+
+    /** The timer that hides the session-changed notice after [SESSION_NOTICE_MS]. */
+    private var sessionNoticeJob: Job? = null
 
     /** The key the pin is stored under, the same one the Agents list and the Space detail use. */
     private val pinKey: String = PinnedAgents.key(machineId, address)
@@ -244,11 +287,18 @@ class AgentViewModel(
     }
 
     /**
-     * What the screen owns — its interaction state, whether this agent is pinned, and the machine's connection — as one flow,
-     * so the screen's state stays a five-way combine.
+     * What the screen owns — its interaction state, whether this agent is pinned, the machine's connection and the chat
+     * window — as one flow, so the screen's state stays a five-way combine.
      */
-    private val ownState = combine(interaction, pins.pinned, connection) { own, keys, state ->
-        Triple(own, pinKey in keys, state)
+    private data class OwnState(
+        val interaction: Interaction,
+        val pinned: Boolean,
+        val machineState: ConnectionState,
+        val chat: ChatUiState,
+    )
+
+    private val ownState = combine(interaction, pins.pinned, connection, chatState) { own, keys, state, chat ->
+        OwnState(own, pinKey in keys, state, chat)
     }
 
     private val screen = handle.flatMapLatest { open ->
@@ -268,6 +318,37 @@ class AgentViewModel(
         .map { list -> list.firstOrNull { it.machineId == machineId && it.agent.terminal.address == address } }
         .scan(Sighting()) { seen, now -> Sighting(now = now, lastSeen = now ?: seen.lastSeen) }
 
+    /**
+     * The only terminal facts that decide the chat target and its support: a status, turn or title change is not one, so
+     * the loop is not woken by the many updates a working agent produces (V1).
+     *
+     * @property state the terminal's lifecycle state.
+     * @property pid the foreground process, which names the harness session.
+     * @property supported whether an adapter recognises the terminal as it is now, or `null` when the machine currently
+     *   lists no terminal for this address (offline), which says nothing about support.
+     */
+    private data class ChatTarget(val state: TerminalState?, val pid: Long?, val supported: Boolean?)
+
+    private val chatTarget: StateFlow<ChatTarget> = agentsRepo.agents
+        .map { list ->
+            list.firstOrNull { it.machineId == machineId && it.agent.terminal.address == address }
+                ?.agent?.terminal
+        }
+        // An offline machine drops its agents from the list; the last one seen still decides support (V5, V7).
+        .scan<io.github.werlang.whistl.domain.Terminal?, io.github.werlang.whistl.domain.Terminal?>(null) { previous, now ->
+            now ?: previous
+        }
+        .distinctUntilChanged()
+        .map { terminal ->
+            ChatTarget(
+                state = terminal?.state,
+                pid = terminal?.foreground?.pid,
+                supported = terminal?.let { chat?.supports(it) == true },
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ChatTarget(state = null, pid = null, supported = null))
+
     /** The screen's state. */
     val state: StateFlow<AgentUiState> = combine(
         screen,
@@ -275,7 +356,7 @@ class AgentViewModel(
         machines.machines(),
         settings.settings,
         ownState,
-    ) { output, sighting, machineList, prefs, (own, pinned, machineState) ->
+    ) { output, sighting, machineList, prefs, own ->
         val machine = machineList.firstOrNull { it.id == machineId }
         build(
             output,
@@ -284,9 +365,10 @@ class AgentViewModel(
             machine?.user.orEmpty(),
             prefs.fontSize,
             prefs.shortcutBar,
-            own,
-            pinned,
-            machineState,
+            own.interaction,
+            own.pinned,
+            own.machineState,
+            own.chat,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, placeholder())
 
@@ -302,6 +384,42 @@ class AgentViewModel(
             }
             paneSize?.let { (cols, rows) -> handle.value?.resize(cols, rows) }
         }
+        // A change of the chat target (the terminal's state or foreground process) can repair or invalidate the reader;
+        // a status, turn or title change cannot. Wake the loop only for the former (V1), and keep the Chat segment's
+        // support current when a shell later starts Claude Code (V7).
+        viewModelScope.launch {
+            chatTarget.collect { target ->
+                when (target.supported) {
+                    false -> {
+                        if (chatActive) stopChatLoop()
+                        chatState.value = unsupportedChat()
+                    }
+                    true -> {
+                        if (chatState.value.availability == ChatAvailability.Unsupported) {
+                            chatState.update { it.copy(availability = ChatAvailability.Loading) }
+                        }
+                        if (chatActive) {
+                            updateChatForConnection()
+                            chatWake.trySend(Unit)
+                        } else {
+                            // A shell that later runs Claude Code becomes supported without the user leaving the screen.
+                            refreshChatActivity()
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+        }
+        // A connection only needs a read when it comes back: offline and connecting keep the items and stop the reads (V5).
+        viewModelScope.launch {
+            var wasConnected: Boolean? = null
+            connection.collect { state ->
+                val connected = state is ConnectionState.Connected
+                if (chatState.value.availability != ChatAvailability.Unsupported) updateChatForConnection()
+                if (connected && wasConnected != true && chatActive) chatWake.trySend(Unit)
+                wasConnected = connected
+            }
+        }
     }
 
     /**
@@ -316,6 +434,143 @@ class AgentViewModel(
     }
 
     /**
+     * Switches the Agent screen between its terminal and its chat. The terminal stream stays attached while Chat is
+     * showing, so toggling back keeps the canvas, the cursor, the scrollback and the pane size; polling starts only when
+     * Chat is actually visible.
+     *
+     * @param mode the surface to show.
+     */
+    fun onMode(mode: AgentViewMode) {
+        if (interaction.value.mode == mode) return
+        clearSessionNotice()
+        if (mode == AgentViewMode.Chat && !chatSupportedNow()) {
+            // An unsupported harness never opens a reader or polls; the Chat segment is disabled in the UI (V7).
+            chatState.value = unsupportedChat()
+            return
+        }
+        interaction.update { it.copy(mode = mode) }
+        if (mode == AgentViewMode.Chat) {
+            refreshChatActivity()
+        } else {
+            stopChatLoop()
+        }
+    }
+
+    /**
+     * The Agent destination is visible or not, reported by the screen's lifecycle. Polling only runs while it is visible.
+     *
+     * @param visible whether the Agent screen is composed in front of the user.
+     */
+    fun onScreenVisible(visible: Boolean) {
+        if (screenVisible == visible) return
+        screenVisible = visible
+        refreshChatActivity()
+    }
+
+    /**
+     * The app is started or stopped, reported by the screen's lifecycle (ON_START/ON_STOP). A stopped app stops polling
+     * immediately; starting again refreshes at once.
+     *
+     * @param started whether the app is at least started.
+     */
+    fun onLifecycleStarted(started: Boolean) {
+        if (lifecycleStarted == started) return
+        lifecycleStarted = started
+        refreshChatActivity()
+    }
+
+    /** Retry after a chat read error: the next read resumes from the same cursor, and the backoff resets to three seconds. */
+    fun onRetryChat() {
+        val current = chatState.value
+        if (current.availability != ChatAvailability.ReadError &&
+            current.availability != ChatAvailability.NoBase64 &&
+            !current.earlierFailed
+        ) {
+            return
+        }
+        clearSessionNotice()
+        chatState.update {
+            it.copy(
+                availability = if (it.availability == ChatAvailability.ReadError) ChatAvailability.Loading else it.availability,
+                earlierFailed = false,
+            )
+        }
+        chatPollDelayMs = CHAT_POLL_MS
+        refreshChatActivity()
+    }
+
+    /** Loads one bounded page before the oldest loaded entry, keeping the visible anchor. */
+    fun onLoadEarlierChat() {
+        val reader = chatReader ?: return
+        val current = chatState.value
+        if (!current.hasEarlier || current.loadingEarlier) return
+        clearSessionNotice()
+        chatState.update { it.copy(loadingEarlier = true, earlierFailed = false) }
+        val generation = chatGeneration
+        viewModelScope.launch {
+            val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.earlier() }
+            if (generation != chatGeneration || reader !== chatReader || !chatActive) {
+                chatState.update { it.copy(loadingEarlier = false) }
+                return@launch
+            }
+            if (read == null || read.status == ChatReadStatus.ReadError) {
+                chatState.update { it.copy(loadingEarlier = false, earlierFailed = true) }
+                return@launch
+            }
+            if (read.sessionChanged) showSessionNotice()
+            chatPollDelayMs = CHAT_POLL_MS
+            chatState.update {
+                it.copy(
+                    availability = availabilityOf(read),
+                    items = read.items,
+                    hasEarlier = read.hasEarlier,
+                    loadingEarlier = false,
+                    earlierFailed = false,
+                    detached = read.detached,
+                )
+            }
+        }
+    }
+
+    /**
+     * Jump to latest (V10): drops the history window and reads a fresh tail, so new messages append again. The screen calls
+     * this from the button shown while [ChatUiState.detached].
+     */
+    fun onJumpToLatestChat() {
+        val reader = chatReader ?: return
+        clearSessionNotice()
+        val generation = chatGeneration
+        viewModelScope.launch {
+            val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.latest() }
+            if (generation != chatGeneration || reader !== chatReader) return@launch
+            if (read == null || read.status == ChatReadStatus.ReadError) {
+                chatState.update {
+                    it.copy(
+                        availability = if (read?.reason == ChatReadReason.NoBase64) {
+                            ChatAvailability.NoBase64
+                        } else {
+                            ChatAvailability.ReadError
+                        },
+                        detached = false,
+                    )
+                }
+                return@launch
+            }
+            chatPollDelayMs = CHAT_POLL_MS
+            chatState.update {
+                it.copy(
+                    availability = availabilityOf(read),
+                    items = read.items,
+                    hasEarlier = read.hasEarlier,
+                    loadingEarlier = false,
+                    earlierFailed = false,
+                    detached = read.detached,
+                )
+            }
+        }
+    }
+
+    /**
      * The text field changed. Ctrl armed on an empty field sends one typed letter as its Ctrl combination (phase 7 r9, user
      * decision): `s` goes out as `ctrl+s`, the field stays empty, and Ctrl disarms. So `sleep` typed with Ctrl armed on an
      * empty field begins with Ctrl+S; that is the intended result, not a fault. Every other change only inserts and keeps Ctrl
@@ -327,6 +582,7 @@ class AgentViewModel(
      * @param newValue the field after the change.
      */
     fun onInputChange(newValue: TextFieldValue) {
+        clearSessionNotice()
         val own = interaction.value
         // Ctrl takes the character that was just typed, whatever is already in the field: with a half-written line, `Ctrl`
         // then `x` used to insert an `x` instead of pressing `ctrl+x` (0.6.2).
@@ -351,6 +607,7 @@ class AgentViewModel(
      * @param key the key tapped.
      */
     fun onKey(key: ShortcutKey) {
+        clearSessionNotice()
         val current = state.value
         if (!current.canType) return
         val own = interaction.value
@@ -384,6 +641,7 @@ class AgentViewModel(
      * latched Ctrl (phase 7 r5 amendment U3): Ctrl disarms, and only a bar key takes it. Empty text or no connection does nothing.
      */
     fun onSend() {
+        clearSessionNotice()
         val current = state.value
         if (!current.canSend) return
         val own = interaction.value
@@ -581,6 +839,7 @@ class AgentViewModel(
 
     /** The screen closes: the terminal stops being read and the machine's lease is given back. */
     fun onLeave() {
+        stopChatLoop()
         handle.value?.close()
     }
 
@@ -609,6 +868,7 @@ class AgentViewModel(
      * cannot express that.
      */
     fun onSendKeys() {
+        clearSessionNotice()
         val current = state.value
         if (!current.canType) return
         val own = interaction.value
@@ -630,6 +890,223 @@ class AgentViewModel(
         }
     }
 
+    /** The agent's terminal as the repository lists it now, or `null` when it is gone. */
+    private fun currentTerminal(): io.github.werlang.whistl.domain.Terminal? =
+        agentsRepo.agents.value
+            .firstOrNull { it.machineId == machineId && it.agent.terminal.address == address }
+            ?.agent?.terminal
+
+    /** The machine's connection now, without opening a new one. A removed machine reads as offline. */
+    private fun connectionNow(): ConnectionState = try {
+        machines.observe(machineId).value
+    } catch (e: NoSuchElementException) {
+        ConnectionState.Offline
+    }
+
+    /**
+     * A compact identity of the terminal metadata that decides the chat target (V2): its lifecycle state and foreground
+     * process. A turn, status or title change does not alter it, so a turn finishing during a read never discards that read.
+     * It contains no text that is ever logged.
+     *
+     * @property state the terminal's lifecycle state.
+     * @property pid the foreground process id.
+     */
+    private data class ChatSignature(val state: TerminalState?, val pid: Long?)
+
+    private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature =
+        ChatSignature(state = terminal.state, pid = terminal.foreground?.pid)
+
+    /** Whether a chat adapter recognises the terminal as it is now (V7), using the last one seen while offline. */
+    private fun chatSupportedNow(): Boolean = chatTarget.value.supported != false
+
+    /** Starts, wakes or stops the chat loop from the current mode, visibility, lifecycle and support. */
+    private fun refreshChatActivity() {
+        if (!chatSupportedNow()) {
+            if (chatActive) stopChatLoop()
+            chatState.value = unsupportedChat()
+            return
+        }
+        if (chatState.value.availability == ChatAvailability.Unsupported) {
+            chatState.update { it.copy(availability = ChatAvailability.Loading) }
+        }
+        val shouldRun = interaction.value.mode == AgentViewMode.Chat && screenVisible && lifecycleStarted
+        if (!shouldRun) {
+            if (chatActive) stopChatLoop()
+            return
+        }
+        if (!chatActive) {
+            chatActive = true
+            chatGeneration++
+            chatPollDelayMs = CHAT_POLL_MS
+            updateChatForConnection()
+            ensureChatLoop()
+        } else {
+            chatWake.trySend(Unit)
+        }
+    }
+
+    /** Stops polling at once and makes every read already in flight land nowhere. */
+    private fun stopChatLoop() {
+        chatActive = false
+        chatGeneration++
+        chatJob?.cancel()
+        chatJob = null
+    }
+
+    /** Shows the machine's state while the loop is between reads, without discarding the conversation already loaded. */
+    private fun updateChatForConnection() {
+        if (chatState.value.availability == ChatAvailability.Unsupported) return
+        val next = when (connectionNow()) {
+            ConnectionState.Connecting -> ChatAvailability.Connecting
+            is ConnectionState.Connected -> if (chatState.value.availability in setOf(
+                    ChatAvailability.Connecting,
+                    ChatAvailability.Offline,
+                )
+            ) {
+                ChatAvailability.Loading
+            } else {
+                chatState.value.availability
+            }
+            else -> ChatAvailability.Offline
+        }
+        chatState.update { it.copy(availability = next) }
+    }
+
+    private fun ensureChatLoop() {
+        if (chatJob?.isActive == true) {
+            chatWake.trySend(Unit)
+            return
+        }
+        chatJob = viewModelScope.launch {
+            while (chatActive) {
+                val generation = chatGeneration
+                var failed = false
+                val next = try {
+                    pollChatOnce()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = true
+                    chatState.value.copy(availability = ChatAvailability.ReadError)
+                }
+                if (generation != chatGeneration || !chatActive) {
+                    if (!chatActive) return@launch
+                    continue
+                }
+                if (next != null) {
+                    chatState.value = next
+                    failed = failed || next.availability in ERROR_AVAILABILITIES
+                }
+                // A successful read resets the three-second cadence; an error doubles the wait up to thirty seconds (V3).
+                chatPollDelayMs = if (failed) backoffAfter(chatPollDelayMs) else CHAT_POLL_MS
+                // A wake that arrived while the read ran is stale: that read already used the current target.
+                while (chatWake.tryReceive().isSuccess) {
+                    // Drop it.
+                }
+                withTimeoutOrNull(chatPollDelayMs) { chatWake.receive() }
+            }
+        }
+    }
+
+    /**
+     * One chat read. It never talks to the machine unless the machine is connected and the terminal is a live harness
+     * this build can read. A changed target is reopened; a late result is discarded by the caller's generation check.
+     */
+    private suspend fun pollChatOnce(): ChatUiState? {
+        val service = chat ?: return unsupportedChat()
+        val terminal = currentTerminal() ?: return chatState.value.copy(availability = ChatAvailability.Offline)
+        if (!service.supports(terminal)) return unsupportedChat()
+        if (terminal.state != io.github.werlang.whistl.domain.TerminalState.Live) {
+            return chatState.value.copy(availability = ChatAvailability.Finished)
+        }
+        when (connectionNow()) {
+            ConnectionState.Connecting -> return chatState.value.copy(availability = ChatAvailability.Connecting)
+            is ConnectionState.Connected -> Unit
+            else -> return chatState.value.copy(availability = ChatAvailability.Offline)
+        }
+        val signature = signatureOf(terminal)
+        if (signature != chatSignature) {
+            chatSignature = signature
+            val pid = terminal.foreground?.pid
+            if (chatReader != null && (pid == null || pid != chatReaderPid)) {
+                chatReader = null
+                chatReaderPid = null
+            }
+        }
+        var reader = chatReader
+        if (reader == null) {
+            reader = service.open(machineId, terminal) ?: return unsupportedChat()
+            chatReader = reader
+            chatReaderPid = terminal.foreground?.pid
+        }
+        val read = readWithTimeout(reader)
+        if (reader !== chatReader || !chatActive) return null
+        val after = currentTerminal()
+        if (after == null || signatureOf(after) != signature) return null
+        if (read.sessionChanged) showSessionNotice()
+        val current = chatState.value
+        return current.copy(
+            availability = availabilityOf(read),
+            items = read.items,
+            hasEarlier = read.hasEarlier,
+            detached = read.detached,
+        )
+    }
+
+    private suspend fun readWithTimeout(reader: ChatTranscriptReader): ChatRead =
+        withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.refresh() }
+            ?: ChatRead(
+                status = ChatReadStatus.ReadError,
+                items = chatState.value.items,
+                hasEarlier = reader.hasEarlier,
+            )
+
+    /** Shows the "the conversation started over" notice until the next interaction or [SESSION_NOTICE_MS] (V6). */
+    private fun showSessionNotice() {
+        sessionNoticeJob?.cancel()
+        chatState.update { it.copy(sessionNotice = true) }
+        sessionNoticeJob = viewModelScope.launch {
+            delay(SESSION_NOTICE_MS)
+            chatState.update { it.copy(sessionNotice = false) }
+        }
+    }
+
+    /** Hides the session-changed notice at once, because the user just did something. */
+    private fun clearSessionNotice() {
+        sessionNoticeJob?.cancel()
+        sessionNoticeJob = null
+        chatState.update { it.copy(sessionNotice = false) }
+    }
+
+    private fun unsupportedChat(): ChatUiState = chatState.value.copy(
+        availability = ChatAvailability.Unsupported,
+        items = emptyList(),
+        hasEarlier = false,
+        loadingEarlier = false,
+        earlierFailed = false,
+        detached = false,
+        sessionNotice = false,
+    )
+
+    private fun availabilityOf(read: ChatRead): ChatAvailability = when (read.status) {
+        ChatReadStatus.Ready -> ChatAvailability.Ready
+        ChatReadStatus.WaitingMetadata -> ChatAvailability.WaitingMetadata
+        ChatReadStatus.WaitingTranscript -> ChatAvailability.WaitingTranscript
+        ChatReadStatus.ReadError -> if (read.reason == ChatReadReason.NoBase64) {
+            ChatAvailability.NoBase64
+        } else {
+            ChatAvailability.ReadError
+        }
+    }
+
+    /** The wait after an error: 6 s, 12 s, 24 s, then every 30 s until a read succeeds or Retry is tapped (V3). */
+    private fun backoffAfter(current: Long): Long = when {
+        current < 6_000L -> 6_000L
+        current < 12_000L -> 12_000L
+        current < 24_000L -> 24_000L
+        else -> RETRY_MAX_MS
+    }
+
     private fun build(
         output: TerminalScreen,
         sighting: Sighting,
@@ -640,6 +1117,7 @@ class AgentViewModel(
         own: Interaction,
         pinned: Boolean,
         machineState: ConnectionState,
+        chatWindow: ChatUiState,
     ): AgentUiState {
         // No connection (offline, or still connecting): the agent is shown as last seen, so its status and space stay (phase 7 r7).
         val offline = output.reach == TerminalReach.Offline && !own.unavailable
@@ -693,6 +1171,9 @@ class AgentViewModel(
             renameDraft = own.renameDraft,
             limits = own.limits,
             limitsLoading = own.limitsLoading,
+            mode = own.mode,
+            chat = chatWindow,
+            chatEnabled = terminal != null && chat?.supports(terminal) == true,
         )
     }
 
@@ -733,6 +1214,26 @@ class AgentViewModel(
         pinned = false,
         fontSize = FontSize.Medium,
     )
+
+    private companion object {
+        /** Chat is polled immediately and then about every three seconds while it is the selected surface. */
+        const val CHAT_POLL_MS: Long = 3_000L
+
+        /** The longest wait between automatic reads after failures: the loop never gives up. */
+        const val RETRY_MAX_MS: Long = 30_000L
+
+        /** How long the "new session" notice stays unless the user interacts first. */
+        const val SESSION_NOTICE_MS: Long = 10_000L
+
+        /** One transcript read is bounded; a slow machine never holds the loop forever. */
+        const val CHAT_READ_TIMEOUT_MS: Long = 8_000L
+
+        /** The availability values that make the loop back off. A machine without base64 cannot be fixed by polling. */
+        val ERROR_AVAILABILITIES: Set<ChatAvailability> = setOf(
+            ChatAvailability.ReadError,
+            ChatAvailability.NoBase64,
+        )
+    }
 }
 
 /** The size a screen starts at, before its pane has been measured. */

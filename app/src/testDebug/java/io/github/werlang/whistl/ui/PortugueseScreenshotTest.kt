@@ -64,6 +64,42 @@ class PortugueseScreenshotTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChat() {
+        checkTwoThemes(ShotScreen.AgentChat)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatEarlier() {
+        checkTwoThemes(ShotScreen.AgentChatEarlier)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatThought() {
+        checkTwoThemes(ShotScreen.AgentChatThought)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatWaiting() {
+        checkTwoThemes(ShotScreen.AgentChatWaiting)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatError() {
+        checkTwoThemes(ShotScreen.AgentChatError)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatUnsupported() {
+        checkTwoThemes(ShotScreen.AgentChatUnsupported)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
     fun settings() {
         checkTwoThemes(ShotScreen.Settings)
     }

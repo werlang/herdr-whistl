@@ -30,6 +30,10 @@ import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.ConnectionState
 import io.github.werlang.whistl.data.ErrorKind
 import io.github.werlang.whistl.demo.FakeCore
+import io.github.werlang.whistl.demo.DemoConversation
+import io.github.werlang.whistl.demo.demoConversation
+import io.github.werlang.whistl.demo.demoEarlier
+import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.domain.HelloResult
 import io.github.werlang.whistl.domain.Machine
@@ -53,6 +57,7 @@ import io.github.werlang.whistl.ui.machines.HOST_KEY_SHEET_TAG
 import io.github.werlang.whistl.ui.settings.LICENSES_SHEET_TAG
 import io.github.werlang.whistl.ui.space.NEW_AGENT_TAG
 import io.github.werlang.whistl.ui.space.PICKER_SHEET_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
 import io.github.werlang.whistl.ui.spaces.CLOSE_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_CLOSE_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_RENAME_TAG
@@ -212,6 +217,24 @@ enum class ShotScreen(val slug: String) {
 
     /** The Spaces list with a space whose home folder could not be read: its unresolved-home text. */
     SpacesUnresolvedHome("spaces-unresolved-home"),
+
+    /** The Agent screen's chat surface with a prompt, thinking, a reply, a tool result and a notice. */
+    AgentChat("agent-chat"),
+
+    /** The chat surface on a terminal with no chat adapter: the toggle is disabled and says why. */
+    AgentChatUnsupported("agent-chat-unsupported"),
+
+    /** The chat surface while the harness session exists but its transcript file does not. */
+    AgentChatWaiting("agent-chat-waiting"),
+
+    /** The chat surface after a failed transcript read, with Retry. */
+    AgentChatError("agent-chat-error"),
+
+    /** The chat surface with a backward page still available. */
+    AgentChatEarlier("agent-chat-earlier"),
+
+    /** The chat surface with a thought expanded. */
+    AgentChatThought("agent-chat-thought"),
 }
 
 /**
@@ -286,6 +309,10 @@ fun ShotScreen.route(): String = when (this) {
     ShotScreen.Spaces, ShotScreen.SpacesEmpty, ShotScreen.SpacesLong, ShotScreen.SpacesNoMachine, ShotScreen.NewSpace,
     ShotScreen.SpaceMenu, ShotScreen.RenameSpace, ShotScreen.CloseSpaceConfirm,
     -> Routes.SPACES
+    ShotScreen.AgentChat, ShotScreen.AgentChatWaiting, ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier,
+    ShotScreen.AgentChatThought,
+    -> Routes.agent("mac", "t-working")
+    ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
 }
 
 /**
@@ -366,6 +393,12 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.SpaceDetailEmpty -> app.getString(R.string.space_detail_empty_title)
         ShotScreen.SpaceDetailMissing -> app.getString(R.string.space_detail_missing)
         ShotScreen.SpacesUnresolvedHome -> app.getString(R.string.destination_spaces)
+        ShotScreen.AgentChat -> "The fix is to accept"
+        ShotScreen.AgentChatUnsupported -> app.getString(R.string.agent_chat_unsupported_caption)
+        ShotScreen.AgentChatWaiting -> app.getString(R.string.agent_chat_waiting_transcript)
+        ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
+        ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
+        ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
     }
 }
 
@@ -429,6 +462,30 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
         }
 
         ShotScreen.AgentOffline -> core.addAgent("lab", "t-lab", AgentStatus.Idle, "/srv/lab")
+        ShotScreen.AgentChatWaiting -> core.setChat(
+            "t-working",
+            DemoConversation(status = ChatReadStatus.WaitingTranscript, items = emptyList(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChatError -> core.setChat(
+            "t-working",
+            DemoConversation(status = ChatReadStatus.ReadError, items = emptyList(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChatEarlier -> core.setChat(
+            "t-working",
+            DemoConversation(items = demoConversation(), earlier = demoEarlier()),
+        )
+        ShotScreen.AgentChatThought -> core.setChat(
+            "t-working",
+            DemoConversation(items = demoConversation(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChat -> core.setChat(
+            "t-working",
+            DemoConversation(items = demoConversation(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChatUnsupported -> core.setChat(
+            "t-plain",
+            DemoConversation(items = emptyList(), earlier = emptyList()),
+        )
         ShotScreen.SpaceDetailEmpty -> core.addDemoSpace("mac", "sp_empty", "gladcode2", "")
         ShotScreen.SpacesUnresolvedHome -> core.addDemoSpace("mac", "sp_home", "home", "/home/demo/unreadable")
         ShotScreen.MachinesIssues -> {
@@ -677,6 +734,19 @@ abstract class ScreenHarness {
                 // The About section is the third item of the Settings list; it is only composed once the list reaches it.
                 composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(SETTINGS_ABOUT_INDEX)
                 clickByText(RuntimeEnvironment.getApplication().getString(R.string.settings_licenses))
+            }
+
+            ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
+            ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
+            -> {
+                clickByText(app.getString(R.string.agent_view_chat))
+                composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
+                if (screen == ShotScreen.AgentChatThought) {
+                    clickByText(app.getString(R.string.agent_chat_thought), scroll = true)
+                }
+                if (screen == ShotScreen.AgentChatEarlier) {
+                    composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+                }
             }
             else -> Unit
         }

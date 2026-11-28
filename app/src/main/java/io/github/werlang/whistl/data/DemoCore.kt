@@ -1,5 +1,7 @@
 package io.github.werlang.whistl.data
 
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
+
 /**
  * The fake data set the debug build can run on instead of the real repositories (demo mode, phase 4).
  *
@@ -27,4 +29,7 @@ interface DemoCore {
 
     /** The subscription limits the demo machines report, so the card's limits line has something to show (0.7.4). */
     val limits: LimitsRepository
+
+    /** The chat conversations the demo agents show, without contacting a machine. */
+    val chat: ChatTranscriptService
 }

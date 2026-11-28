@@ -110,4 +110,28 @@ class EnglishStatesScreenshotTest : ScreenHarness() {
     fun spacesUnresolvedHome() {
         checkTwoThemes(ShotScreen.SpacesUnresolvedHome)
     }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatUnsupported() {
+        checkTwoThemes(ShotScreen.AgentChatUnsupported)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatWaiting() {
+        checkTwoThemes(ShotScreen.AgentChatWaiting)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatError() {
+        checkTwoThemes(ShotScreen.AgentChatError)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatEarlier() {
+        checkTwoThemes(ShotScreen.AgentChatEarlier)
+    }
 }
