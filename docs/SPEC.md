@@ -173,7 +173,10 @@ and the label **New agent**.
    title), then a horizontally scrolling **shortcut key bar**, then a text field + Send. The screen is the
    terminal's own: its bytes come from a framed stream (`terminal.attach`, §5.1) into a VT emulator, and the screen
    draws the emulator's cells on a Canvas. Colour (16, 256 and 24-bit), bold, italic, underline, strike-through,
-   dim, inverse, the cursor and the alternate screen (htop, vim) are drawn as the program sent them. The pane is
+   dim, inverse, the cursor and the alternate screen (htop, vim) are drawn as the program sent them. While the program
+   is on the alternate screen the pane shows only the program's own screen: the main screen's history stays in the
+   emulator but is hidden until the program leaves it, and a drag pages the program (PgUp/PgDn) instead of scrolling
+   that older output. The pane is
    measured in cells and the core is told the size with a RESIZE frame (§5.1). While the IME is visible the font is
    85% of the chosen size, and the cell metrics are derived from it, so the shorter pane reports more rows to the
    core and the TUI reflows instead of scrolling off the top. Each line is also a node of its own, so a screen
@@ -627,6 +630,18 @@ Codex…) and key glyphs (Esc, ↑) are not translated.
   behaviour runs as instrumented tests on the device (`app/src/androidTest`,
   `scripts/gradle connectedDebugAndroidTest`), on the recorded attach streams in
   `docs/protocol-fixtures/`.
+- **The alternate screen exposes the main scrollback (phase 8 r3 follow-up).**
+  While the alternate screen is active, `terminal-core` 1.0.8 keeps returning
+  the main screen's scrollback from `snapshotScreenState()`. A frame built from
+  it carried stale shell history above htop or Claude Code, so the Agent screen
+  read it as scrollable history and the drag stopped paging the program.
+  `VtSnapshot.alternateScreen` now carries
+  `ScreenBuffer.isUsingAlternateScreen()`, and `VtScreen.frame` leaves the
+  history out while it is set; the engine keeps it, so it comes back when the
+  program leaves the alternate screen. The device test
+  `theAlternateScreenIsReportedAndHidesTheMainHistory` pins the engine side, and
+  `VtScreenAlternateTest` and `AgentAlternatePagingTest` pin the frame and the
+  drag.
 
 Implementation choices that this spec does not pin down (tilde resolution, the bundled BouncyCastle
 as the SSH provider on every API level, the recorded `terminal.interrupt` fixture, screenshot platform, release signing) are recorded

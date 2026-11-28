@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dragging back through Claude Code (and other full-screen programs) pages the program again instead of stopping after one
+  screen of old shell output.
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
