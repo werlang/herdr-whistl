@@ -1,0 +1,256 @@
+package io.github.werlang.whistl.core.chat
+
+import io.github.werlang.whistl.core.rpc.ExecResult
+import io.github.werlang.whistl.domain.Terminal
+
+/**
+ * The harness-neutral shape of one conversation item. The core chat reader produces these; the UI renders them and never
+ * parses a terminal screen or a harness-specific JSONL entry (SPEC §2.5).
+ *
+ * Every item carries an [id] that is stable while the conversation window lives, so a lazy list can keep its scroll anchor
+ * when older items are prepended or new messages append.
+ */
+sealed interface ChatItem {
+    /** Stable identity inside the loaded window. */
+    val id: Long
+
+    /**
+     * A prompt the person typed.
+     *
+     * @property text the prompt, with harness wrappers removed.
+     * @property images how many image parts the prompt carried.
+     */
+    data class User(
+        override val id: Long,
+        val text: String,
+        val images: Int = 0,
+    ) : ChatItem
+
+    /**
+     * A reply from the assistant.
+     *
+     * @property text the reply as text; the screen renders its light markdown subset (bold, inline code, fenced code
+     *   and list lines).
+     */
+    data class Assistant(
+        override val id: Long,
+        val text: String,
+    ) : ChatItem
+
+    /**
+     * The assistant's thinking. It is public transcript content but is collapsed by default in the UI.
+     *
+     * @property text the thinking text.
+     */
+    data class Thought(
+        override val id: Long,
+        val text: String,
+    ) : ChatItem
+
+    /**
+     * One tool call, associated with its result when the transcript has one.
+     *
+     * @property toolId the harness id of the call, used to match a later result.
+     * @property name the tool name as the harness wrote it, for example `Bash`.
+     * @property title a short, human-readable subject, for example the command or the file.
+     * @property output the result text, bounded.
+     * @property status whether the call is still running, finished, or failed.
+     */
+    data class Tool(
+        override val id: Long,
+        val toolId: String?,
+        val name: String,
+        val title: String?,
+        val output: String,
+        val status: ChatToolStatus,
+    ) : ChatItem
+
+    /**
+     * A notice the transcript itself carries, such as an interruption, a compaction or a harness error.
+     *
+     * @property level how much attention it deserves.
+     * @property kind the translated message to show.
+     * @property detail the harness text or name the message refers to, bounded; `null` when the kind says it all.
+     */
+    data class Notice(
+        override val id: Long,
+        val level: ChatNoticeLevel,
+        val kind: ChatNoticeKind,
+        val detail: String? = null,
+    ) : ChatItem
+}
+
+/** How a tool call ended, as far as the transcript says. */
+enum class ChatToolStatus {
+    /** The call was written and no result has arrived yet. */
+    Running,
+
+    /** The result arrived without an error flag. */
+    Done,
+
+    /** The result arrived with an error flag. */
+    Failed,
+}
+
+/** The tone of a transcript notice. */
+enum class ChatNoticeLevel {
+    /** Informational: a compaction, an interruption, a command. */
+    Info,
+
+    /** Something the harness warned about. */
+    Warning,
+
+    /** A harness error. */
+    Error,
+}
+
+/** The notices the chat understands without knowing the harness's wording. */
+enum class ChatNoticeKind {
+    /** The conversation was compacted. */
+    Compacted,
+
+    /** The user interrupted the turn. */
+    Interrupted,
+
+    /** The user ran a slash command; the detail is the command line. */
+    Command,
+
+    /** A local command wrote to stderr; the detail is its text. */
+    CommandError,
+
+    /** The harness reported a warning or an error; the detail is its text. */
+    Harness,
+}
+
+/** How much of the transcript the reader could produce on one refresh. */
+enum class ChatReadStatus {
+    /** The transcript was read, and [ChatRead.items] is current. */
+    Ready,
+
+    /** The harness was recognised but its session metadata is missing (a stale PID, for example). */
+    WaitingMetadata,
+
+    /** The session exists, but its transcript file does not exist yet. */
+    WaitingTranscript,
+
+    /** The machine or the file could not be read. */
+    ReadError,
+}
+
+/**
+ * Why a read failed when [ChatReadStatus.ReadError] alone is not specific enough for the UI.
+ */
+enum class ChatReadReason {
+    /** The machine has no `base64` program, so the fixed command cannot encode its output. */
+    NoBase64,
+
+    /** The machine reported no `HOME`, so the session files cannot be located. */
+    NoHome,
+}
+
+/**
+ * The result of one transcript refresh.
+ *
+ * @property status how far the read got.
+ * @property items the conversation window after the read. A failed refresh keeps the previous items.
+ * @property hasEarlier whether a backward page can still be loaded.
+ * @property sessionId the harness session the items belong to, when known.
+ * @property detached whether the window is showing history and new bytes are not being appended.
+ * @property sessionChanged whether this read replaced a previous session's items.
+ * @property reason a fixed reason for [ChatReadStatus.ReadError], when one is known.
+ */
+data class ChatRead(
+    val status: ChatReadStatus,
+    val items: List<ChatItem> = emptyList(),
+    val hasEarlier: Boolean = false,
+    val sessionId: String? = null,
+    val detached: Boolean = false,
+    val sessionChanged: Boolean = false,
+    val reason: ChatReadReason? = null,
+)
+
+/** Runs one command on the agent's machine; [machineExec] in production, a local process in the tests. */
+fun interface ChatExec {
+    /**
+     * @param argv the program and its arguments, always a list.
+     * @return the exit code and the captured output.
+     */
+    suspend fun exec(argv: List<String>): ExecResult
+}
+
+/**
+ * A harness this app can read a conversation from. Claude Code is the first; a Codex adapter can implement the same seam
+ * without touching the polling, the UI or the normalized [ChatItem] types.
+ */
+interface ChatHarnessAdapter {
+    /** A stable identifier, for logs and tests. Never user-visible. */
+    val id: String
+
+    /**
+     * Whether this adapter recognises [terminal] as its harness.
+     *
+     * @param terminal the terminal as the core lists it.
+     * @return `true` when this adapter can follow it.
+     */
+    fun matches(terminal: Terminal): Boolean
+
+    /**
+     * Opens a reader for one terminal and session.
+     *
+     * @param machineId the machine the terminal runs on.
+     * @param terminal the terminal, including its optional foreground metadata.
+     * @param exec runs a fixed command on that machine.
+     * @return the reader, or `null` when the terminal has nothing this adapter can follow.
+     */
+    fun open(machineId: String, terminal: Terminal, exec: ChatExec): ChatTranscriptReader?
+}
+
+/**
+ * One open conversation reader. It keeps its own byte window and item window; the caller decides when to refresh it and
+ * when to discard it (a new foreground PID or another harness opens a new reader).
+ */
+interface ChatTranscriptReader {
+    /** Whether a backward page can still be loaded at this moment. */
+    val hasEarlier: Boolean
+
+    /**
+     * Reads the new bytes since the previous refresh.
+     *
+     * @return the current window and how far the read got.
+     */
+    suspend fun refresh(): ChatRead
+
+    /**
+     * Reads one bounded page before the oldest loaded byte and prepends it.
+     *
+     * @return the window after the page.
+     */
+    suspend fun earlier(): ChatRead
+
+    /**
+     * Drops the loaded history and reads a fresh tail, so new messages append again.
+     *
+     * @return the fresh tail.
+     */
+    suspend fun latest(): ChatRead
+}
+
+/**
+ * The app-side seam for chat transcripts. The production implementation runs `machine.exec`; the debug demo returns a
+ * fixed conversation. The polling, lifecycle and UI never know which one they have.
+ */
+interface ChatTranscriptService {
+    /**
+     * @param terminal the terminal as the core lists it.
+     * @return `true` when a registered harness recognises it.
+     */
+    fun supports(terminal: Terminal): Boolean
+
+    /**
+     * Opens a reader, or returns `null` for an unsupported terminal.
+     *
+     * @param machineId the machine the terminal runs on.
+     * @param terminal the terminal.
+     */
+    fun open(machineId: String, terminal: Terminal): ChatTranscriptReader?
+}
