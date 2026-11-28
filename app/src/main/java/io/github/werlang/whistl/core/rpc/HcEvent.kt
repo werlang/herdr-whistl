@@ -42,6 +42,12 @@ enum class TerminalEventKind(val wire: String) {
 
     /** Terminal size changed. */
     Size("size"),
+
+    /**
+     * The foreground process changed (observed; see `docs/event-shapes.md`). The data may be partial: a field it omits keeps the value
+     * the terminal already had, and an explicit `null` clears that field (`docs/event-shapes.md`).
+     */
+    Foreground("foreground"),
 }
 
 /**

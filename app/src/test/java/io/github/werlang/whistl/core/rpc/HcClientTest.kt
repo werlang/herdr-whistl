@@ -148,7 +148,7 @@ class HcClientTest {
         val result = response.getValue("result").jsonObject
         val terminals = result.getValue("terminals").jsonArray.map { element ->
             val terminal = element.jsonObject
-            if (terminal.getValue("address").jsonPrimitive.content != address) {
+            if (terminal["address"]?.jsonPrimitive?.content != address) {
                 element
             } else {
                 JsonObject(terminal + ("status" to buildJsonObject { put("app", "claude-code"); put("state", state) }))

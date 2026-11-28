@@ -7,7 +7,7 @@ the ones the code and its KDoc use.
 
 ## Status
 
-- **observed**: captured from hc 0.1.18 with `hc events --json --label …` by the supervisor on 2026-11-08, while a throwaway
+- **observed**: captured from hc 0.1.18 with `hc events --json --label …` on 2026-11-08, while a throwaway
   plain terminal was created, labelled, kept and unkept, retitled, killed and removed.
 - **recorded**: a fixture in `docs/protocol-fixtures/`, recorded from hc 0.1.18 on 2026-11-08 on an unfiltered subscription.
 - **synthetic**: written by hand from SPEC §5, because hc 0.1.18 could not be made to emit it on demand. Re-record it when hc
@@ -25,7 +25,7 @@ An `event` notification is `{"jsonrpc":"2.0","method":"event","params":{"type":�
 | labels | `{"labels": {"whistl.capture": "1", "whistl.space": "sp-cap"}}`: the full new label map | observed |
 | keep | `{"keep": true}` or `{"keep": false}` | observed |
 | title | `{"title": "whistl-title"}` | observed |
-| foreground | `{"argv": […], "cwd": "/private/tmp", "name": "bash", "pid": 16854}`. Not in SPEC §5. It parses as unknown and is ignored; it must not crash | observed |
+| foreground | `{"argv": […], "cwd": "/private/tmp", "name": "bash", "pid": 16854}`. Decoded as optional terminal metadata, not as an unknown event. A partial event keeps the fields it omits; an explicit `null` clears that field, `{"foreground": null}` clears the whole object, and an empty object changes nothing. A `restarted`, `finished` or `lost` event clears it, because the old PID is stale | observed |
 | finished | `{"exit_code": null, "finished_ms": 1794114200934, "reason": "killed", "signal": 1}`, or `{"exit_code": 0, …, "reason": "exited", "signal": null}` | observed |
 | removed | `{}` | observed |
 | status | `{"status": "working", "status_ms": …}` | assumed |
@@ -59,5 +59,8 @@ folder probes are left out. A `missed` without a `terminals` array changes nothi
 
 - Decoding is total. A line whose params do not decode is dropped and counted, and its content is never logged (phase 6 P0-2).
 - An unknown `type` decodes to `Unknown` and changes nothing.
+- A `foreground` event is merged into the terminal's foreground metadata. Omitted members keep their old value; an explicit
+  `null` clears one; a `restarted`, `finished` or `lost` event clears the whole object because its PID no longer names a
+  process. `terminal.list`, the `events.subscribe` snapshot and a `created` event carry the same optional object.
 - An event for an address the machine does not list changes nothing.
 - A `doc` event, of any name, triggers a re-read of the `whistl` document.

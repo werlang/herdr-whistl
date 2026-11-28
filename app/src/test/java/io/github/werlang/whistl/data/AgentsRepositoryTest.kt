@@ -10,6 +10,7 @@ import io.github.werlang.whistl.support.requestIdOf
 import io.github.werlang.whistl.support.dataOf
 import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
+import io.github.werlang.whistl.support.foregroundJson
 import io.github.werlang.whistl.support.snapshotPipe
 import io.github.werlang.whistl.support.spaceJson
 import io.github.werlang.whistl.support.withId
@@ -110,27 +111,79 @@ class AgentsRepositoryTest {
         assertEquals("whistl-title", h.only().title)
     }
 
-    /** observed, not in SPEC §5: `foreground` parses as unknown and changes nothing, and does not crash. */
+    /** observed: a `foreground` event adds the process metadata, and the terminal still lists normally. */
     @Test
-    fun observedForegroundIsIgnoredAndChangesNothing() = runTest {
+    fun observedForegroundAddsTheProcessMetadata() = runTest {
         val (h, _) = connected(listOf(terminalJson("t1", status = "working")))
-        val before = h.agents.agents.value
 
         h.pushEvent(
             eventLine(
                 "foreground", "t1", 2,
-                dataOf(
-                    "argv" to JsonArray(listOf(JsonPrimitive("bash"))),
-                    "cwd" to JsonPrimitive("/private/tmp"),
-                    "name" to JsonPrimitive("bash"),
-                    "pid" to JsonPrimitive(16854),
-                ),
+                foregroundJson(pid = 16854, name = "bash", argv = listOf("bash"), cwd = "/private/tmp"),
             ),
         )
         runCurrent()
 
-        assertEquals(before, h.agents.agents.value)
+        val foreground = h.only().foreground
+        assertEquals(16854L, foreground?.pid)
+        assertEquals("bash", foreground?.name)
+        assertEquals("/private/tmp", foreground?.cwd)
         assertEquals(AgentStatus.Working, h.only().status)
+    }
+
+    /** A partial `foreground` event keeps the fields it does not mention; an explicit null clears one. */
+    @Test
+    fun observedForegroundPartialKeepsOmittedFieldsAndClearsExplicitNull() = runTest {
+        val (h, _) = connected(
+            listOf(
+                terminalJson(
+                    "t1",
+                    status = "working",
+                    foreground = foregroundJson(pid = 100, name = "claude", cwd = "/work"),
+                ),
+            ),
+        )
+
+        h.pushEvent(
+            eventLine(
+                "foreground", "t1", 2,
+                dataOf("name" to JsonPrimitive("claude-code")),
+            ),
+        )
+        runCurrent()
+        assertEquals(100L, h.only().foreground?.pid)
+        assertEquals("claude-code", h.only().foreground?.name)
+        assertEquals("/work", h.only().foreground?.cwd)
+
+        h.pushEvent(
+            eventLine(
+                "foreground", "t1", 3,
+                JsonObject(mapOf("pid" to JsonNull, "name" to JsonPrimitive("claude"))),
+            ),
+        )
+        runCurrent()
+        assertNull(h.only().foreground?.pid)
+        assertEquals("claude", h.only().foreground?.name)
+    }
+
+    /** A restart keeps the same terminal address and clears the stale foreground PID. */
+    @Test
+    fun observedRestartClearsTheStaleForeground() = runTest {
+        val (h, _) = connected(
+            listOf(
+                terminalJson(
+                    "t1",
+                    status = "working",
+                    foreground = foregroundJson(pid = 222, name = "claude", cwd = "/work"),
+                ),
+            ),
+        )
+
+        h.pushEvent(eventLine("restarted", "t1", 2, JsonObject(emptyMap())))
+        runCurrent()
+
+        assertEquals(TerminalState.Live, h.only().state)
+        assertNull(h.only().foreground)
     }
 
     /** observed: `finished` sets the state, exit code, finish time, reason and signal, and keeps the agent listed. */

@@ -24,6 +24,8 @@ fun terminalJson(
     where: String? = null,
     // The `status.app` identifier of the object status shape, e.g. `claude-code`.
     app: String? = null,
+    // The optional foreground object hc reports (observed, not in SPEC §5).
+    foreground: JsonObject? = null,
 ): JsonObject = JsonObject(
     mapOf<String, JsonElement>(
         "address" to JsonPrimitive(address),
@@ -44,10 +46,22 @@ fun terminalJson(
         "pid" to JsonPrimitive(4242),
         "signal" to JsonNull,
         "reason" to JsonNull,
+        "foreground" to (foreground ?: JsonNull),
         "cols" to JsonPrimitive(200),
         "rows" to JsonPrimitive(120),
     ),
 )
+
+/** A `foreground` object for [terminalJson] and the `foreground` event. */
+fun foregroundJson(pid: Long?, name: String?, argv: List<String> = listOf(name ?: ""), cwd: String? = null): JsonObject =
+    JsonObject(
+        mapOf(
+            "pid" to (pid?.let { JsonPrimitive(it) } ?: JsonNull),
+            "name" to (name?.let { JsonPrimitive(it) } ?: JsonNull),
+            "argv" to JsonArray(argv.map { JsonPrimitive(it) }),
+            "cwd" to (cwd?.let { JsonPrimitive(it) } ?: JsonNull),
+        ),
+    )
 
 /**
  * The `status` value of a terminal in the shapes hc sends: a string, or the object `{"app":…,"state":…}`.

@@ -7,10 +7,12 @@ import io.github.werlang.whistl.core.rpc.decodeTerminals
 import io.github.werlang.whistl.core.rpc.statusOf
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Foreground
 import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.domain.terminalDisplayName
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -60,14 +62,17 @@ data class MachineAgent(
  * - status (assumed): `status` changes; an unknown or null value becomes null.
  * - turn (assumed): `turn` changes.
  * - size (assumed): nothing the app models changes.
+ * - foreground (observed): the foreground process changes. A field the event omits keeps the old value, and an explicit
+ *   `null` clears it. An empty event changes nothing, and a `{"foreground": null}` body clears the whole object. A restart
+ *   clears it too, because the old PID no longer names a process.
  * - finished (observed): state finished, with `exit_code`, `finished_ms`, `reason` and `signal`.
  * - removed (observed): the terminal leaves the map.
  * - lost (assumed): state finished with reason `lost`. The shape carries no fields, so this is the documented choice.
- * - restarted (assumed): state live again; exit code, finish time and reason cleared.
+ * - restarted (assumed): state live again; exit code, finish time, reason and the stale foreground PID are cleared.
  * - missed (synthetic): when `data.terminals` is an array, it replaces the whole map with the snapshot, decoded by the subscribe
  *   result's wire type, without any probe. Without it, nothing changes.
  * - heartbeat (recorded): no change; its line resets the watchdog. doc (recorded): no change here; the repository re-reads the
- *   document. Unknown types: no change. A `foreground` event (not in SPEC §5) parses as unknown and is ignored.
+ *   document. Unknown types: no change.
  *
  * An event for an address not in the map changes nothing, and malformed data never throws.
  */
@@ -115,20 +120,25 @@ object AgentEventReducer {
                 agentApp = appOf(data["status"]) ?: current.agentApp,
             )
             TerminalEventKind.Turn -> current.copy(turn = data.long("turn") ?: current.turn)
+            TerminalEventKind.Foreground -> current.copy(foreground = foregroundAfter(data, current.foreground))
             TerminalEventKind.Finished -> current.copy(
                 state = TerminalState.Finished,
                 exitCode = data.int("exit_code"),
                 finishedMs = data.long("finished_ms"),
                 reason = data.string("reason"),
                 signal = data.int("signal"),
+                // The process that was in front is gone; a stale PID must not start a transcript read.
+                foreground = null,
             )
 
-            TerminalEventKind.Lost -> current.copy(state = TerminalState.Finished, reason = "lost")
+            TerminalEventKind.Lost -> current.copy(state = TerminalState.Finished, reason = "lost", foreground = null)
             TerminalEventKind.Restarted -> current.copy(
                 state = TerminalState.Live,
                 exitCode = null,
                 finishedMs = null,
                 reason = null,
+                // A restarted terminal has the same address and a new process: the old foreground PID is stale.
+                foreground = null,
             )
 
             TerminalEventKind.Size -> return terminals
@@ -158,6 +168,57 @@ object AgentEventReducer {
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
     private fun JsonObject.boolean(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    /**
+     * The foreground object after a `foreground` event. hc sends the object itself as `data`; a nested `foreground` field
+     * is accepted too, and an explicit `null` there clears the whole object. Every absent field keeps its previous value,
+     * so a partial event never erases the PID or the name it did not mention.
+     *
+     * @param data the event's data object.
+     * @param current the foreground before the event, or `null`.
+     * @return the foreground after the event, or `null` when it was cleared.
+     */
+    private fun foregroundAfter(data: JsonObject, current: Foreground?): Foreground? {
+        if (data.containsKey("foreground") && data["foreground"] is JsonNull) return null
+        val patch = (data["foreground"] as? JsonObject) ?: data
+        if (patch.isEmpty()) return current
+        val next = Foreground(
+            pid = patch.longOrKeep("pid", current?.pid),
+            name = patch.stringOrKeep("name", current?.name),
+            argv = patch.argvOrKeep("argv", current?.argv.orEmpty()),
+            cwd = patch.stringOrKeep("cwd", current?.cwd),
+        )
+        return next.takeUnless {
+            it.pid == null && it.name == null && it.argv.isEmpty() && it.cwd == null
+        }
+    }
+
+    /** A present numeric value replaces [current]; an absent or wrong-typed one keeps it, and an explicit null clears it. */
+    private fun JsonObject.longOrKeep(key: String, current: Long?): Long? = when (val value = this[key]) {
+        null -> current
+        JsonNull -> null
+        is JsonPrimitive -> value.longOrNull ?: current
+        else -> current
+    }
+
+    /** A present string replaces [current]; an absent or wrong-typed one keeps it, and an explicit null clears it. */
+    private fun JsonObject.stringOrKeep(key: String, current: String?): String? = when (val value = this[key]) {
+        null -> current
+        JsonNull -> null
+        is JsonPrimitive -> if (value.isString) value.content else current
+        else -> current
+    }
+
+    /** A present string array replaces [current]; an absent or wrong-typed one keeps it, and an explicit null clears it. */
+    private fun JsonObject.argvOrKeep(key: String, current: List<String>): List<String> = when (val value = this[key]) {
+        null -> current
+        JsonNull -> emptyList()
+        is JsonArray -> value.mapNotNull {
+            (it as? JsonPrimitive)?.takeIf { prim -> prim.isString }?.content
+        }
+
+        else -> current
+    }
 }
 
 /**

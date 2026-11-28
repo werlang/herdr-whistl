@@ -3,6 +3,7 @@ package io.github.werlang.whistl.core.rpc
 import io.github.werlang.whistl.core.log.Log
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.domain.CoreMachine
+import io.github.werlang.whistl.domain.Foreground
 import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -10,9 +11,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * The JSON used to write requests. Strict: each request type is a class with declared fields only.
@@ -281,6 +284,11 @@ internal class TerminalWire(
      * Kept raw so an object or array in a variant this app does not know cannot make it drop the whole terminal.
      */
     val where: JsonElement? = null,
+    /**
+     * The foreground process, when hc reports one. Kept raw: the object is optional, may be partial, and a shape this app
+     * does not know must never drop the whole terminal (see [foregroundOf]).
+     */
+    val foreground: JsonElement? = null,
 )
 
 /** A `machine` object inside `terminal.list` and `machine.list`. Lenient: unknown keys are ignored. */
@@ -433,6 +441,27 @@ internal fun appOf(value: JsonElement?): String? =
 internal fun whereOf(value: JsonElement?): String? =
     (value as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+/**
+ * The optional `foreground` object of a terminal, read tolerantly (SPEC §5). A missing object, an object with no
+ * recognisable field, or a value of another shape gives `null`; a partial object keeps the fields it does have. This never
+ * throws, so an unexpected foreground shape cannot drop the terminal entry that carries it.
+ *
+ * @param value the raw `foreground` member.
+ * @return the foreground process, or `null`.
+ */
+internal fun foregroundOf(value: JsonElement?): Foreground? {
+    val obj = value as? JsonObject ?: return null
+    val pid = (obj["pid"] as? JsonPrimitive)?.longOrNull
+    val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val cwd = (obj["cwd"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val argv = (obj["argv"] as? JsonArray)?.mapNotNull {
+        (it as? JsonPrimitive)?.takeIf { prim -> prim.isString }?.content
+    } ?: emptyList()
+    val foreground = Foreground(pid = pid, name = name, argv = argv, cwd = cwd)
+    val empty = foreground.pid == null && foreground.name == null && foreground.argv.isEmpty() && foreground.cwd == null
+    return foreground.takeUnless { empty }
+}
+
 /** The decoded terminals of one result, and how many of its entries were skipped (see [decodeTerminals]). */
 internal data class TerminalDecode(val terminals: List<Terminal>, val skipped: Int)
 
@@ -483,6 +512,7 @@ internal fun TerminalWire.toDomain(): Terminal = Terminal(
     keep = keep,
     where = whereOf(where),
     agentApp = appOf(status),
+    foreground = foregroundOf(foreground),
 )
 
 /** Converts a wire machine to the domain [CoreMachine]. */
