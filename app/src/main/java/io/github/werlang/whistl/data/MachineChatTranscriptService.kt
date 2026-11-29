@@ -6,6 +6,7 @@ import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptAdapter
 import io.github.werlang.whistl.core.chat.CodexTranscriptAdapter
+import io.github.werlang.whistl.core.chat.OpenCodeTranscriptAdapter
 import io.github.werlang.whistl.core.rpc.HcClient
 import io.github.werlang.whistl.core.rpc.TransportLost
 import io.github.werlang.whistl.domain.Terminal
@@ -21,15 +22,18 @@ import kotlinx.coroutines.withContext
  * @param machines the machines and their leases.
  * @param claudeScript the fixed Claude Code transcript shell body, read once from the app's assets.
  * @param codexScript the fixed Codex transcript shell body, read once from the app's assets.
+ * @param openCodeScript the fixed OpenCode SQLite reader, read once from the app's assets.
  * @param adapters the harnesses this build can read, in match order.
  */
 class MachineChatTranscriptService(
     private val machines: MachinesRepository,
     claudeScript: String,
     codexScript: String,
+    openCodeScript: String,
     private val adapters: List<ChatHarnessAdapter> = listOf(
         ClaudeTranscriptAdapter(claudeScript),
         CodexTranscriptAdapter(codexScript),
+        OpenCodeTranscriptAdapter(openCodeScript),
     ),
 ) : ChatTranscriptService {
     override fun supports(terminal: Terminal): Boolean = adapterFor(terminal) != null

@@ -23,7 +23,7 @@ enum class ChatAvailability {
     /** The conversation is current. */
     Ready,
 
-    /** The terminal's harness has no chat adapter in this build. */
+    /** The terminal's harness has no adapter here, or the host lacks what the adapter needs (`python3`). */
     Unsupported,
 
     /** The harness was recognised, but the foreground PID or its session file is missing. */
@@ -31,6 +31,9 @@ enum class ChatAvailability {
 
     /** The session exists, but its JSONL transcript has not been written yet. */
     WaitingTranscript,
+
+    /** The database is in WAL mode without its sidecars; the read is retried without creating them. */
+    WaitingDatabase,
 
     /** The machine has no connection. */
     Offline,
@@ -48,6 +51,15 @@ enum class ChatAvailability {
     Finished,
 }
 
+/** Why [ChatAvailability.Unsupported] is showing. It never carries harness text. */
+enum class ChatUnsupportedReason {
+    /** No adapter in this build recognises the terminal's harness. */
+    NoAdapter,
+
+    /** The harness is OpenCode, but the machine has no `python3` to read its SQLite store. */
+    MissingPython,
+}
+
 /**
  * What the chat surface shows.
  *
@@ -58,9 +70,11 @@ enum class ChatAvailability {
  * @property earlierFailed whether the last backward page failed; the pagination row offers Retry.
  * @property detached whether the window is showing history and new bytes are not appended until Jump to latest.
  * @property sessionNotice whether to show the transient "the conversation started over" notice.
+ * @property unsupportedReason why [ChatAvailability.Unsupported] is showing, when known.
  */
 data class ChatUiState(
     val availability: ChatAvailability = ChatAvailability.Loading,
+    val unsupportedReason: ChatUnsupportedReason? = null,
     val items: List<ChatItem> = emptyList(),
     val hasEarlier: Boolean = false,
     val loadingEarlier: Boolean = false,

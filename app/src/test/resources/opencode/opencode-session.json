@@ -1,0 +1,173 @@
+{
+  "sessions": [
+    {
+      "id": "ses_main",
+      "parentId": null,
+      "directory": "/home/u/project",
+      "title": "Build feature",
+      "model": "{\"id\":\"model-x\",\"providerID\":\"provider-x\",\"variant\":\"default\"}",
+      "timeCreated": 1000,
+      "timeUpdated": 9000
+    },
+    {
+      "id": "ses_child",
+      "parentId": "ses_main",
+      "directory": "/home/u/project",
+      "title": "Build feature",
+      "model": null,
+      "timeCreated": 1000,
+      "timeUpdated": 9500
+    },
+    {
+      "id": "ses_other",
+      "parentId": null,
+      "directory": "/home/u/other",
+      "title": "Build feature",
+      "model": null,
+      "timeCreated": 1000,
+      "timeUpdated": 9600
+    },
+    {
+      "id": "ses_new",
+      "parentId": null,
+      "directory": "/home/u/project",
+      "title": "Resumed work",
+      "model": null,
+      "timeCreated": 2000,
+      "timeUpdated": 10000
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "sessionId": "ses_main",
+      "type": "user",
+      "seq": 1,
+      "timeCreated": 1000,
+      "timeUpdated": 1000,
+      "data": {
+        "text": "hello world",
+        "files": []
+      }
+    },
+    {
+      "id": "m2",
+      "sessionId": "ses_main",
+      "type": "user",
+      "seq": 2,
+      "timeCreated": 1100,
+      "timeUpdated": 1100,
+      "data": {
+        "text": "<system-reminder>hidden plumbing</system-reminder>visible prompt",
+        "files": [
+          {
+            "name": "diagram.png"
+          }
+        ]
+      }
+    },
+    {
+      "id": "m3",
+      "sessionId": "ses_main",
+      "type": "assistant",
+      "seq": 3,
+      "timeCreated": 1200,
+      "timeUpdated": 1200,
+      "data": {
+        "model": {
+          "id": "model-x",
+          "providerID": "provider-x",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "check the file first"
+          },
+          {
+            "type": "text",
+            "text": "I will inspect it."
+          },
+          {
+            "type": "tool",
+            "id": "call_1",
+            "name": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "printf file-a"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "file-a"
+                }
+              ]
+            }
+          },
+          {
+            "type": "text",
+            "text": "The command printed file-a."
+          }
+        ]
+      }
+    },
+    {
+      "id": "m4",
+      "sessionId": "ses_main",
+      "type": "assistant",
+      "seq": 4,
+      "timeCreated": 1300,
+      "timeUpdated": 1300,
+      "data": {
+        "content": [
+          {
+            "type": "tool",
+            "id": "call_2",
+            "name": "read",
+            "state": {
+              "status": "error",
+              "input": {
+                "path": "missing.txt"
+              },
+              "error": {
+                "message": "file not found"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m5",
+      "sessionId": "ses_main",
+      "type": "compaction",
+      "seq": 5,
+      "timeCreated": 1400,
+      "timeUpdated": 1400,
+      "data": {
+        "status": "completed"
+      }
+    },
+    {
+      "id": "m6",
+      "sessionId": "ses_main",
+      "type": "idle",
+      "seq": 6,
+      "timeCreated": 1500,
+      "timeUpdated": 1500,
+      "data": {
+        "outcome": "interrupted"
+      }
+    },
+    {
+      "id": "m7",
+      "sessionId": "ses_main",
+      "type": "assistant",
+      "seq": 7,
+      "timeCreated": 1600,
+      "timeUpdated": 1600,
+      "rawData": "this row is not JSON"
+    }
+  ]
+}

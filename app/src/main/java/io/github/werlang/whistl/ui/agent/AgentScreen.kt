@@ -1108,7 +1108,7 @@ private data class ChatAnchor(val id: Long, val offset: Int)
 @Composable
 private fun ChatStatusBanner(state: ChatUiState, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = LocalWhistlTokens.current
-    val text = chatAvailabilityText(state.availability)
+    val text = chatAvailabilityText(state.availability, state.unsupportedReason)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1442,6 +1442,7 @@ private fun NoticeRow(item: ChatItem.Notice) {
     val text = when (item.kind) {
         ChatNoticeKind.Compacted -> stringResource(R.string.agent_chat_compacted)
         ChatNoticeKind.Interrupted -> stringResource(R.string.agent_chat_interrupted)
+        ChatNoticeKind.TurnFailed -> stringResource(R.string.agent_chat_turn_failed)
         ChatNoticeKind.Command -> stringResource(R.string.agent_chat_command, item.detail.orEmpty())
         ChatNoticeKind.CommandError -> stringResource(R.string.agent_chat_command_error, item.detail.orEmpty())
         ChatNoticeKind.Harness -> item.detail.orEmpty()
@@ -1463,12 +1464,20 @@ private fun NoticeRow(item: ChatItem.Notice) {
 
 /** The words for a chat availability state. */
 @Composable
-private fun chatAvailabilityText(availability: ChatAvailability): String = when (availability) {
+private fun chatAvailabilityText(
+    availability: ChatAvailability,
+    unsupportedReason: ChatUnsupportedReason?,
+): String = when (availability) {
     ChatAvailability.Loading -> stringResource(R.string.agent_chat_loading)
     ChatAvailability.Ready -> stringResource(R.string.agent_chat_ready)
-    ChatAvailability.Unsupported -> stringResource(R.string.agent_chat_unsupported)
+    ChatAvailability.Unsupported -> when (unsupportedReason) {
+        ChatUnsupportedReason.MissingPython -> stringResource(R.string.agent_chat_unsupported_python)
+        ChatUnsupportedReason.NoAdapter, null -> stringResource(R.string.agent_chat_unsupported)
+    }
+
     ChatAvailability.WaitingMetadata -> stringResource(R.string.agent_chat_waiting_metadata)
     ChatAvailability.WaitingTranscript -> stringResource(R.string.agent_chat_waiting_transcript)
+    ChatAvailability.WaitingDatabase -> stringResource(R.string.agent_chat_waiting_database)
     ChatAvailability.Offline -> stringResource(R.string.agent_chat_offline)
     ChatAvailability.Connecting -> stringResource(R.string.agent_chat_connecting)
     ChatAvailability.ReadError -> stringResource(R.string.agent_chat_read_error)

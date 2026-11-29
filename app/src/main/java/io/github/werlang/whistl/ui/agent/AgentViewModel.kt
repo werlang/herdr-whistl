@@ -395,11 +395,15 @@ class AgentViewModel(
                 when (target.supported) {
                     false -> {
                         if (chatActive) stopChatLoop()
-                        chatState.value = unsupportedChat()
+                        chatState.value = unsupportedChat(ChatUnsupportedReason.NoAdapter)
                     }
                     true -> {
-                        if (chatState.value.availability == ChatAvailability.Unsupported) {
-                            chatState.update { it.copy(availability = ChatAvailability.Loading) }
+                        if (chatState.value.availability == ChatAvailability.Unsupported &&
+                            chatState.value.unsupportedReason != ChatUnsupportedReason.MissingPython
+                        ) {
+                            chatState.update {
+                                it.copy(availability = ChatAvailability.Loading, unsupportedReason = null)
+                            }
                         }
                         if (chatActive) {
                             updateChatForConnection()
@@ -512,6 +516,10 @@ class AgentViewModel(
                 chatState.update { it.copy(loadingEarlier = false) }
                 return@launch
             }
+            if (read?.reason == ChatReadReason.MissingPython) {
+                chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
+                return@launch
+            }
             if (read == null || read.status == ChatReadStatus.ReadError) {
                 chatState.update { it.copy(loadingEarlier = false, earlierFailed = true) }
                 return@launch
@@ -542,6 +550,10 @@ class AgentViewModel(
         viewModelScope.launch {
             val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.latest() }
             if (generation != chatGeneration || reader !== chatReader) return@launch
+            if (read?.reason == ChatReadReason.MissingPython) {
+                chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
+                return@launch
+            }
             if (read == null || read.status == ChatReadStatus.ReadError) {
                 chatState.update {
                     it.copy(
@@ -903,17 +915,20 @@ class AgentViewModel(
     }
 
     /**
-     * A compact identity of the terminal metadata that decides the chat target (V2): its lifecycle state and foreground
-     * process. A turn, status or title change does not alter it, so a turn finishing during a read never discards that read.
-     * It contains no text that is ever logged.
+     * A compact identity of the terminal metadata a read must still match when it finishes: its lifecycle state, its
+     * foreground process and its dynamic title. The title is compared only after the read, so a title change never wakes
+     * the loop (V1) but a read that resolved the old title is discarded instead of published as the new conversation.
+     * A turn or status change leaves it alone, so a finishing turn does not discard its own read. It contains no text
+     * that is ever logged.
      *
      * @property state the terminal's lifecycle state.
      * @property pid the foreground process id.
+     * @property title the dynamic title the reader resolved the session from.
      */
-    private data class ChatSignature(val state: TerminalState?, val pid: Long?)
+    private data class ChatSignature(val state: TerminalState?, val pid: Long?, val title: String?)
 
     private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature =
-        ChatSignature(state = terminal.state, pid = terminal.foreground?.pid)
+        ChatSignature(state = terminal.state, pid = terminal.foreground?.pid, title = terminal.title)
 
     /** Whether a chat adapter recognises the terminal as it is now (V7), using the last one seen while offline. */
     private fun chatSupportedNow(): Boolean = chatTarget.value.supported != false
@@ -922,11 +937,13 @@ class AgentViewModel(
     private fun refreshChatActivity() {
         if (!chatSupportedNow()) {
             if (chatActive) stopChatLoop()
-            chatState.value = unsupportedChat()
+            chatState.value = unsupportedChat(ChatUnsupportedReason.NoAdapter)
             return
         }
-        if (chatState.value.availability == ChatAvailability.Unsupported) {
-            chatState.update { it.copy(availability = ChatAvailability.Loading) }
+        if (chatState.value.availability == ChatAvailability.Unsupported &&
+            chatState.value.unsupportedReason != ChatUnsupportedReason.MissingPython
+        ) {
+            chatState.update { it.copy(availability = ChatAvailability.Loading, unsupportedReason = null) }
         }
         val shouldRun = interaction.value.mode == AgentViewMode.Chat && screenVisible && lifecycleStarted
         if (!shouldRun) {
@@ -1012,9 +1029,9 @@ class AgentViewModel(
      * this build can read. A changed target is reopened; a late result is discarded by the caller's generation check.
      */
     private suspend fun pollChatOnce(): ChatUiState? {
-        val service = chat ?: return unsupportedChat()
+        val service = chat ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
         val terminal = currentTerminal() ?: return chatState.value.copy(availability = ChatAvailability.Offline)
-        if (!service.supports(terminal)) return unsupportedChat()
+        if (!service.supports(terminal)) return unsupportedChat(ChatUnsupportedReason.NoAdapter)
         if (terminal.state != io.github.werlang.whistl.domain.TerminalState.Live) {
             return chatState.value.copy(availability = ChatAvailability.Finished)
         }
@@ -1034,18 +1051,23 @@ class AgentViewModel(
         }
         var reader = chatReader
         if (reader == null) {
-            reader = service.open(machineId, terminal) ?: return unsupportedChat()
+            reader = service.open(machineId, terminal) ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
             chatReader = reader
             chatReaderPid = terminal.foreground?.pid
         }
+        reader.updateTarget(terminal)
         val read = readWithTimeout(reader)
         if (reader !== chatReader || !chatActive) return null
         val after = currentTerminal()
         if (after == null || signatureOf(after) != signature) return null
+        if (read.reason == ChatReadReason.MissingPython) {
+            return unsupportedChat(ChatUnsupportedReason.MissingPython)
+        }
         if (read.sessionChanged) showSessionNotice()
         val current = chatState.value
         return current.copy(
             availability = availabilityOf(read),
+            unsupportedReason = null,
             items = read.items,
             hasEarlier = read.hasEarlier,
             detached = read.detached,
@@ -1077,8 +1099,9 @@ class AgentViewModel(
         chatState.update { it.copy(sessionNotice = false) }
     }
 
-    private fun unsupportedChat(): ChatUiState = chatState.value.copy(
+    private fun unsupportedChat(reason: ChatUnsupportedReason): ChatUiState = chatState.value.copy(
         availability = ChatAvailability.Unsupported,
+        unsupportedReason = reason,
         items = emptyList(),
         hasEarlier = false,
         loadingEarlier = false,
@@ -1091,10 +1114,11 @@ class AgentViewModel(
         ChatReadStatus.Ready -> ChatAvailability.Ready
         ChatReadStatus.WaitingMetadata -> ChatAvailability.WaitingMetadata
         ChatReadStatus.WaitingTranscript -> ChatAvailability.WaitingTranscript
-        ChatReadStatus.ReadError -> if (read.reason == ChatReadReason.NoBase64) {
-            ChatAvailability.NoBase64
-        } else {
-            ChatAvailability.ReadError
+        ChatReadStatus.WaitingDatabase -> ChatAvailability.WaitingDatabase
+        ChatReadStatus.ReadError -> when (read.reason) {
+            ChatReadReason.NoBase64 -> ChatAvailability.NoBase64
+            ChatReadReason.MissingPython -> ChatAvailability.Unsupported
+            else -> ChatAvailability.ReadError
         }
     }
 

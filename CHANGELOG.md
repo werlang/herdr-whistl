@@ -7,6 +7,22 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Chat for OpenCode.** The real transcript service registers OpenCode beside Claude Code and Codex. A fixed read-only
+  `chat/opencode-transcript.py` reads the local `opencode.db` through a fixed `sh` trampoline that `exec`s
+  `python3 -I -c` with separate argv positions and `?` bindings, never the `sqlite3` CLI, an extra driver, an export or a
+  daemon. It resolves the session from the TUI's `OC | <title>` (a truncated title matches by prefix), prefers the exact
+  foreground cwd, and switches the loaded id only on one unique title match; a sibling update cannot steal a conversation
+  with no title evidence, ambiguous fallbacks wait, and two indistinguishable sessions are not guessed. `/new` and
+  `/resume` under one PID still follow the changed title, and an in-flight read for the old title is discarded. The user,
+  assistant, thinking, embedded tool result/status, compaction and interruption rows become the same normalized items and
+  notices as the other adapters; wrappers, `/models`/`/effort` echoes and corrupt rows are skipped. Paging keeps the
+  loaded session id, advances by the lowest `seq` read even through a fully corrupt page, and keeps the stable
+  `seq * 4096 + part` item ids. The bounded forward query continues on `(time_updated, seq)`, so equal timestamps progress
+  without loss or a stalled replay. Output is clipped structurally to 256 KiB of UTF-8 including metadata, JSON escapes
+  and the LF, but row identity, tool status and the cursor survive clipping. A WAL store without `-wal`/`-shm` reports a
+  recoverable waiting state instead of letting SQLite create them; a missing `python3` is a real exit 127 from the
+  trampoline (not a `spawn_failed` RPC), confirmed by a fixed `command -v` probe, and shows Unsupported with its own
+  English/Portuguese reason, while a broken database remains Retryable.
 - **Chat for Codex.** The real transcript service now registers Codex beside Claude Code. A fixed read-only
   `chat/codex-transcript.sh` finds rollouts under `$CODEX_HOME/sessions` or `~/.codex/sessions` and reads tails and
   backward pages by byte offset, positional argv and a 256 KiB cap, without Python or `jq` and without writing on the

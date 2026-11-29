@@ -5,10 +5,10 @@ Where the implementation had to choose something the spec does not pin down. Rea
 
 ## Chat transcripts
 
-The chat surface reads each harness's JSONL transcript rather than reconstructing the conversation from the terminal
-screen (SPEC §2.5, §5). The reader is harness-neutral at its seam: `core/chat/ChatTranscript.kt` defines the
-normalized items and the `ChatHarnessAdapter`/`ChatTranscriptService` interfaces; `ClaudeTranscriptAdapter` and
-`CodexTranscriptAdapter` are registered without touching the polling loop or the UI.
+The chat surface reads each harness's own transcript or store rather than reconstructing the conversation from the
+terminal screen (SPEC §2.5, §5). The reader is harness-neutral at its seam: `core/chat/ChatTranscript.kt` defines the
+normalized items and the `ChatHarnessAdapter`/`ChatTranscriptService` interfaces; `ClaudeTranscriptAdapter`,
+`CodexTranscriptAdapter` and `OpenCodeTranscriptAdapter` are registered without touching the polling loop or the UI.
 
 Resolution follows Claude Code's own layout: `~/.claude/sessions/<pid>.json` gives the session id and cwd, and
 `~/.claude/projects/<dir>/<sessionId>.jsonl` holds the transcript, where `<dir>` is the cwd with every ASCII
@@ -88,6 +88,37 @@ their own results, and an agent activity whose id is a `call_` id is left to tha
 the tool family, not on which other items are in the current byte window, so growing or paging the window does not
 erase an independent tool. Ids, byte caps, partial-line handling and backward paging use the same rules and shared
 line splitter as Claude.
+
+### OpenCode
+
+`app/src/main/assets/chat/opencode-transcript.py` is one fixed Python body started by the fixed `sh` trampoline
+`command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"`, with eight or five positional values
+(`poll`/`earlier`). The spawned program is `sh`, so a machine without `python3` yields a real exit 127 instead of hc's
+`spawn_failed` before an `ExecResult`; the body and all values stay in separate argv positions. It opens
+`~/.local/share/opencode/opencode.db` through an escaped `file:…?mode=ro` URI, sets `temp_store=MEMORY` and fixed `?`
+bindings; the title predicate mirrors the reference `titleClause`, a trailing `…`/`...` matching by prefix with `%`, `_`
+and `\` escaped. `session_v2` must have `parent_id is null`; a unique title match in the exact foreground cwd is the only
+evidence that switches the loaded id, so `/new`/`/resume` follow a changed title but a sibling updating in the same cwd
+cannot steal a conversation whose title is absent or ambiguous. With no loaded id, the fallback is that exact directory
+plus `time_created >= terminal.createdMs - 5 s` only when one candidate remains; two indistinguishable sessions return
+`nosession`. The reader calls `updateTarget` before each read; a new id resets the window, and `earlier` binds the loaded
+id and a `seq` cutoff. A child session is never selected.
+
+The forward query is `LIMIT`-bounded and ordered by the `(time_updated, seq)` continuation key, selected with two `?`
+bindings; the frame returns both halves as `since`/`since_seq`. Rows with equal timestamps advance by `seq`, the boundary
+row is replayed idempotently, and its hash replaces a change that kept the same seq and time. The script clips every
+string recursively before serializing, trying field caps from 4000 down to 0 and keeping every key/list/row shape.
+Session `title`/`directory` are clipped to 256/1024 characters, and the 256 KiB UTF-8 bound covers the metadata, JSON
+escapes, row separators and the LF. A page stopped by the cap moves the cursor only past completed rows and sets `more`,
+so no changed row is skipped; a pathological row still travels with `data: null`. Backward pages advance from the lowest
+`seq` read, so a page of only corrupt rows still reaches the older valid messages. The mapper maps user text (wrappers
+removed, `/models`/`/effort` echoes skipped), assistant `reasoning`/`text`/`tool` parts (embedded `state.status` and
+`state.content`/`error`), and the `error`/`idle`/`compaction` notices; ids are `seq * 4096 + part`, and a corrupt row is
+skipped. A WAL database with a missing `-wal`/`-shm` is reported as `WaitingDatabase` without opening it, so SQLite
+cannot create the sidecars; the check/open race is documented in SPEC §5. A 127 from the trampoline is confirmed by the
+fixed `command -v python3` probe before it becomes Unsupported/MissingPython; a broken database or any other failure
+stays Retryable. The app reads the terminal's `cwd` and dynamic `title` from the foreground object, not from an extra RPC
+or list poll, and discards an in-flight read whose title changed before it completed.
 
 ## Tilde and relative folders in spaces
 

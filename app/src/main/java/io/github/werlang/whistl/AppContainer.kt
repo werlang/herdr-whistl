@@ -9,6 +9,7 @@ import io.github.werlang.whistl.core.ssh.SshMachineConnector
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
 import io.github.werlang.whistl.core.chat.CodexTranscriptCommand
+import io.github.werlang.whistl.core.chat.OpenCodeTranscriptCommand
 import io.github.werlang.whistl.data.AgentsRepository
 import io.github.werlang.whistl.data.ClientPublicKey
 import io.github.werlang.whistl.data.DefaultInstalledAgentsRepository
@@ -209,6 +210,10 @@ private class LiveCore(context: Context, scope: CoroutineScope) {
             .use { it.readText() },
         codexScript = context.applicationContext.assets
             .open(CodexTranscriptCommand.ASSET_PATH)
+            .bufferedReader()
+            .use { it.readText() },
+        openCodeScript = context.applicationContext.assets
+            .open(OpenCodeTranscriptCommand.ASSET_PATH)
             .bufferedReader()
             .use { it.readText() },
     )

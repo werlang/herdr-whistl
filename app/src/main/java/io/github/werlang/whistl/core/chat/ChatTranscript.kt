@@ -112,6 +112,9 @@ enum class ChatNoticeKind {
     /** The user interrupted the turn. */
     Interrupted,
 
+    /** The harness ended the turn with a failure outcome. */
+    TurnFailed,
+
     /** The user ran a slash command; the detail is the command line. */
     Command,
 
@@ -133,6 +136,9 @@ enum class ChatReadStatus {
     /** The session exists, but its transcript file does not exist yet. */
     WaitingTranscript,
 
+    /** The database is in WAL mode without its sidecars; opening it would create them, so the read waits. */
+    WaitingDatabase,
+
     /** The machine or the file could not be read. */
     ReadError,
 }
@@ -146,6 +152,9 @@ enum class ChatReadReason {
 
     /** The machine reported no `HOME`, so the session files cannot be located. */
     NoHome,
+
+    /** The harness needs `python3` (OpenCode's SQLite reader), and the machine has no interpreter. */
+    MissingPython,
 }
 
 /**
@@ -212,6 +221,18 @@ interface ChatHarnessAdapter {
 interface ChatTranscriptReader {
     /** Whether a backward page can still be loaded at this moment. */
     val hasEarlier: Boolean
+
+    /**
+     * Refreshes the terminal metadata this reader resolves its session from. The poll loop calls it before each read
+     * with the current terminal, so a `/new` or `/resume` that keeps the same PID and changes only the dynamic title is
+     * seen on the next scheduled poll. The default keeps the metadata the adapter opened with, which is enough for a
+     * file named by PID.
+     *
+     * @param terminal the terminal as the core lists it now.
+     */
+    fun updateTarget(terminal: Terminal) {
+        // Readers that resolve from the foreground PID only keep their opening metadata.
+    }
 
     /**
      * Reads the new bytes since the previous refresh.

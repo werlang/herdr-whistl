@@ -194,8 +194,8 @@ and the label **New agent**.
    decision). Send never applies Ctrl: the text goes out plainly and clears the latch (phase 7 r5 amendment U3).
    The key bar and the terminal-only gestures belong to Terminal; the composer is shared, and both surfaces show it
    (Send goes through `terminal.send`; a long press presses the text as keys).
-   **Chat** shows the harness's own JSONL transcript, never a parse of the terminal screen, when a registered harness
-   adapter recognises the agent (Claude Code and Codex). It shows the user turns,
+   **Chat** shows the harness's own transcript, never a parse of the terminal screen, when a registered harness
+   adapter recognises the agent (Claude Code, Codex and OpenCode). It shows the user turns,
    the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the
    harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
    a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
@@ -214,13 +214,18 @@ and the label **New agent**.
    every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
    read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
    foreground PID or adapter support changes, or when a connection comes back; a status, turn or title change that
-   leaves those alone never wakes it. Each read is single-flight with a bounded timeout, and a late result is
-   discarded when the mode or target changes; a turn change alone does not discard it. A failed read backs off to 6,
+   leaves those alone never wakes it. A title change is still seen by the next scheduled poll: the reader receives the
+   current terminal before each read, so OpenCode follows `/new` or `/resume` under the same PID when the dynamic
+   `OC | <title>` changes, without an extra RPC or an immediate wake. Each read is single-flight with a bounded timeout,
+   and a late result is discarded when the mode or target changes, including a dynamic-title change during the read (the
+   old title's session is never published as the new conversation); a turn change alone does not discard it. A failed
+   read backs off to 6,
    12 and 24 seconds and then every 30 seconds, and a successful read or Retry resets it to 3 seconds. The states are
-   distinct: unsupported harness, waiting for metadata, waiting for the transcript, offline, connecting, read error
-   (with Retry), a machine without `base64` (its own message, no Retry), and finished; a session change shows a
-   transient notice, and earlier pagination has its own loading and retry states. The session and its JSONL file are
-   resolved and read by the fixed `machine.exec` command described in §5.
+   distinct: unsupported harness, waiting for metadata, waiting for the transcript, waiting for a safe database read,
+   offline, connecting, read error (with Retry), a machine without `base64` (its own message, no Retry), an OpenCode
+   host without `python3` (Unsupported with its own reason, no Retry), and finished; a session change shows a transient
+   notice, and earlier pagination has its own loading and retry states. The session and its file or store are resolved
+   and read by the fixed `machine.exec` command described in §5.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
    Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
    also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.
@@ -355,7 +360,8 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   decode it tolerantly; a partial `foreground` event keeps the fields it omits and an explicit `null` clears one.
   `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
   The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its Linux descriptor hint,
-  the cwd for exact matching and argv for an announced resume); it never polls a separate target just to repair it.
+  the cwd for exact matching and argv for an announced resume; OpenCode uses the exact cwd for its session fallback while
+  the dynamic `OC | <title>` names the session); it never polls a separate target just to repair it.
 - `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
@@ -429,6 +435,63 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `custom_tool_call` entries and their `_output` results are paired by `call_id`, including interleaved calls, and an
   agent activity whose id is a `call_` id is left to that call stream. The policy depends on the tool family, not on
   which other items happen to be in the current byte window.
+- **OpenCode transcript (`machine.exec`, read-only).** OpenCode 2.x keeps its store at
+  `~/.local/share/opencode/opencode.db`: `session_v2` (id, parent_id, directory, title, model, times) and
+  `session_message` (one JSON row per user/assistant/system message, ordered by `seq`). One fixed Python asset,
+  `chat/opencode-transcript.py`, is the body of a fixed `sh` trampoline:
+  `sh -c 'command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"' <label> <body> <db> …`. The spawned
+  program is therefore `sh`, which exists even when the interpreter does not, so a missing `python3` is a real exit 127
+  instead of hc's `spawn_failed` error before any `ExecResult` exists. Every value after the body is a separate positional
+  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs>` or
+  `<db> earlier <sessionId> <beforeSeq> <limit>`. The script expands a leading `~` with the remote `HOME`, opens an
+  escaped `file:…?mode=ro` URI, sets `query_only` and `temp_store=MEMORY` (a read must not leave a temporary b-tree on
+  disk), and uses fixed statements with `?` bindings for the title, cwd, session id, cutoff, cursor and limit; a title
+  carrying quotes, `%`, `_` or SQL text is data, never SQL. It needs only the Python standard library plus its built-in
+  `sqlite3`; there is no `sqlite3` CLI, extra driver, export, temporary file or daemon, and nothing is written on the
+  machine.
+
+  The resolved session is the known session id unless one unique title match proves a switch. The terminal's
+  `OC | <title>` (a trailing `…`/`...` matches by prefix, as in the fixed `titleClause`) is looked up in the foreground
+  cwd when one is known, preferring the exact directory; exactly one match is adopted, so `/new` and `/resume` under one
+  PID are followed when the title changes. With no title, several title matches, or no match, the already loaded id stays,
+  so a sibling updating in the same cwd cannot steal the conversation. With no loaded id, the exact directory and a
+  creation time no earlier than the terminal (5 s skew) are the fallback only when one candidate remains; two
+  indistinguishable new sessions wait instead of guessing the most recently updated one. With a known cwd, a session in
+  another workspace is never chosen, and `parent_id` must be null, so a child of another conversation is never selected;
+  without a cwd the title may still select its session, but a time-only fallback waits. A changed id discards the old
+  window. A backward page binds the loaded session id and a `seq < beforeSeq` cutoff, so it keeps the same conversation
+  and its stable item ids.
+
+  The command prints one JSON document. It returns at most 256 KiB per call, measured as UTF-8 bytes of the serialized
+  document including the clipped session metadata, every JSON escape, the row separators and the trailing LF. Session
+  `title`/`directory` are clipped to fixed caps (256/1024 characters) before serialization, so no stored title can own
+  the frame. Long message strings are clipped recursively while keys, list lengths, row identity, the row's original
+  fingerprint/byte length and the tool `status` survive; a pathological row that still does not fit travels with
+  `data: null` so the cursor can move past it. The forward query is bounded and ordered by the explicit continuation key
+  `(time_updated, seq)`; it selects rows after the returned pair with `?` bindings, plus the equal-time boundary row so a
+  change that kept both `seq` and time is visible, and a page stopped by the byte cap sets the cursor to the last
+  completed row, so the next poll resumes at the first omitted row. Rows sharing one `time_updated` still advance by
+  `seq`; the boundary row is replayed idempotently, and its fingerprint lets the app replace it. `more` is true while changed rows remain unsent. Item ids are
+  `seq * 4096 + part`, and an assistant row's thinking, text and tool parts keep their own indexes. The mapper reads
+  `user.text`, assistant `content` parts (`reasoning`, `text`, `tool` with embedded `state.status` and
+  `state.content`/`error`), and the `error`/`idle`/`compaction` notices; harness wrappers and `/models`/`/effort` echoes
+  are filtered, a corrupt row is skipped and never fails the read.
+
+  Backward pages advance from the lowest `seq` actually read, not from the first visible item: a page made entirely of
+  corrupt rows still moves to the older valid messages instead of repeating itself, and `has_earlier` is the script's
+  answer about rows below that cursor. The steady state is one `machine.exec` per poll, with the same 3 s polling,
+  200-item/1 MiB window, 256 KiB backward page, 600-item/3 MiB paged cap and appends-pause rule as the Claude reader.
+  A SQLite database in WAL mode whose `-wal`/`-shm` sidecars are absent is not opened: `mode=ro` would create them, so
+  the command reports a recoverable waiting state and the 3 s poll retries after the writer recreates them. If the
+  writer closed and the sidecars stay absent, the state keeps waiting rather than creating them. The check is
+  immediately before the open and is not atomic with a writer closing in that instant; if that race
+  happens SQLite may still create the missing sidecars, which is the documented limitation of read-only WAL access
+  (https://sqlite.org/wal.html#read_only_databases). `immutable=1` is deliberately not used because the database is live
+  and may change while the writer runs. A missing `python3` is a real exit 127 from the fixed `sh` trampoline (never a
+  `spawn_failed` RPC, because `sh` itself starts), confirmed by the fixed `sh -c 'command -v python3 … || exit 127'`
+  probe; that maps to Unsupported with its own English/Portuguese reason and no Retry. A host where even `sh` cannot be
+  spawned remains a Retryable read error. A broken database, a timeout, a truncated result or any other failure also
+  remains a Retryable read error. A timeout or cancellation is never turned into an empty conversation.
 - `terminal.interrupt`, `terminal.kill`, `terminal.rm`, `terminal.label`.
 - `machine.exec {argv}` → `{code, stdout, stderr}` where **stdout/stderr are base64**.
 - `doc.get {name}` → `{value, version}` (version 0 = never written).

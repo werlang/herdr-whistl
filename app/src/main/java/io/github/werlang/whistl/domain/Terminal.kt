@@ -2,7 +2,8 @@ package io.github.werlang.whistl.domain
 
 /**
  * The program hc reports in the foreground of a terminal (`foreground` on the wire; observed in terminal.list, the events
- * snapshot and the `foreground` event). It names the processes the app can follow, such as the Claude Code CLI.
+ * snapshot and the `foreground` event). It names the processes the app can follow, such as the Claude Code, Codex and
+ * OpenCode CLIs.
  *
  * The metadata is optional and may be partial: an event that carries only one field leaves the others as they were (see
  * `AgentEventReducer`). A process that exits without a replacement leaves the whole object absent.
@@ -45,8 +46,9 @@ data class Foreground(
  *   `terminal.list` carries the same text as the label `where`, so the name rule reads both.
  * @property agentApp the core's `status.app` identifier (`claude-code`, `codex`, …), or `null` for a plain program. It is the
  *   last identity before argv and address when the core sends no name at all.
- * @property foreground the foreground process, when hc reports one. Only Claude Code uses it today, to find the
- *   transcript of the process running in the terminal; a partial event may leave fields `null`.
+ * @property foreground the foreground process, when hc reports one. The chat adapters use it to find the running
+ *   conversation: Claude Code the PID, Codex the PID/cwd/argv descriptor hint, and OpenCode the cwd while the dynamic
+ *   title names the session; a partial event may leave fields `null`.
  */
 data class Terminal(
     val address: String,

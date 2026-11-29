@@ -124,6 +124,7 @@ class CodexTranscriptMapperTest {
         is ChatItem.Notice -> when (item.kind) {
             ChatNoticeKind.Compacted -> "Compacted"
             ChatNoticeKind.Interrupted -> "Interrupted"
+            ChatNoticeKind.TurnFailed -> "TurnFailed"
             ChatNoticeKind.Command -> "Command"
             ChatNoticeKind.CommandError -> "CommandError"
             ChatNoticeKind.Harness -> "Harness"

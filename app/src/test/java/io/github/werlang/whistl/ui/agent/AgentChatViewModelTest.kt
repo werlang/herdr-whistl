@@ -477,6 +477,32 @@ class AgentChatViewModelTest {
     }
 
     @Test
+    fun aTitleChangeWhileAReadIsInFlightDoesNotPublishTheOldConversation() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            this.gate = gate
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "old title session"))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OC | Second"))))
+        runCurrent()
+
+        val updated = h.agents.agents.value.single { it.machineId == "m1" && it.agent.terminal.address == "t1" }
+        assertEquals("OC | Second", updated.agent.terminal.title)
+        assertEquals("the title change must not start another read", 1, fake.refreshCount)
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, fake.refreshCount)
+        assertTrue("the result of the old title was published", vm.state.value.chat.items.isEmpty())
+    }
+
+    @Test
     fun theEarlierPageIsRequestedFromTheOpenReader() = chatTest {
         val fake = FakeChat().apply {
             nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "new")), hasEarlier = true) }
@@ -565,6 +591,33 @@ class AgentChatViewModelTest {
         runCurrent()
 
         assertEquals(ChatAvailability.NoBase64, vm.state.value.chat.availability)
+        assertEquals(1, fake.refreshCount)
+    }
+
+    @Test
+    fun aMissingPythonInterpreterIsUnsupportedWithItsOwnReason() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.ReadError, reason = ChatReadReason.MissingPython) }
+        }
+        val (_, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode"))
+        vm.startChat()
+        runCurrent()
+
+        assertEquals(ChatAvailability.Unsupported, vm.state.value.chat.availability)
+        assertEquals(ChatUnsupportedReason.MissingPython, vm.state.value.chat.unsupportedReason)
+        assertEquals(1, fake.refreshCount)
+    }
+
+    @Test
+    fun aWalDatabaseWithoutSidecarsIsARecoverableAvailability() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.WaitingDatabase) }
+        }
+        val (_, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode"))
+        vm.startChat()
+        runCurrent()
+
+        assertEquals(ChatAvailability.WaitingDatabase, vm.state.value.chat.availability)
         assertEquals(1, fake.refreshCount)
     }
 }
