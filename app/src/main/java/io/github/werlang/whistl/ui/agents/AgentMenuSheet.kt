@@ -178,10 +178,10 @@ fun AgentMenuSheet(
                     // The Agent screen's own surface switch. The sheet closes after the switch, as it does for Pin/Unpin;
                     // the list and the Space detail pass no mode action, so their menus keep the same five actions.
                     modeAction?.let { action ->
-                        SheetAction(action.label) {
+                        SheetAction(action.label, onClick = {
                             action.onSelect()
                             onDismiss()
-                        }
+                        })
                     }
                     // A finished agent has nothing to interrupt; the other actions always make sense.
                     if (menu.row.live) {
