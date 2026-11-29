@@ -454,7 +454,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `sh -c 'command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"' <label> <body> <db> …`. The spawned
   program is therefore `sh`, which exists even when the interpreter does not, so a missing `python3` is a real exit 127
   instead of hc's `spawn_failed` error before any `ExecResult` exists. Every value after the body is a separate positional
-  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs>` or
+  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> <untitled>` or
   `<db> earlier <sessionId> <beforeSeq> <limit>`. The script expands a leading `~` with the remote `HOME`, opens an
   escaped `file:…?mode=ro` URI, sets `query_only` and `temp_store=MEMORY` (a read must not leave a temporary b-tree on
   disk), and uses fixed statements with `?` bindings for the title, cwd, session id, cutoff, cursor and limit; a title
@@ -462,11 +462,12 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `sqlite3`; there is no `sqlite3` CLI, extra driver, export, temporary file or daemon, and nothing is written on the
   machine.
 
-  The resolved session is the known session id unless one unique title match proves a switch. The terminal's
-  `OC | <title>` (a trailing `…`/`...` matches by prefix, as in the fixed `titleClause`) is looked up in the foreground
+  The resolved session is the known session id unless one unique title match proves a switch. The `OpenCode` home/untitled
+  placeholder keeps or adopts only a session with a NULL title, never a titled session; a no-session answer drops the
+  loaded conversation. The terminal's `OC | <title>` (a trailing `…`/`...` matches by prefix, as in the fixed `titleClause`) is looked up in the foreground
   cwd when one is known, preferring the exact directory; exactly one match is adopted, so `/new` and `/resume` under one
-  PID are followed when the title changes. With no title, several title matches, or no match, the already loaded id stays,
-  so a sibling updating in the same cwd cannot steal the conversation. With no loaded id, the exact directory and a
+  PID are followed when the title changes. Outside the placeholder case, with no title, several title matches, or no
+  match, the already loaded id stays, so a sibling updating in the same cwd cannot steal the conversation. With no loaded id, the exact directory and a
   creation time no earlier than the terminal (5 s skew) are the fallback only when one candidate remains; two
   indistinguishable new sessions wait instead of guessing the most recently updated one. With a known cwd, a session in
   another workspace is never chosen, and `parent_id` must be null, so a child of another conversation is never selected;

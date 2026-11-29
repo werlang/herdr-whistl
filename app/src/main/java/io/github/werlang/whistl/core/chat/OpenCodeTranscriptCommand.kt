@@ -19,6 +19,7 @@ internal data class OpenCodePollRequest(
     val limit: Int = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
     val knownSessionId: String? = null,
     val minCreatedMs: Long = 0L,
+    val untitled: Boolean = false,
 )
 
 /** One backward-page request for the fixed OpenCode transcript command. */
@@ -167,6 +168,7 @@ internal object OpenCodeTranscriptCommand {
             limit.toString(),
             known,
             request.minCreatedMs.toString(),
+            if (request.untitled) "1" else "0",
         )
     }
 
@@ -234,6 +236,9 @@ internal object OpenCodeTranscriptCommand {
         val session = text.replaceFirst(Regex("^OC\\s*\\|\\s*", RegexOption.IGNORE_CASE), "").trim()
         return session.takeIf { it.isNotEmpty() }
     }
+
+    /** Whether the raw TUI title denotes its home screen or an untitled session. */
+    fun isPlaceholderTitle(raw: String?): Boolean = raw?.trim() == "OpenCode"
 
     private fun parseReady(root: JsonObject): OpenCodeTranscriptFrame {
         val session = root["session"] as? JsonObject

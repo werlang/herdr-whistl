@@ -40,6 +40,7 @@ class OpenCodeTranscriptCommandTest {
                 "20",
                 "ses_main",
                 "1000",
+                "0",
             ),
             argv,
         )
@@ -51,6 +52,21 @@ class OpenCodeTranscriptCommandTest {
             listOf("sh", "-c", OpenCodeTranscriptCommand.PROBE_SCRIPT, OpenCodeTranscriptCommand.TRAMPOLINE_LABEL),
             OpenCodeTranscriptCommand.probeArgv(),
         )
+    }
+
+    @Test
+    fun pollArgvCarriesTheUntitledFlag() {
+        assertEquals("0", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest()).last())
+        assertEquals("1", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest(untitled = true)).last())
+    }
+
+    @Test
+    fun placeholderTitleRequiresTheExactTrimmedRawTitle() {
+        assertTrue(OpenCodeTranscriptCommand.isPlaceholderTitle("OpenCode"))
+        assertTrue(OpenCodeTranscriptCommand.isPlaceholderTitle("  OpenCode  "))
+        for (title in listOf("OC | OpenCode", "OC | x", "opencode", null, "")) {
+            assertFalse(OpenCodeTranscriptCommand.isPlaceholderTitle(title))
+        }
     }
 
     @Test

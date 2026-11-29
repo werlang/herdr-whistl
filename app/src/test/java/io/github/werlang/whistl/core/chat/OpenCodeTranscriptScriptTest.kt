@@ -63,11 +63,12 @@ class OpenCodeTranscriptScriptTest {
         limit: Int = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
         known: String = "",
         minCreated: Long = 0L,
+        untitled: Boolean = false,
     ): OpenCodeTranscriptFrame {
         val output = execute(
             OpenCodeTranscriptCommand.pollArgv(
                 script(),
-                OpenCodePollRequest(title, cwd, since, sinceSeq, limit, known.ifEmpty { null }, minCreated),
+                OpenCodePollRequest(title, cwd, since, sinceSeq, limit, known.ifEmpty { null }, minCreated, untitled),
             ),
         )
         return OpenCodeTranscriptCommand.parse(output)
@@ -81,6 +82,32 @@ class OpenCodeTranscriptScriptTest {
             ),
         )
         return OpenCodeTranscriptCommand.parse(output)
+    }
+
+    @Test
+    fun placeholderSelectionIgnoresTitlesAndRestrictsFallbackToUntitledParents() {
+        assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "/home/u/project", known = "ses_main", untitled = true).state)
+        assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "", untitled = true).state)
+        val insert = """
+            import sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            c.execute("insert into session_v2 values ('ses_blank',null,'/home/u/project',null,null,3000,3000)")
+            c.execute("insert into session_v2 values ('ses_childblank','ses_main','/home/u/project',null,null,4000,4000)")
+            c.execute("insert into session_v2 values ('ses_otherblank',null,'/home/u/other',null,null,4000,4000)")
+            c.commit()
+            c.close()
+        """.trimIndent()
+        assertEquals(0, store.python(insert, store.database.absolutePath).first)
+        assertEquals("ses_blank", poll("Build feature", "/home/u/project", untitled = true).sessionId)
+        assertEquals("ses_blank", poll("Resumed work", "/home/u/project", known = "ses_blank", untitled = true).sessionId)
+        assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "/home/u/project", minCreated = 3_001L, untitled = true).state)
+        assertEquals("ses_main", poll("Build feature", "/home/u/project", known = "ses_blank", untitled = false).sessionId)
+    }
+
+    @Test
+    fun legacyPollWithoutTheFlagStillUsesTitledSelection() {
+        val argv = OpenCodeTranscriptCommand.pollArgv(script(), OpenCodePollRequest("Build feature", "/home/u/project"))
+        assertEquals("ses_main", OpenCodeTranscriptCommand.parse(execute(argv.dropLast(1))).sessionId)
     }
 
     @Test

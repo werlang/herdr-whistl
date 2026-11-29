@@ -10,9 +10,11 @@ import kotlinx.coroutines.CancellationException
  * (SPEC §2.5, §5).
  *
  * The SQLite store is polled, never watched. Every refresh resolves the session again from the terminal's dynamic title
- * and exact directory, so `/new` and `/resume` under the same PID are followed; the loaded window is dropped only when
- * the resolved id changes. The session title is the TUI's `OC | <title>` with the prefix removed, and a truncated title
- * (`…`/`...`) matches by prefix inside the fixed script. A known session id stays loaded unless one unique title match
+ * and exact directory, so `/new` and `/resume` under the same PID are followed; the loaded window is dropped when
+ * the resolved id changes or no session is found. The `OpenCode` home/untitled placeholder can keep or adopt only a
+ * session with a NULL title, never a titled session. The session title is the TUI's `OC | <title>` with the prefix
+ * removed, and a truncated title (`…`/`...`) matches by prefix inside the fixed script. Outside the placeholder case,
+ * a known session id stays loaded unless one unique title match
  * proves a switch, so a sibling's update in the same directory cannot steal a conversation whose title carries no
  * evidence; with no known id, the exact directory and terminal creation time are the fallback and two indistinguishable
  * candidates wait. A child session is never selected.
@@ -56,7 +58,7 @@ class OpenCodeTranscriptReader(
     /** The lowest sequence read, including a corrupt row the mapper never turned into an item. */
     private var oldestSeq: Long? = null
 
-    /** The last mapped items, kept across failed and waiting reads. */
+    /** The last mapped items, kept across failures and waiting reads except a no-session result. */
     private var items: List<ChatItem> = emptyList()
 
     /** Whether the database still has rows before [oldestSeq]. */
@@ -79,13 +81,15 @@ class OpenCodeTranscriptReader(
     }
 
     override suspend fun refresh(): ChatRead {
+        val untitled = OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)
         val request = OpenCodePollRequest(
-            title = OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
+            title = if (untitled) "" else OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
             cwd = foregroundDirectory(),
             since = since,
             sinceSeq = sinceSeq,
             limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
             knownSessionId = sessionId,
+            untitled = untitled,
             minCreatedMs = (terminal.createdMs ?: 0L).let { if (it > 0L) (it - CLOCK_SKEW_MS).coerceAtLeast(0L) else 0L },
         )
         val outcome = exchangePoll(request)
@@ -96,7 +100,14 @@ class OpenCodeTranscriptReader(
         return when (frame.state) {
             OpenCodeTranscriptState.Wal -> snapshot(ChatReadStatus.WaitingDatabase)
             OpenCodeTranscriptState.Missing -> snapshot(ChatReadStatus.WaitingTranscript)
-            OpenCodeTranscriptState.NoSession -> snapshot(ChatReadStatus.WaitingMetadata)
+            OpenCodeTranscriptState.NoSession -> {
+                val changed = sessionId != null
+                if (changed) {
+                    resetWindow()
+                    sessionId = null
+                }
+                snapshot(ChatReadStatus.WaitingMetadata, sessionChanged = changed)
+            }
             OpenCodeTranscriptState.NoHome -> snapshot(ChatReadStatus.ReadError, reason = ChatReadReason.NoHome)
             OpenCodeTranscriptState.Error, OpenCodeTranscriptState.Malformed ->
                 snapshot(ChatReadStatus.ReadError)

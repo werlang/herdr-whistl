@@ -50,8 +50,10 @@ class OpenCodeTranscriptReaderTest {
         directory: String = "/home/u/project",
         pid: Long = 4242L,
         app: String = "opencode",
+        createdMs: Long = 900L,
+        address: String = "t1",
     ): Terminal = Terminal(
-        address = "t1",
+        address = address,
         name = "opencode",
         argv = listOf("opencode"),
         cwd = directory,
@@ -60,7 +62,7 @@ class OpenCodeTranscriptReaderTest {
         status = null,
         turn = 0,
         exitCode = null,
-        createdMs = 900L,
+        createdMs = createdMs,
         finishedMs = null,
         title = title,
         pid = pid,
@@ -73,6 +75,123 @@ class OpenCodeTranscriptReaderTest {
 
     private fun reader(subject: Terminal = terminal()): OpenCodeTranscriptReader =
         OpenCodeTranscriptReader(subject, script, machine)
+
+    /** Load the two independent conversations used by the terminal isolation tests. */
+    private fun twoTerminals() {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-two-terminals.json"))
+    }
+
+    /** Insert one synthetic untitled conversation and its user message. */
+    private fun insertUntitled(id: String, created: Long) {
+        val code = """
+            import sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            c.execute("insert into session_v2 values (?,null,'/home/u/project',null,null,?,?)", (sys.argv[2], int(sys.argv[3]), int(sys.argv[3])))
+            c.execute("insert into session_message values (?,?,'user',1,?,?,?)", ('m-' + sys.argv[2], sys.argv[2], int(sys.argv[3]), int(sys.argv[3]), '{"text":"untitled question","files":[]}'))
+            c.commit()
+            c.close()
+        """.trimIndent()
+        assertEquals(0, store.python(code, store.database.absolutePath, id, created.toString()).first)
+    }
+
+    /** Assert both the identity and the complete visible text of a synthetic conversation. */
+    private fun assertConversation(read: ChatRead, id: String, name: String) {
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(id, read.sessionId)
+        assertEquals(listOf("$name question", "$name answer"), read.items.map {
+            when (it) {
+                is ChatItem.User -> it.text
+                is ChatItem.Assistant -> it.text
+                else -> error("unexpected item")
+            }
+        })
+    }
+
+    @Test
+    fun aTerminalOnTheOpenCodeHomeScreenNeverAdoptsAnotherTerminalsTitledSession() = runBlocking {
+        twoTerminals()
+        val read = reader(terminal(title = "OpenCode")).refresh()
+        assertEquals(ChatReadStatus.WaitingMetadata, read.status)
+        assertNull(read.sessionId)
+        assertTrue(read.items.isEmpty())
+    }
+
+    @Test
+    fun aPlaceholderDoesNotAdoptTheOnlyRecentTitledSession() = runBlocking {
+        twoTerminals()
+        // After the five-second skew allowance, only beta falls within this terminal's window.
+        val read = reader(terminal(title = "OpenCode", createdMs = 7_000L)).refresh()
+        assertEquals(ChatReadStatus.WaitingMetadata, read.status)
+        assertNull(read.sessionId)
+        assertTrue(read.items.isEmpty())
+    }
+
+    @Test
+    fun newSessionUnderTheSamePidDropsTheTitledConversation() = runBlocking {
+        twoTerminals()
+        val subject = reader(terminal(title = "OC | Alpha work"))
+        assertConversation(subject.refresh(), "ses_alpha", "alpha")
+        subject.updateTarget(terminal(title = "OpenCode"))
+        val read = subject.refresh()
+        assertEquals(ChatReadStatus.WaitingMetadata, read.status)
+        assertNull(read.sessionId)
+        assertTrue(read.items.isEmpty())
+        assertTrue(read.sessionChanged)
+    }
+
+    @Test
+    fun twoTerminalsInTheSameCwdEachReadOnlyTheirOwnSessionAcrossSwitches() = runBlocking {
+        twoTerminals()
+        val a = reader(terminal(title = "OC | Alpha work"))
+        val b = reader(terminal(title = "OC | Beta work", pid = 4243L, createdMs = 1_900L, address = "t2"))
+        repeat(2) {
+            assertConversation(a.refresh(), "ses_alpha", "alpha")
+            assertConversation(b.refresh(), "ses_beta", "beta")
+        }
+        a.updateTarget(terminal(title = "OpenCode"))
+        val home = a.refresh()
+        assertEquals(ChatReadStatus.WaitingMetadata, home.status)
+        assertTrue(home.items.isEmpty())
+        a.updateTarget(terminal(title = "OC | Alpha work"))
+        assertConversation(a.refresh(), "ses_alpha", "alpha")
+        assertConversation(b.refresh(), "ses_beta", "beta")
+    }
+
+    @Test
+    fun anUntitledNewSessionIsAdoptedWhenItIsTheOnlyCandidate() = runBlocking {
+        twoTerminals()
+        val subject = reader(terminal(title = "OC | Alpha work"))
+        subject.refresh()
+        subject.updateTarget(terminal(title = "OpenCode"))
+        assertEquals(ChatReadStatus.WaitingMetadata, subject.refresh().status)
+        insertUntitled("ses_alpha2", 3_000L)
+        val read = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals("ses_alpha2", read.sessionId)
+        assertEquals(listOf("untitled question"), read.items.map { (it as ChatItem.User).text })
+        insertUntitled("ses_alpha3", 4_000L)
+        val ambiguous = reader(terminal(title = "OpenCode")).refresh()
+        assertEquals(ChatReadStatus.WaitingMetadata, ambiguous.status)
+        assertTrue(ambiguous.items.isEmpty())
+    }
+
+    @Test
+    fun aKnownUntitledSessionStaysUnderThePlaceholder() = runBlocking {
+        twoTerminals()
+        insertUntitled("ses_alpha2", 3_000L)
+        val subject = reader(terminal(title = "OpenCode"))
+        assertEquals("ses_alpha2", subject.refresh().sessionId)
+        insertUntitled("ses_alpha3", 4_000L)
+        assertEquals(0, store.python(
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); "
+                + "c.execute('update session_v2 set time_updated=99999 where id=?', ('ses_beta',)); c.commit(); c.close()",
+            store.database.absolutePath,
+        ).first)
+        val read = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals("ses_alpha2", read.sessionId)
+        assertEquals(listOf("untitled question"), read.items.map { (it as ChatItem.User).text })
+    }
 
     @Test
     fun refreshFollowsTheTuiTitleInTheExactDirectoryAndSkipsTheChild() = runBlocking {
