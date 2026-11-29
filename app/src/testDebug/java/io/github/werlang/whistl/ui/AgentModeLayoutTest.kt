@@ -25,9 +25,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.WindowInsets as TestWindowInsets
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasClickAction
@@ -42,9 +43,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.FontSize
@@ -85,7 +86,10 @@ import java.util.concurrent.atomic.AtomicReference
  * covered by AgentModeToggleTest. The layout test composes [AgentContent] through its normal path, records the viewport's
  * measured dp and the (cols, rows) the product sends as RESIZE, at the full terminal font and at the 85% IME font; it also
  * measures a verbatim copy of b8fec23's ModeToggle above the same screen, which proves that the old strip's height is
- * exactly the part the pane gains back, and checks that the pane's top edge is the header's bottom edge.
+ * exactly the part the pane gains back, and checks that the pane's top edge is the header's bottom edge in the no-strip
+ * sample. The IME is supplied through Compose's test WindowInsets override: the product still reads
+ * WindowInsets.isImeVisible and consumes imePadding, but the insets come from the test rather than a physical window. Each
+ * RESIZE phase is named in its timeout, and the header is captured in the same sample as the pane it is compared with.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -232,83 +236,104 @@ class AgentModeLayoutTest : ScreenHarness() {
         val lineHeight = AtomicReference(0f)
         val cellWidth = AtomicReference(0f)
         val stripHeightPx = AtomicReference(0)
-        val view = AtomicReference<android.view.View?>(null)
+        val imeInsets = mutableStateOf(noImeInsets())
         var withOriginalStrip by mutableStateOf(false)
         val state = measuredState()
 
         composeRule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density = SHOT_DENSITY, fontScale = 1f)) {
                 WhistlTheme(darkTheme = true) {
-                    val localView = LocalView.current
-                    SideEffect { view.set(localView) }
-                    Box(Modifier.fillMaxSize().imePadding()) {
-                        Column(Modifier.fillMaxSize()) {
-                            if (withOriginalStrip) {
-                                OriginalModeStrip(onHeight = { stripHeightPx.set(it) })
+                    // Compose's own test override is the known Robolectric path: it dispatches the supplied
+                    // WindowInsetsCompat to the nested Compose view, where the same WindowInsets.isImeVisible and
+                    // imePadding the product uses on a device read it. A physical Android keyboard would deliver
+                    // these insets from the window instead; nothing in AgentScreen changes for the test.
+                    DeviceConfigurationOverride(
+                        DeviceConfigurationOverride.TestWindowInsets(imeInsets.value),
+                    ) {
+                        Box(Modifier.fillMaxSize().imePadding()) {
+                            Column(Modifier.fillMaxSize()) {
+                                if (withOriginalStrip) {
+                                    OriginalModeStrip(onHeight = { stripHeightPx.set(it) })
+                                }
+                                AgentContent(
+                                    state = state,
+                                    onBack = {},
+                                    onKey = {},
+                                    onInputChange = {},
+                                    onSend = {},
+                                    onSendKeys = {},
+                                    onOpenMenu = {},
+                                    onCloseMenu = {},
+                                    onInterrupt = {},
+                                    onAskClose = {},
+                                    onCancelClose = {},
+                                    onConfirmClose = {},
+                                    onPaneSize = { cols, rows -> resizes += Resize(cols, rows) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                            AgentContent(
-                                state = state,
-                                onBack = {},
-                                onKey = {},
-                                onInputChange = {},
-                                onSend = {},
-                                onSendKeys = {},
-                                onOpenMenu = {},
-                                onCloseMenu = {},
-                                onInterrupt = {},
-                                onAskClose = {},
-                                onCancelClose = {},
-                                onConfirmClose = {},
-                                onPaneSize = { cols, rows -> resizes += Resize(cols, rows) },
-                                modifier = Modifier.weight(1f),
+                            // The same probe TerminalOutput uses: ten Ms, same family, size and density. It reads the
+                            // same overridden insets as the pane, so the IME's 85% font is measured from the real signal.
+                            val imeVisible = WindowInsets.isImeVisible
+                            val style = TextStyle(
+                                fontFamily = WhistlMono,
+                                fontSize = fontSizeFor(FontSize.Medium) * if (imeVisible) IME_FONT_SCALE else 1f,
                             )
+                            val measurer = rememberTextMeasurer()
+                            SideEffect {
+                                val probe = measurer.measure(AnnotatedString("M".repeat(10)), style, softWrap = false).size
+                                lineHeight.set(probe.height.toFloat())
+                                cellWidth.set(probe.width / 10f)
+                            }
                         }
-                    }
-                    // The same probe TerminalOutput uses: ten Ms, same family, size and density. The IME steps the
-                    // terminal font to 85%, and the test checks that the measured line height follows exactly.
-                    val imeVisible = WindowInsets.isImeVisible
-                    val style = TextStyle(
-                        fontFamily = WhistlMono,
-                        fontSize = fontSizeFor(FontSize.Medium) * if (imeVisible) 0.85f else 1f,
-                    )
-                    val measurer = rememberTextMeasurer()
-                    SideEffect {
-                        val probe = measurer.measure(AnnotatedString("M".repeat(10)), style, softWrap = false).size
-                        lineHeight.set(probe.height.toFloat())
-                        cellWidth.set(probe.width / 10f)
                     }
                 }
             }
         }
         composeRule.waitForIdle()
 
-        val after100 = sample(awaitResize(resizes, lineHeight, cellWidth, 0))
+        val after100 = sample(awaitResize(resizes, lineHeight, cellWidth, 0, "after100: full font, no strip"))
         var previous = resizes.size
         composeRule.runOnIdle { withOriginalStrip = true }
-        val before100 = sample(awaitResize(resizes, lineHeight, cellWidth, previous))
+        val before100 = sample(
+            awaitResize(resizes, lineHeight, cellWidth, previous, "before100: full font, b8fec23 strip"),
+        )
         val stripHeightDp = stripHeightPx.get() / SHOT_DENSITY
 
         previous = resizes.size
         composeRule.runOnIdle { withOriginalStrip = false }
-        sample(awaitResize(resizes, lineHeight, cellWidth, previous))
-        // The count is captured before the dispatch on purpose: setImeVisible waits for idle, which can already
-        // consume the IME RESIZE; capturing afterwards would make awaitResize wait for a change that has happened.
+        sample(awaitResize(resizes, lineHeight, cellWidth, previous, "after100-back: strip removed"))
+        // The count is captured before showing the keyboard on purpose: applying the inset can already settle and
+        // deliver the IME RESIZE, and capturing afterwards would wait for a change that has happened.
         previous = resizes.size
-        setImeVisible(view, visible = true, bottom = IME_BOTTOM)
-        val after85 = sample(awaitResize(resizes, lineHeight, cellWidth, previous))
+        println("AgentModeLayout phase=after85: showing ${IME_BOTTOM.value} dp of IME insets")
+        composeRule.runOnIdle { imeInsets.value = keyboardInsets(IME_BOTTOM) }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(
+            "after85: the IME did not reach WindowInsets.isImeVisible; " +
+                "line height stayed ${lineHeight.get()} px",
+            timeoutMillis = RESIZE_TIMEOUT_MS,
+        ) {
+            lineHeight.get() < after100.lineHeightPx
+        }
+        val after85 = sample(
+            awaitResize(resizes, lineHeight, cellWidth, previous, "after85: 85% IME font, no strip"),
+        )
         previous = resizes.size
         composeRule.runOnIdle { withOriginalStrip = true }
-        val before85 = sample(awaitResize(resizes, lineHeight, cellWidth, previous))
+        val before85 = sample(
+            awaitResize(resizes, lineHeight, cellWidth, previous, "before85: 85% IME font, b8fec23 strip"),
+        )
 
-        // With no strip the viewport starts where the header ends; a strip or spacer moves it down.
-        val headerBottom = headerBottomDp()
+        // With no strip the viewport starts where the header ends. Both values are captured in the after100 sample:
+        // once the strip is present it pushes the header down too, so a later headerBottom would not be comparable.
         assertTrue(
             "the b8fec23 strip did not measure, so the height comparison cannot be trusted",
             stripHeightDp > 0f,
         )
         assertEquals(
-            "a strip is back above the terminal: the pane starts at ${after100.panel.topDp} dp but the header ends at $headerBottom dp",
-            headerBottom,
+            "a strip is back above the terminal: the pane starts at ${after100.panel.topDp} dp but the header ends at ${after100.headerBottomDp} dp",
+            after100.headerBottomDp,
             after100.panel.topDp,
             0.5f,
         )
@@ -326,7 +351,7 @@ class AgentModeLayoutTest : ScreenHarness() {
             0.5f,
         )
         assertEquals("the IME inset is not taken from the pane", IME_BOTTOM.value, after100.panel.heightDp - after85.panel.heightDp, 1f)
-        assertEquals("the IME font is not 85%", after100.lineHeightPx * 0.85f, after85.lineHeightPx, 1f)
+        assertEquals("the IME font is not 85%", after100.lineHeightPx * IME_FONT_SCALE, after85.lineHeightPx, 1f)
         assertTrue(
             "the keyboard did not step the font down, so the 85% sample never saw the IME",
             after85.lineHeightPx < after100.lineHeightPx,
@@ -351,7 +376,7 @@ class AgentModeLayoutTest : ScreenHarness() {
                 "before100(top=${before100.panel.topDp}dp,panel=${before100.panel.heightDp}dp,cols=${before100.resize.cols},rows=${before100.resize.rows}) " +
                 "after85(top=${after85.panel.topDp}dp,panel=${after85.panel.heightDp}dp,cols=${after85.resize.cols},rows=${after85.resize.rows}) " +
                 "before85(top=${before85.panel.topDp}dp,panel=${before85.panel.heightDp}dp,cols=${before85.resize.cols},rows=${before85.resize.rows}) " +
-                "strip=${stripHeightDp}dp headerBottom=${headerBottom}dp " +
+                "strip=${stripHeightDp}dp headerBottom100=${after100.headerBottomDp}dp " +
                 "delta100(after-before: panel=${after100.panel.heightDp - before100.panel.heightDp}dp, rows=${after100.resize.rows - before100.resize.rows}) " +
                 "delta85(after-before: panel=${after85.panel.heightDp - before85.panel.heightDp}dp, rows=${after85.resize.rows - before85.resize.rows}) " +
                 "lineHeight100=${after100.lineHeightPx}px lineHeight85=${after85.lineHeightPx}px",
@@ -389,8 +414,18 @@ class AgentModeLayoutTest : ScreenHarness() {
         return node.boundsInRoot.bottom / SHOT_DENSITY
     }
 
-    /** The pane, the RESIZE pair the screen reported, and the font metrics in use at that moment. */
-    private fun sample(resize: ResizeSample): Sample = Sample(panel(), resize.resize, resize.lineHeightPx, resize.cellWidthPx)
+    /**
+     * The pane, the RESIZE pair the screen reported, the font metrics and the header's bottom edge in use at that
+     * moment. The header is read in the same sample as the pane, so a strip that also pushes the header cannot make
+     * the two geometries disagree.
+     */
+    private fun sample(resize: ResizeSample): Sample = Sample(
+        panel = panel(),
+        resize = resize.resize,
+        lineHeightPx = resize.lineHeightPx,
+        cellWidthPx = resize.cellWidthPx,
+        headerBottomDp = headerBottomDp(),
+    )
 
     /** Waits until the screen has reported a new pane size and settled, then returns that size and the metrics. */
     private fun awaitResize(
@@ -398,15 +433,31 @@ class AgentModeLayoutTest : ScreenHarness() {
         lineHeight: AtomicReference<Float>,
         cellWidth: AtomicReference<Float>,
         previousCount: Int,
+        phase: String,
     ): ResizeSample {
-        composeRule.waitUntil("the terminal did not report a RESIZE after the layout change") {
+        // Let the layout change from the caller's state update settle before the debounce window starts.
+        composeRule.waitForIdle()
+        // The pane size is sent only after it has held for RESIZE_SETTLE_MS (150 ms). Advance the virtual clock
+        // explicitly instead of relying on waitUntil's one-frame-per-check stepping, which is too fragile for a
+        // delayed effect across Robolectric and the macOS runner.
+        composeRule.mainClock.advanceTimeBy(RESIZE_SETTLE_MS + 100L)
+        composeRule.waitForIdle()
+        composeRule.waitUntil(
+            "$phase: the terminal did not report a RESIZE after the layout change " +
+                "(before=$previousCount, now=${resizes.size})",
+            timeoutMillis = RESIZE_TIMEOUT_MS,
+        ) {
             resizes.size > previousCount
         }
-        // The pane size is sent only after it has held for RESIZE_SETTLE_MS (150 ms); one more frame range lets a
-        // second layout pass finish and makes the last pair the final one.
-        composeRule.mainClock.advanceTimeBy(250L)
+        // One more debounce range lets a second layout pass finish; the last pair is the final one.
+        composeRule.mainClock.advanceTimeBy(RESIZE_SETTLE_MS + 50L)
         composeRule.waitForIdle()
-        return ResizeSample(resizes.last(), lineHeight.get(), cellWidth.get())
+        val result = ResizeSample(resizes.last(), lineHeight.get(), cellWidth.get())
+        println(
+            "AgentModeLayout phase=$phase resize=${result.resize.cols}x${result.resize.rows} " +
+                "lineHeight=${result.lineHeightPx}px cellWidth=${result.cellWidthPx}px",
+        )
+        return result
     }
 
     /** Recomputes the RESIZE pair from the measured viewport and the same ten-M probe TerminalOutput uses. */
@@ -420,18 +471,23 @@ class AgentModeLayoutTest : ScreenHarness() {
         assertEquals("$what: RESIZE rows do not match the measured pane and font", expectedRows, sample.resize.rows)
     }
 
-    /** Shows or hides the IME, with a real [WindowInsetsCompat] dispatched to the Compose view. */
-    private fun setImeVisible(view: AtomicReference<android.view.View?>, visible: Boolean, bottom: androidx.compose.ui.unit.Dp) {
+    /** No keyboard: zero IME insets, invisible, so the terminal keeps its full font. */
+    private fun noImeInsets(): WindowInsetsCompat = WindowInsetsCompat.Builder()
+        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+        .setVisible(WindowInsetsCompat.Type.ime(), false)
+        .build()
+
+    /**
+     * A keyboard taking [bottom] dp. It is fed through Compose's test WindowInsets override, which dispatches a real
+     * [WindowInsetsCompat] to the nested Compose view; the product's own WindowInsets.isImeVisible and imePadding then
+     * read it exactly as they read the window's insets on a physical Android device.
+     */
+    private fun keyboardInsets(bottom: Dp): WindowInsetsCompat {
         val px = with(composeRule.density) { bottom.roundToPx() }
-        val insets = WindowInsetsCompat.Builder()
-            .setInsets(WindowInsetsCompat.Type.ime(), if (visible) Insets.of(0, 0, 0, px) else Insets.NONE)
-            .setVisible(WindowInsetsCompat.Type.ime(), visible)
+        return WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
             .build()
-        composeRule.runOnIdle {
-            val target = checkNotNull(view.get()) { "the Compose view was not captured" }
-            ViewCompat.dispatchApplyWindowInsets(target, insets)
-        }
-        composeRule.waitForIdle()
     }
 
     /**
@@ -486,8 +542,8 @@ class AgentModeLayoutTest : ScreenHarness() {
         keyBar = ShortcutBar.DEFAULT,
         lastKey = null,
         notice = null,
-        // The layout test drives the IME with real insets, not through the field: a disabled composer keeps the same
-        // height and cannot ask Robolectric for a keyboard the test did not dispatch.
+        // The layout test drives the IME through test-supplied window insets, not through the field: a disabled composer
+        // keeps the same height and cannot ask Robolectric for a keyboard the test did not supply.
         canType = false,
         canSend = false,
         blockedAgent = false,
@@ -511,12 +567,13 @@ class AgentModeLayoutTest : ScreenHarness() {
     /** A RESIZE pair with the metrics that were current when it was reported. */
     private data class ResizeSample(val resize: Resize, val lineHeightPx: Float, val cellWidthPx: Float)
 
-    /** The pane and the reported size together, for the assertions and the before/after line. */
+    /** The pane, the reported size and the header edge together, for the assertions and the before/after line. */
     private data class Sample(
         val panel: Panel,
         val resize: Resize,
         val lineHeightPx: Float,
         val cellWidthPx: Float,
+        val headerBottomDp: Float,
     )
 
     private companion object {
@@ -525,5 +582,14 @@ class AgentModeLayoutTest : ScreenHarness() {
 
         /** A keyboard that takes 300 dp, the same order as a phone's IME. */
         val IME_BOTTOM = 300.dp
+
+        /** The IME font step, kept equal to AgentScreen's private IME_FONT_SCALE. */
+        const val IME_FONT_SCALE: Float = 0.85f
+
+        /** The debounce TerminalOutput applies before it reports a pane size. */
+        const val RESIZE_SETTLE_MS: Long = 150L
+
+        /** Enough real time for the macOS/Robolectric runner to finish the layout and the callback. */
+        const val RESIZE_TIMEOUT_MS: Long = 5_000L
     }
 }
