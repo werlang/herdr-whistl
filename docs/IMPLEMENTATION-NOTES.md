@@ -8,7 +8,8 @@ Where the implementation had to choose something the spec does not pin down. Rea
 The chat surface reads each harness's own transcript or store rather than reconstructing the conversation from the
 terminal screen (SPEC §2.5, §5). The reader is harness-neutral at its seam: `core/chat/ChatTranscript.kt` defines the
 normalized items and the `ChatHarnessAdapter`/`ChatTranscriptService` interfaces; `ClaudeTranscriptAdapter`,
-`CodexTranscriptAdapter` and `OpenCodeTranscriptAdapter` are registered without touching the polling loop or the UI.
+`CodexTranscriptAdapter`, `OpenCodeTranscriptAdapter` and `AntigravityTranscriptAdapter` are registered without touching
+the polling loop or the UI.
 
 Resolution follows Claude Code's own layout: `~/.claude/sessions/<pid>.json` gives the session id and cwd, and
 `~/.claude/projects/<dir>/<sessionId>.jsonl` holds the transcript, where `<dir>` is the cwd with every ASCII
@@ -119,6 +120,31 @@ cannot create the sidecars; the check/open race is documented in SPEC §5. A 127
 fixed `command -v python3` probe before it becomes Unsupported/MissingPython; a broken database or any other failure
 stays Retryable. The app reads the terminal's `cwd` and dynamic `title` from the foreground object, not from an extra RPC
 or list poll, and discards an in-flight read whose title changed before it completed.
+
+### Antigravity
+
+`app/src/main/assets/chat/antigravity-transcript.sh` is one fixed POSIX `sh` body with `locate` and `read` modes. The
+locator never searches transcript text. A descriptor the foreground PID holds wins first: descriptors count only inside
+`$HOME/.gemini/antigravity-cli`, ranked presence lock > conversation database > brain file, and two sessions in the same
+strongest group are ambiguous instead of chosen by glob order or mtime. The loaded conversation then stays, even after
+the descriptor that confirmed it disappears; a resume hint cannot revert it. Without a descriptor or loaded session it
+reads a resume UUID only from `--conversation`, `--resume` or `-r` on the real Antigravity program position (unwrapping
+`sh -c`, `env`, launchers and runtime scripts); a UUID in a prompt, other argument, `whistl.name`/`whistl.space` label,
+display name or title is data. A resume flag is process-start information, because the kernel argv normally does not
+change after `/resume` in the TUI, so a descriptor or loaded conversation always wins. The reader still sends
+`hint_priority` 1: a valid hint whose transcript is not written yet emits that UUID as a pending candidate, so the
+reader waits for it rather than adopting a cwd match.
+
+The cwd fallback opens `conversation_summaries.db` through optional `python3` with a `file:…?mode=ro&immutable=1` URI and
+`PRAGMA query_only=1`, keeps only rows whose `parent_conversation_id` is empty, parses `workspace_uris` as JSON, decodes
+each `file:` URI and compares the local path to the terminal cwd by equality, and lets the script apply the 5 s birth
+bound. `immutable=1` ignores a live WAL, so it emits nothing while `-wal` has bytes or a `-journal` exists, retrying
+briefly for a checkpoint, and it compares the database device/inode/size/nanosecond mtime/ctime before and after the
+query before printing a row. It creates no WAL, journal or sidecar; if `python3` is absent the hint/descriptor/read
+paths still run and only this fallback is unavailable. The loaded conversation's path is still resolved to a newly
+appeared `transcript_full.jsonl` even when the terminal reports no cwd, hint or descriptor, and an empty cwd is passed
+through so PID/hint discovery is never blocked. `read` is unchanged: validated relative JSONL path, byte window, device/inode
+identity and base64 payload.
 
 ## Tilde and relative folders in spaces
 

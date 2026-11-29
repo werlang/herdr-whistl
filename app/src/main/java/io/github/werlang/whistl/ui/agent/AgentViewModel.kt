@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
+import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.data.ActionResult
@@ -262,6 +263,9 @@ class AgentViewModel(
     /** The terminal metadata the reader was built from, to notice a restart or a new foreground process. */
     private var chatSignature: ChatSignature? = null
 
+    /** What this terminal runs now, as the transcript service names it. Its change replaces the open reader. */
+    private var chatHarness: ChatHarnessIdentity? = null
+
     /** The screen's own activity: Chat selected, the Agent destination visible, and the app started. */
     private var screenVisible: Boolean = false
     private var lifecycleStarted: Boolean = false
@@ -323,14 +327,15 @@ class AgentViewModel(
 
     /**
      * The only terminal facts that decide the chat target and its support: a status, turn or title change is not one, so
-     * the loop is not woken by the many updates a working agent produces (V1).
+     * the loop is not woken by the many updates a working agent produces (V1). The harness identity is part of the
+     * target because a wrapper that `exec`s another agent keeps the same foreground PID while the harness changes.
      *
      * @property state the terminal's lifecycle state.
      * @property pid the foreground process, which names the harness session.
-     * @property supported whether an adapter recognises the terminal as it is now, or `null` when the machine currently
-     *   lists no terminal for this address (offline), which says nothing about support.
+     * @property identity what the transcript service says the terminal runs, or `null` when the machine currently lists
+     *   no terminal for this address (offline).
      */
-    private data class ChatTarget(val state: TerminalState?, val pid: Long?, val supported: Boolean?)
+    private data class ChatTarget(val state: TerminalState?, val pid: Long?, val identity: ChatHarnessIdentity?)
 
     private val chatTarget: StateFlow<ChatTarget> = agentsRepo.agents
         .map { list ->
@@ -346,11 +351,11 @@ class AgentViewModel(
             ChatTarget(
                 state = terminal?.state,
                 pid = terminal?.foreground?.pid,
-                supported = terminal?.let { chat?.supports(it) == true },
+                identity = terminal?.let { chat?.identify(it) },
             )
         }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ChatTarget(state = null, pid = null, supported = null))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ChatTarget(state = null, pid = null, identity = null))
 
     /** The screen's state. */
     val state: StateFlow<AgentUiState> = combine(
@@ -387,22 +392,44 @@ class AgentViewModel(
             }
             paneSize?.let { (cols, rows) -> handle.value?.resize(cols, rows) }
         }
-        // A change of the chat target (the terminal's state or foreground process) can repair or invalidate the reader;
-        // a status, turn or title change cannot. Wake the loop only for the former (V1), and keep Chat's support current
-        // when a shell later starts Claude Code (V7).
+        // A change of the chat target (the terminal's state, foreground process or harness) can repair or invalidate
+        // the reader; a status, turn or title change cannot. Wake the loop only for the former (V1), and keep Chat's
+        // support and unsupported reason current when a wrapper execs another harness under the same PID (V7).
         viewModelScope.launch {
             chatTarget.collect { target ->
-                when (target.supported) {
-                    false -> {
-                        if (chatActive) stopChatLoop()
-                        chatState.value = unsupportedChat(ChatUnsupportedReason.NoAdapter)
+                val identity = target.identity ?: return@collect
+                val identityChanged = identity != chatHarness
+                chatHarness = identity
+                if (identityChanged) {
+                    discardChatReader()
+                    if (identity is ChatHarnessIdentity.Supported) {
+                        // The previous harness's items belong to another program; never show them under the new one.
+                        chatState.update {
+                            it.copy(
+                                availability = ChatAvailability.Loading,
+                                unsupportedReason = null,
+                                unsupportedHarness = null,
+                                items = emptyList(),
+                                hasEarlier = false,
+                                loadingEarlier = false,
+                                earlierFailed = false,
+                                detached = false,
+                                sessionNotice = false,
+                            )
+                        }
                     }
-                    true -> {
+                }
+                when (identity) {
+                    is ChatHarnessIdentity.Supported -> {
                         if (chatState.value.availability == ChatAvailability.Unsupported &&
-                            chatState.value.unsupportedReason != ChatUnsupportedReason.MissingPython
+                            (identityChanged || chatState.value.unsupportedReason != ChatUnsupportedReason.MissingPython)
                         ) {
                             chatState.update {
-                                it.copy(availability = ChatAvailability.Loading, unsupportedReason = null)
+                                it.copy(
+                                    availability = ChatAvailability.Loading,
+                                    unsupportedReason = null,
+                                    unsupportedHarness = null,
+                                )
                             }
                         }
                         if (chatActive) {
@@ -413,7 +440,11 @@ class AgentViewModel(
                             refreshChatActivity()
                         }
                     }
-                    null -> Unit
+
+                    is ChatHarnessIdentity.Unsupported -> {
+                        if (chatActive) stopChatLoop()
+                        showUnsupportedChat(identity.displayName)
+                    }
                 }
             }
         }
@@ -510,9 +541,15 @@ class AgentViewModel(
         clearSessionNotice()
         chatState.update { it.copy(loadingEarlier = true, earlierFailed = false) }
         val generation = chatGeneration
+        val signature = currentSignature()
         viewModelScope.launch {
             val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.earlier() }
             if (generation != chatGeneration || reader !== chatReader || !chatActive) {
+                chatState.update { it.copy(loadingEarlier = false) }
+                return@launch
+            }
+            // The harness may change under the same PID while the page is in flight; its items belong to the old reader.
+            if (signature == null || currentSignature() != signature) {
                 chatState.update { it.copy(loadingEarlier = false) }
                 return@launch
             }
@@ -547,9 +584,11 @@ class AgentViewModel(
         val reader = chatReader ?: return
         clearSessionNotice()
         val generation = chatGeneration
+        val signature = currentSignature()
         viewModelScope.launch {
             val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.latest() }
-            if (generation != chatGeneration || reader !== chatReader) return@launch
+            if (generation != chatGeneration || reader !== chatReader || !chatActive) return@launch
+            if (signature == null || currentSignature() != signature) return@launch
             if (read?.reason == ChatReadReason.MissingPython) {
                 chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
                 return@launch
@@ -916,34 +955,61 @@ class AgentViewModel(
 
     /**
      * A compact identity of the terminal metadata a read must still match when it finishes: its lifecycle state, its
-     * foreground process and its dynamic title. The title is compared only after the read, so a title change never wakes
-     * the loop (V1) but a read that resolved the old title is discarded instead of published as the new conversation.
-     * A turn or status change leaves it alone, so a finishing turn does not discard its own read. It contains no text
-     * that is ever logged.
+     * foreground process, its dynamic title and its harness. The title is compared only after the read, so a title
+     * change never wakes the loop (V1) but a read that resolved the old title is discarded instead of published as the
+     * new conversation. The harness is included because a wrapper can `exec` another agent under the same PID; a changed
+     * harness replaces the reader instead of reusing a conversation belonging to the previous program. A turn or status
+     * change leaves it alone, so a finishing turn does not discard its own read. It contains no text that is ever logged.
      *
      * @property state the terminal's lifecycle state.
      * @property pid the foreground process id.
      * @property title the dynamic title the reader resolved the session from.
+     * @property harnessId the transcript service's stable harness key.
      */
-    private data class ChatSignature(val state: TerminalState?, val pid: Long?, val title: String?)
+    private data class ChatSignature(
+        val state: TerminalState?,
+        val pid: Long?,
+        val title: String?,
+        val harnessId: String?,
+    )
 
-    private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature =
-        ChatSignature(state = terminal.state, pid = terminal.foreground?.pid, title = terminal.title)
+    private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature = ChatSignature(
+        state = terminal.state,
+        pid = terminal.foreground?.pid,
+        title = terminal.title,
+        harnessId = chat?.identify(terminal)?.key,
+    )
+
+    /** The current terminal's signature, or `null` when the machine no longer lists it. */
+    private fun currentSignature(): ChatSignature? = currentTerminal()?.let { signatureOf(it) }
+
+    /** Drops the open reader so the next read opens one for the current harness. In-flight results land nowhere. */
+    private fun discardChatReader() {
+        chatReader = null
+        chatReaderPid = null
+        chatSignature = null
+    }
 
     /** Whether a chat adapter recognises the terminal as it is now (V7), using the last one seen while offline. */
-    private fun chatSupportedNow(): Boolean = chatTarget.value.supported != false
+    private fun chatSupportedNow(): Boolean = when (chatHarness ?: chatTarget.value.identity) {
+        is ChatHarnessIdentity.Unsupported -> false
+        else -> true
+    }
 
     /** Starts, wakes or stops the chat loop from the current mode, visibility, lifecycle and support. */
     private fun refreshChatActivity() {
         if (!chatSupportedNow()) {
             if (chatActive) stopChatLoop()
-            chatState.value = unsupportedChat(ChatUnsupportedReason.NoAdapter)
+            val identity = chatHarness ?: chatTarget.value.identity
+            showUnsupportedChat((identity as? ChatHarnessIdentity.Unsupported)?.displayName)
             return
         }
         if (chatState.value.availability == ChatAvailability.Unsupported &&
             chatState.value.unsupportedReason != ChatUnsupportedReason.MissingPython
         ) {
-            chatState.update { it.copy(availability = ChatAvailability.Loading, unsupportedReason = null) }
+            chatState.update {
+                it.copy(availability = ChatAvailability.Loading, unsupportedReason = null, unsupportedHarness = null)
+            }
         }
         val shouldRun = interaction.value.mode == AgentViewMode.Chat && screenVisible && lifecycleStarted
         if (!shouldRun) {
@@ -1031,7 +1097,10 @@ class AgentViewModel(
     private suspend fun pollChatOnce(): ChatUiState? {
         val service = chat ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
         val terminal = currentTerminal() ?: return chatState.value.copy(availability = ChatAvailability.Offline)
-        if (!service.supports(terminal)) return unsupportedChat(ChatUnsupportedReason.NoAdapter)
+        val identity = service.identify(terminal)
+        if (identity is ChatHarnessIdentity.Unsupported) {
+            return unsupportedChat(ChatUnsupportedReason.NoAdapter, identity.displayName)
+        }
         if (terminal.state != io.github.werlang.whistl.domain.TerminalState.Live) {
             return chatState.value.copy(availability = ChatAvailability.Finished)
         }
@@ -1042,12 +1111,11 @@ class AgentViewModel(
         }
         val signature = signatureOf(terminal)
         if (signature != chatSignature) {
+            val previous = chatSignature
             chatSignature = signature
-            val pid = terminal.foreground?.pid
-            if (chatReader != null && (pid == null || pid != chatReaderPid)) {
-                chatReader = null
-                chatReaderPid = null
-            }
+            val harnessChanged = previous == null || previous.harnessId != signature.harnessId
+            val processChanged = previous == null || signature.pid == null || signature.pid != chatReaderPid
+            if (chatReader != null && (harnessChanged || processChanged)) discardChatReader()
         }
         var reader = chatReader
         if (reader == null) {
@@ -1068,6 +1136,7 @@ class AgentViewModel(
         return current.copy(
             availability = availabilityOf(read),
             unsupportedReason = null,
+            unsupportedHarness = null,
             items = read.items,
             hasEarlier = read.hasEarlier,
             detached = read.detached,
@@ -1099,9 +1168,19 @@ class AgentViewModel(
         chatState.update { it.copy(sessionNotice = false) }
     }
 
-    private fun unsupportedChat(reason: ChatUnsupportedReason): ChatUiState = chatState.value.copy(
+    /**
+     * Shows the unsupported reason without opening a reader or starting a poll.
+     *
+     * @param reason why the surface is unsupported.
+     * @param harness the canonical or defensive harness name, when the reason is a missing adapter.
+     */
+    private fun unsupportedChat(
+        reason: ChatUnsupportedReason,
+        harness: String? = null,
+    ): ChatUiState = chatState.value.copy(
         availability = ChatAvailability.Unsupported,
         unsupportedReason = reason,
+        unsupportedHarness = harness,
         items = emptyList(),
         hasEarlier = false,
         loadingEarlier = false,
@@ -1109,6 +1188,18 @@ class AgentViewModel(
         detached = false,
         sessionNotice = false,
     )
+
+    /** Updates the unsupported surface only when its identity actually changed, so a poll loop's state stays quiet. */
+    private fun showUnsupportedChat(harness: String?) {
+        val current = chatState.value
+        if (current.availability == ChatAvailability.Unsupported &&
+            current.unsupportedReason == ChatUnsupportedReason.NoAdapter &&
+            current.unsupportedHarness == harness
+        ) {
+            return
+        }
+        chatState.value = unsupportedChat(ChatUnsupportedReason.NoAdapter, harness)
+    }
 
     private fun availabilityOf(read: ChatRead): ChatAvailability = when (read.status) {
         ChatReadStatus.Ready -> ChatAvailability.Ready
@@ -1196,7 +1287,7 @@ class AgentViewModel(
             limitsLoading = own.limitsLoading,
             mode = own.mode,
             chat = chatWindow,
-            chatEnabled = terminal != null && chat?.supports(terminal) == true,
+            chatEnabled = terminal != null && chat?.identify(terminal) is ChatHarnessIdentity.Supported,
         )
     }
 

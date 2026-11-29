@@ -587,22 +587,15 @@ class CodexTranscriptReader(
 class CodexTranscriptAdapter(private val script: String) : ChatHarnessAdapter {
     override val id: String = "codex"
 
-    override fun matches(terminal: Terminal): Boolean {
-        if (terminal.agentApp == CODEX_APP) return true
-        if (isCodex(terminal.foreground?.name)) return true
-        if (isCodex(terminal.argv.firstOrNull())) return true
-        return isCodex(terminal.foreground?.argv?.firstOrNull())
-    }
+    override fun matches(terminal: Terminal): Boolean =
+        TerminalHarness.matches(terminal, CODEX_APPS, CODEX_PROGRAMS)
 
     override fun open(machineId: String, terminal: Terminal, exec: ChatExec): ChatTranscriptReader =
         CodexTranscriptReader(terminal, script, exec)
 
-    private fun isCodex(program: String?): Boolean =
-        program?.substringAfterLast('/')?.lowercase() in CODEX_PROGRAMS
-
     private companion object {
         /** The identifier the core reports in `status.app`. */
-        const val CODEX_APP: String = "codex"
+        val CODEX_APPS: Set<String> = setOf("codex")
 
         /** The CLI binary names. */
         val CODEX_PROGRAMS: Set<String> = setOf("codex", "codex.exe")

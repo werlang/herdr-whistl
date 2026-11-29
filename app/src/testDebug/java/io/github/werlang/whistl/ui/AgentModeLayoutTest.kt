@@ -201,6 +201,34 @@ class AgentModeLayoutTest : ScreenHarness() {
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
     }
 
+    /**
+     * A known harness with no adapter names itself in the reason, in English.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun anUnsupportedKnownHarnessIsNamedInEnglish() {
+        showForGuard(ShotScreen.AgentChatUnsupportedHarness)
+        val app = RuntimeEnvironment.getApplication()
+        val reason = app.getString(R.string.agent_chat_unsupported_harness, "Gemini CLI")
+
+        composeRule.onNodeWithText(reason).assertExists()
+        composeRule.onNodeWithText(app.getString(R.string.agent_chat_unsupported)).assertDoesNotExist()
+    }
+
+    /**
+     * The same named reason is localized in Portuguese.
+     */
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun anUnsupportedKnownHarnessIsNamedInPortuguese() {
+        showForGuard(ShotScreen.AgentChatUnsupportedHarness)
+        val app = RuntimeEnvironment.getApplication()
+        val reason = app.getString(R.string.agent_chat_unsupported_harness, "Gemini CLI")
+
+        composeRule.onNodeWithText(reason).assertExists()
+        composeRule.onNodeWithText(app.getString(R.string.agent_chat_unsupported)).assertDoesNotExist()
+    }
+
     @Test
     @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
     fun theModeControlAndSheetActionAreLocalizedInPortuguese() {

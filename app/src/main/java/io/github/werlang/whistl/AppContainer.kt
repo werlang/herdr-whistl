@@ -6,6 +6,7 @@ import io.github.werlang.whistl.core.ssh.CryptoProviders
 import io.github.werlang.whistl.core.ssh.JavaSecurityRegistry
 import io.github.werlang.whistl.core.ssh.KeyManager
 import io.github.werlang.whistl.core.ssh.SshMachineConnector
+import io.github.werlang.whistl.core.chat.AntigravityTranscriptCommand
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
 import io.github.werlang.whistl.core.chat.CodexTranscriptCommand
@@ -214,6 +215,10 @@ private class LiveCore(context: Context, scope: CoroutineScope) {
             .use { it.readText() },
         openCodeScript = context.applicationContext.assets
             .open(OpenCodeTranscriptCommand.ASSET_PATH)
+            .bufferedReader()
+            .use { it.readText() },
+        antigravityScript = context.applicationContext.assets
+            .open(AntigravityTranscriptCommand.ASSET_PATH)
             .bufferedReader()
             .use { it.readText() },
     )

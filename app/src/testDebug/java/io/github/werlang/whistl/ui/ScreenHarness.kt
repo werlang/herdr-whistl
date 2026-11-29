@@ -225,6 +225,9 @@ enum class ShotScreen(val slug: String) {
     /** The chat surface on a terminal with no chat adapter: entering it is allowed and the surface says why. */
     AgentChatUnsupported("agent-chat-unsupported"),
 
+    /** The chat surface on a known harness with no adapter: the reason names it. */
+    AgentChatUnsupportedHarness("agent-chat-unsupported-harness"),
+
     /** The chat surface while the harness session exists but its transcript file does not. */
     AgentChatWaiting("agent-chat-waiting"),
 
@@ -314,6 +317,7 @@ fun ShotScreen.route(): String = when (this) {
     ShotScreen.AgentChatThought,
     -> Routes.agent("mac", "t-working")
     ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
+    ShotScreen.AgentChatUnsupportedHarness -> Routes.agent("mac", "t-gemini")
 }
 
 /**
@@ -396,6 +400,8 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.SpacesUnresolvedHome -> app.getString(R.string.destination_spaces)
         ShotScreen.AgentChat -> "The fix is to accept"
         ShotScreen.AgentChatUnsupported -> app.getString(R.string.agent_chat_unsupported)
+        ShotScreen.AgentChatUnsupportedHarness ->
+            app.getString(R.string.agent_chat_unsupported_harness, "Gemini CLI")
         ShotScreen.AgentChatWaiting -> app.getString(R.string.agent_chat_waiting_transcript)
         ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
         ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
@@ -487,6 +493,17 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
             "t-plain",
             DemoConversation(items = emptyList(), earlier = emptyList()),
         )
+        ShotScreen.AgentChatUnsupportedHarness -> {
+            core.addAgent(
+                "mac",
+                "t-gemini",
+                AgentStatus.Idle,
+                "/home/demo/notes",
+                name = "gemini",
+                app = "gemini",
+            )
+            core.setChat("t-gemini", DemoConversation(items = emptyList(), earlier = emptyList()))
+        }
         ShotScreen.SpaceDetailEmpty -> core.addDemoSpace("mac", "sp_empty", "gladcode2", "")
         ShotScreen.SpacesUnresolvedHome -> core.addDemoSpace("mac", "sp_home", "home", "/home/demo/unreadable")
         ShotScreen.MachinesIssues -> {
@@ -739,7 +756,7 @@ abstract class ScreenHarness {
 
             ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
-            ShotScreen.AgentChatUnsupported,
+            ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
             -> {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
                 composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()

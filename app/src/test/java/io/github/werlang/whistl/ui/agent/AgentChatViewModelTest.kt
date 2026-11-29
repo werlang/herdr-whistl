@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -67,6 +69,19 @@ class AgentChatViewModelTest {
         var nextEarlier: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
         var nextLatest: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
         var gate: CompletableDeferred<Unit>? = null
+        var earlierGate: CompletableDeferred<Unit>? = null
+        var latestGate: CompletableDeferred<Unit>? = null
+
+        /** What the fake says the terminal runs; tests can change it to simulate an `exec` to another harness. */
+        var identity: (Terminal) -> ChatHarnessIdentity = {
+            if (supported) {
+                ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+            } else {
+                ChatHarnessIdentity.Unsupported(null)
+            }
+        }
+
+        override fun identify(terminal: Terminal): ChatHarnessIdentity = identity(terminal)
 
         override fun supports(terminal: Terminal): Boolean = supported
 
@@ -84,11 +99,13 @@ class AgentChatViewModelTest {
 
                 override suspend fun earlier(): ChatRead {
                     earlierCount++
+                    earlierGate?.await()
                     return nextEarlier()
                 }
 
                 override suspend fun latest(): ChatRead {
                     latestCount++
+                    latestGate?.await()
                     return nextLatest()
                 }
             }
@@ -563,6 +580,99 @@ class AgentChatViewModelTest {
     }
 
     @Test
+    fun anEarlierPageFromAReplacedHarnessIsNotPublished() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { terminal ->
+                when (terminal.foreground?.name) {
+                    "codex" -> ChatHarnessIdentity.Supported("codex", "Codex")
+                    else -> ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+                }
+            }
+            nextRead = {
+                ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "current")), hasEarlier = true)
+            }
+            nextEarlier = {
+                ChatRead(
+                    ChatReadStatus.Ready,
+                    listOf(ChatItem.User(1, "earlier from the old harness"), ChatItem.Assistant(2, "current")),
+                    hasEarlier = false,
+                )
+            }
+            earlierGate = gate
+        }
+        val (h, vm) = openAgent(
+            fake,
+            terminal = terminalJson(
+                "t1",
+                status = "working",
+                app = "claude-code",
+                foreground = foregroundJson(pid = 7, name = "claude"),
+            ),
+        )
+        vm.startChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.hasEarlier)
+
+        vm.onLoadEarlierChat()
+        runCurrent()
+        assertEquals(1, fake.earlierCount)
+
+        h.pushEvent(eventLine("foreground", "t1", 2, foregroundJson(pid = 7, name = "codex")))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertFalse(vm.state.value.chat.loadingEarlier)
+        assertTrue(
+            "the old harness's earlier page must not be published",
+            vm.state.value.chat.items.none { it is ChatItem.User && it.text.contains("earlier from the old harness") },
+        )
+    }
+
+    @Test
+    fun aJumpToLatestFromAReplacedHarnessIsNotPublished() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { terminal ->
+                when (terminal.foreground?.name) {
+                    "codex" -> ChatHarnessIdentity.Supported("codex", "Codex")
+                    else -> ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+                }
+            }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "history")), detached = true) }
+            nextLatest = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(2, "latest from the old harness"))) }
+            latestGate = gate
+        }
+        val (h, vm) = openAgent(
+            fake,
+            terminal = terminalJson(
+                "t1",
+                status = "working",
+                app = "claude-code",
+                foreground = foregroundJson(pid = 7, name = "claude"),
+            ),
+        )
+        vm.startChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.detached)
+
+        vm.onJumpToLatestChat()
+        runCurrent()
+        assertEquals(1, fake.latestCount)
+
+        h.pushEvent(eventLine("foreground", "t1", 2, foregroundJson(pid = 7, name = "codex")))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertTrue(
+            "the old harness's latest page must not be published",
+            vm.state.value.chat.items.none { it is ChatItem.User && it.text.contains("latest from the old harness") },
+        )
+    }
+
+    @Test
     fun aDetachedWindowOffersJumpToLatest() = chatTest {
         val fake = FakeChat().apply {
             nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "history")), detached = true) }
@@ -606,6 +716,93 @@ class AgentChatViewModelTest {
         assertEquals(ChatAvailability.Unsupported, vm.state.value.chat.availability)
         assertEquals(ChatUnsupportedReason.MissingPython, vm.state.value.chat.unsupportedReason)
         assertEquals(1, fake.refreshCount)
+    }
+
+    @Test
+    fun aHarnessChangeUnderTheSamePidReplacesTheReaderAndDiscardsTheInFlightRead() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        var reads = 0
+        val fake = FakeChat().apply {
+            this.gate = gate
+            identity = { terminal ->
+                when (terminal.foreground?.name) {
+                    "codex" -> ChatHarnessIdentity.Supported("codex", "Codex")
+                    else -> ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+                }
+            }
+            nextRead = {
+                reads++
+                ChatRead(
+                    ChatReadStatus.Ready,
+                    listOf(ChatItem.Assistant(1, if (reads == 1) "old harness" else "new harness")),
+                )
+            }
+        }
+        val (h, vm) = openAgent(
+            fake,
+            terminal = terminalJson(
+                "t1",
+                status = "working",
+                app = "claude-code",
+                foreground = foregroundJson(pid = 7, name = "claude"),
+            ),
+        )
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        h.pushEvent(eventLine("foreground", "t1", 2, foregroundJson(pid = 7, name = "codex")))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue("the old harness read must not be published", vm.state.value.chat.items.isEmpty())
+
+        advanceTimeBy(3_001)
+        runCurrent()
+
+        assertEquals("a new reader is opened for the new harness", listOf(7L, 7L), fake.openPids)
+        assertEquals(2, fake.refreshCount)
+        assertEquals(
+            listOf("new harness"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
+    }
+
+    @Test
+    fun aMissingPythonReasonDoesNotSurviveAHarnessChangeUnderTheSamePid() = chatTest {
+        val fake = FakeChat().apply {
+            identity = { terminal ->
+                when (terminal.foreground?.name) {
+                    "codex" -> ChatHarnessIdentity.Supported("codex", "Codex")
+                    else -> ChatHarnessIdentity.Supported("opencode", "OpenCode")
+                }
+            }
+            nextRead = { ChatRead(ChatReadStatus.ReadError, reason = ChatReadReason.MissingPython) }
+        }
+        val (h, vm) = openAgent(
+            fake,
+            terminal = terminalJson(
+                "t1",
+                status = "working",
+                app = "opencode",
+                foreground = foregroundJson(pid = 7, name = "opencode"),
+            ),
+        )
+        vm.startChat()
+        runCurrent()
+        assertEquals(ChatAvailability.Unsupported, vm.state.value.chat.availability)
+        assertEquals(ChatUnsupportedReason.MissingPython, vm.state.value.chat.unsupportedReason)
+
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "codex reply"))) }
+        h.pushEvent(eventLine("foreground", "t1", 2, foregroundJson(pid = 7, name = "codex")))
+        runCurrent()
+        advanceTimeBy(3_001)
+        runCurrent()
+
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+        assertNull(vm.state.value.chat.unsupportedReason)
+        assertNull(vm.state.value.chat.unsupportedHarness)
+        assertEquals(listOf("codex reply"), vm.state.value.chat.items.map { (it as ChatItem.Assistant).text })
     }
 
     @Test

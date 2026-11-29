@@ -529,23 +529,15 @@ class ClaudeTranscriptReader(
 class ClaudeTranscriptAdapter(private val script: String) : ChatHarnessAdapter {
     override val id: String = "claude-code"
 
-    override fun matches(terminal: Terminal): Boolean {
-        if (terminal.agentApp == CLAUDE_APP) return true
-        if (isClaude(terminal.foreground?.name)) return true
-        if (isClaude(terminal.argv.firstOrNull())) return true
-        return isClaude(terminal.foreground?.argv?.firstOrNull())
-    }
+    override fun matches(terminal: Terminal): Boolean =
+        TerminalHarness.matches(terminal, CLAUDE_APPS, CLAUDE_PROGRAMS)
 
     override fun open(machineId: String, terminal: Terminal, exec: ChatExec): ChatTranscriptReader =
         ClaudeTranscriptReader(terminal, script, exec)
 
-    /** The program basenames the Claude Code CLI uses. */
-    private fun isClaude(program: String?): Boolean =
-        program?.substringAfterLast('/')?.lowercase() in CLAUDE_PROGRAMS
-
     private companion object {
         /** The identifier the core reports in `status.app`. */
-        const val CLAUDE_APP: String = "claude-code"
+        val CLAUDE_APPS: Set<String> = setOf("claude-code")
 
         /** The CLI binary names, including the package alias some installs use. */
         val CLAUDE_PROGRAMS: Set<String> = setOf("claude", "claude-code")

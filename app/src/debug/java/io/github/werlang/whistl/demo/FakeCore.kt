@@ -159,8 +159,9 @@ class FakeCore : DemoCore {
         cwd: String,
         name: String? = null,
         labels: Map<String, String> = emptyMap(),
+        app: String? = null,
     ) {
-        state.addAgent(machineId, address, status, cwd, name = name, labels = labels)
+        state.addAgent(machineId, address, status, cwd, name = name, labels = labels, app = app)
     }
 
     /**
@@ -310,13 +311,13 @@ private class FakeState {
             listOf(SpaceRecord(id = "sp_lab", name = "lab", folder = "/srv/lab", pinned = false, order = 0)),
         )
         terminals[MAC_MACHINE.id] = listOf(
-            demoTerminal("t-idle", AgentStatus.Idle, cwd = "/home/demo/web", name = "opencode"),
-            demoTerminal("t-working", AgentStatus.Working, cwd = "/home/demo/elsewhere", labels = mapOf(Agent.SPACE_LABEL to "sp_api"), name = "claude"),
-            demoTerminal("t-done", AgentStatus.Done, cwd = "/home/demo/api", name = "claude"),
-            demoTerminal("t-blocked", AgentStatus.Blocked, cwd = "/home/demo/web", name = "codex"),
-            demoTerminal("t-error", AgentStatus.Error, cwd = "/tmp", name = "gemini"),
+            demoTerminal("t-idle", AgentStatus.Idle, cwd = "/home/demo/web", name = "opencode", app = "opencode"),
+            demoTerminal("t-working", AgentStatus.Working, cwd = "/home/demo/elsewhere", labels = mapOf(Agent.SPACE_LABEL to "sp_api"), name = "claude", app = "claude-code"),
+            demoTerminal("t-done", AgentStatus.Done, cwd = "/home/demo/api", name = "claude", app = "claude-code"),
+            demoTerminal("t-blocked", AgentStatus.Blocked, cwd = "/home/demo/web", name = "codex", app = "codex"),
+            demoTerminal("t-error", AgentStatus.Error, cwd = "/tmp", name = "gemini", app = "gemini"),
             demoTerminal("t-plain", null, cwd = "/home/demo/notes", name = "shell"),
-            demoTerminal("t-finished", AgentStatus.Blocked, cwd = "/home/demo/docs", state = TerminalState.Finished, name = "codex"),
+            demoTerminal("t-finished", AgentStatus.Blocked, cwd = "/home/demo/docs", state = TerminalState.Finished, name = "codex", app = "codex"),
         )
         outputs["t-working"] = mutableListOf(
             "> update the compose file to 10.10",
@@ -466,8 +467,9 @@ private class FakeState {
         state: TerminalState = TerminalState.Live,
         name: String? = null,
         labels: Map<String, String> = emptyMap(),
+        app: String? = null,
     ) {
-        addTerminal(id, demoTerminal(address, status, cwd, state = state, name = name, labels = labels))
+        addTerminal(id, demoTerminal(address, status, cwd, state = state, name = name, labels = labels, app = app))
     }
 
     /** Replaces one terminal's labels and publishes, for a screenshot whose name comes from `where`. */
@@ -605,6 +607,7 @@ private class FakeState {
             labels: Map<String, String> = emptyMap(),
             state: TerminalState = TerminalState.Live,
             name: String? = null,
+            app: String? = null,
         ): Terminal = Terminal(
             address = address,
             name = name,
@@ -622,6 +625,7 @@ private class FakeState {
             signal = null,
             reason = null,
             keep = false,
+            agentApp = app,
         )
     }
 }

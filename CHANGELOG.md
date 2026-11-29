@@ -23,6 +23,29 @@ versions follow [Semantic Versioning](https://semver.org/).
   recoverable waiting state instead of letting SQLite create them; a missing `python3` is a real exit 127 from the
   trampoline (not a `spawn_failed` RPC), confirmed by a fixed `command -v` probe, and shows Unsupported with its own
   English/Portuguese reason, while a broken database remains Retryable.
+- **Chat for Antigravity.** The real transcript service registers Antigravity beside Claude Code, Codex and OpenCode. A
+  fixed read-only `chat/antigravity-transcript.sh` locates the conversation under
+  `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs` by the presence lock or file the foreground PID holds
+  open (Linux `/proc`, or macOS `lsof` when present; a presence lock outranks a database, which outranks a brain file),
+  then the loaded conversation, which stays even after the descriptor that confirmed it disappears, then a resume UUID
+  from the CLI's own `--conversation`/`--resume`/`-r` flag, and only then a root `conversation_summaries.db` entry whose
+  decoded workspace URI equals the terminal's exact cwd and whose transcript was created no earlier than the terminal.
+  A resume flag is process-start information because the kernel argv normally does not change after `/resume` in the
+  TUI, so it only decides the first locate and a static argv cannot pull a confirmed reader back; a valid hint whose
+  transcript is not written yet waits for its UUID instead of adopting another cwd. Prompt text, other arguments and
+  `whistl.name`/`whistl.space` labels are never hints; two equally strong descriptors or plausible conversations wait
+  instead of guessing, and the terminal's Whistl name or title is never an identity. The metadata helper is optional and
+  opens SQLite with `mode=ro&immutable=1`, creating no WAL or sidecars; it emits nothing while a live WAL or rollback
+  journal exists and confirms the database identity, size and nanosecond times across the query; without `python3` the
+  hint, descriptor and read paths still work. It reads the JSONL by byte offset with stable `offset * 4096 + part` ids,
+  prefers `transcript_full.jsonl`, detects a shrink or an inode change and reloads the tail instead of merging
+  conversations, and keeps the Claude
+  reader's 3 s polling, 200-item/1 MiB tail window, 256 KiB backward page and 600-item/3 MiB paged cap. User turns,
+  thinking, assistant text, tool calls and their results, warnings, errors and the compaction checkpoint become the same
+  normalized items; injected system context and harness wrappers are filtered. Installed entries carry no call ids, so a
+  result without an id is paired only by the format's proven call order, while a result with an id is paired only with
+  that exact call and an unknown id is never paired at all. The command writes nothing on the machine; `python3` is
+  optional and used only for the read-only metadata fallback.
 - **Chat for Codex.** The real transcript service now registers Codex beside Claude Code. A fixed read-only
   `chat/codex-transcript.sh` finds rollouts under `$CODEX_HOME/sessions` or `~/.codex/sessions` and reads tails and
   backward pages by byte offset, positional argv and a 256 KiB cap, without Python or `jq` and without writing on the
@@ -42,6 +65,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Every harness either reads its transcript or says its name.** The Chat matrix now covers Claude Code, Codex, OpenCode
+  and Antigravity, and nothing else enters a read poll. Every other known agent opens Chat with its canonical display
+  name in "The Chat does not read <name> sessions yet; use Terminal.", and an unknown program uses its own defensive
+  program identity rather than the terminal's Whistl name or title. A foreground PID owns the identity, so an agent that
+  exited to a shell no longer inherits its old argv, while a wrapper that `exec`s another harness replaces the reader
+  under the same PID and discards a read or page still in flight. OpenCode without `python3` keeps its own reason and no
+  Retry until the harness changes, and then that reason is cleared.
 - **The Agent screen's Terminal/Chat switch is compact.** The segmented strip under the header is gone, so the terminal
   gets its height back. The switch is one 48 dp icon next to the options, showing the current surface (a chat bubble in
   Chat, a terminal prompt in Terminal) with a localized description that names the state and the action; the action

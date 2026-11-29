@@ -188,7 +188,7 @@ fun interface ChatExec {
 }
 
 /**
- * A harness this app can read a conversation from. Claude Code is the first; a Codex adapter can implement the same seam
+ * A harness this app can read a conversation from. Claude Code, Codex, OpenCode and Antigravity implement the same seam
  * without touching the polling, the UI or the normalized [ChatItem] types.
  */
 interface ChatHarnessAdapter {
@@ -262,10 +262,22 @@ interface ChatTranscriptReader {
  */
 interface ChatTranscriptService {
     /**
+     * Names what the terminal runs, without contacting the machine.
+     *
+     * A supported harness carries its adapter id, which the reader cache uses as identity; an unsupported one carries
+     * the canonical or defensive name the Chat surface shows with its reason (SPEC §2.5). This call must stay pure: the
+     * polling loop uses it on every terminal change, including for harnesses no adapter can read.
+     *
+     * @param terminal the terminal as the core lists it.
+     * @return the supported adapter or the named unsupported harness.
+     */
+    fun identify(terminal: Terminal): ChatHarnessIdentity
+
+    /**
      * @param terminal the terminal as the core lists it.
      * @return `true` when a registered harness recognises it.
      */
-    fun supports(terminal: Terminal): Boolean
+    fun supports(terminal: Terminal): Boolean = identify(terminal) is ChatHarnessIdentity.Supported
 
     /**
      * Opens a reader, or returns `null` for an unsupported terminal.

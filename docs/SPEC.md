@@ -195,16 +195,19 @@ and the label **New agent**.
    The key bar and the terminal-only gestures belong to Terminal; the composer is shared, and both surfaces show it
    (Send goes through `terminal.send`; a long press presses the text as keys).
    **Chat** shows the harness's own transcript, never a parse of the terminal screen, when a registered harness
-   adapter recognises the agent (Claude Code, Codex and OpenCode). It shows the user turns,
+   adapter recognises the agent (Claude Code, Codex, OpenCode and Antigravity). It shows the user turns,
    the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the
    harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
    a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
    assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
    monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
-   output stays monospace and collapsed until opened. An agent whose harness no adapter recognises still opens Chat:
-   the surface says why ("Chat is not available for this agent. Use Terminal to follow it."), and no reader is opened
-   and no poll runs. The header icon and the sheet action always switch, so the reason is reachable. The transcript is
+   output stays monospace and collapsed until opened. Those four adapters are the whole read matrix: every other
+   `KnownAgents` entry enters Chat with `NoAdapter` and its canonical display name, and an unknown program enters with
+   its own defensive program identity; the terminal's Whistl name and dynamic title are never a harness name. The
+   surface says why in both cases ("The Chat does not read <name> sessions yet; use Terminal."), and no reader is opened
+   and no poll runs. A plain shell with no harness identity keeps the generic reason. The header icon and the sheet action
+   always switch, so the reason is reachable. The transcript is
    read-only: nothing is written, installed or left behind on the machine.
    A backward page keeps the first visible message in place, and the view follows new messages only while it is at
    the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
@@ -213,10 +216,12 @@ and the label **New agent**.
    polled immediately and then about
    every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
    read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
-   foreground PID or adapter support changes, or when a connection comes back; a status, turn or title change that
-   leaves those alone never wakes it. A title change is still seen by the next scheduled poll: the reader receives the
-   current terminal before each read, so OpenCode follows `/new` or `/resume` under the same PID when the dynamic
-   `OC | <title>` changes, without an extra RPC or an immediate wake. Each read is single-flight with a bounded timeout,
+   foreground PID or harness identity changes, or when a connection comes back; a status, turn or title change that
+   leaves those alone never wakes it. A harness change under the same PID — a wrapper that `exec`s another agent —
+   replaces the reader and discards an answer in flight, including a pagination or jump publication. A title change is
+   still seen by the next scheduled poll: the reader receives the current terminal before each read, so OpenCode follows
+   `/new` or `/resume` under the same PID when the dynamic `OC | <title>` changes, without an extra RPC or an immediate
+   wake. Each read is single-flight with a bounded timeout,
    and a late result is discarded when the mode or target changes, including a dynamic-title change during the read (the
    old title's session is never published as the new conversation); a turn change alone does not discard it. A failed
    read backs off to 6,
@@ -361,7 +366,9 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
   The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its Linux descriptor hint,
   the cwd for exact matching and argv for an announced resume; OpenCode uses the exact cwd for its session fallback while
-  the dynamic `OC | <title>` names the session); it never polls a separate target just to repair it.
+  the dynamic `OC | <title>` names the session; Antigravity uses the PID for its descriptor hint, a process-start resume
+  flag in argv and the workspace URI in `conversation_summaries.db` when neither is available); it never polls a separate
+  target just to repair it.
 - `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
@@ -492,6 +499,70 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   probe; that maps to Unsupported with its own English/Portuguese reason and no Retry. A host where even `sh` cannot be
   spawned remains a Retryable read error. A broken database, a timeout, a truncated result or any other failure also
   remains a Retryable read error. A timeout or cancellation is never turned into an empty conversation.
+- **Antigravity transcript (`machine.exec`, read-only).** Antigravity keeps one JSONL conversation per UUID under
+  `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/`, as `transcript_full.jsonl` when the CLI wrote it,
+  otherwise `transcript.jsonl`. One fixed POSIX `sh` asset, `chat/antigravity-transcript.sh`, has two modes and every
+  value is a positional argument:
+  `sh -c <asset> whistl-antigravity locate <cwd> <created_ms> <session_hint> <pid> <max_candidates> <current_path>
+  <hint_priority>` and `sh -c <asset> whistl-antigravity read <relPath> <offset> <maxBytes> <endOffset>`. The cwd may
+  be empty when the core omits it. `hint_priority` is `1` for a strong resume hint and `0` for a caller that knows only
+  a weak initial-argv reading. Every resume flag is process-start information, because the kernel argv normally does not
+  change after `/resume` in the TUI; the reader sends `1`, so a valid hint whose transcript is not written yet waits for
+  its UUID, while the locate order still puts a descriptor or loaded conversation first. Locate returns `@candidate`,
+  `@open`, `@hint`, `@created`, `@mtime`, `@size`, `@cwd`, `@more` and `@end`; read returns
+  `@file missing|direct`, `@size`, `@fileid`, `@start`, `@data` + base64, `@end`, or
+  `@error nobase64|nohome|badpath`. Paths are relative to `brain` and validated as
+  `<uuid>/.system_generated/logs/transcript(_full)?.jsonl`.
+
+  Identity has a fixed priority: a conversation the foreground PID holds open (a `presence/<uuid>.lock` outranks a
+  `conversations/<uuid>.db`, which outranks a brain file — Linux `/proc/<pid>/fd`, or macOS `lsof` only when `/proc` is
+  absent and lsof is installed); the conversation already loaded, which stays even when the descriptor that confirmed it
+  disappears and is never cleared just because the static argv differs; a resume UUID from the CLI's own
+  `--conversation`/`--resume`/`-r` flag in the process argv, which is process-start information and only decides the
+  first locate when no descriptor or loaded conversation exists; then the verified metadata fallback. A UUID in a prompt,
+  another argument, a label (`whistl.name`, `whistl.space`), the display name or the dynamic title is never a session
+  hint. The fallback opens `~/.gemini/antigravity-cli/conversation_summaries.db` read-only, keeps only root
+  conversations (empty `parent_conversation_id`), decodes each `workspace_uris` file URI and compares the local path by
+  equality, and
+  requires the transcript's birth time to be no earlier than the terminal (5 s clock skew). It never searches transcript
+  text. The optional helper uses `python3` with `mode=ro&immutable=1`; because that option ignores a live WAL, it
+  emits nothing while `-wal` has bytes or a `-journal` exists (it waits briefly for a checkpoint), and it confirms the
+  database's device, inode, size and nanosecond mtime/ctime are unchanged across the query before emitting. It creates
+  neither a WAL nor a journal/sidecar; without `python3` the hint, descriptor and read paths still work and only the
+  metadata fallback is unavailable. Two
+  equally strong open descriptors or plausible conversations wait instead of guessing by glob order or mtime, and a
+  fallback window the command cut short is ambiguous. A descriptor or a valid resume hint that names a transcript not
+  written yet waits for that UUID rather than adopting another cwd. The full transcript replaces the compressed one when
+  it appears, and a changed path or UUID discards the loaded window instead of merging two conversations.
+
+  Every read carries the device and inode; a replaced file (even at the same size) or a shrink is read again from its
+  tail. A trailing partial line does not advance the cursor, a line larger than one read is skipped forward, and item ids
+  are `line byte offset * 4096 + part index`, so a backward page keeps every id on screen. The steady state is one
+  `machine.exec` per poll, with the same 3 s polling, 200-item/1 MiB tail window, 256 KiB backward page,
+  600-item/3 MiB paged cap and appends-pause rule as the Claude reader. The mapper reads `USER_INPUT` (harness XML
+  removed and `/model`/`/effort` echoes filtered), `PLANNER_RESPONSE`/`EXECUTOR_RESPONSE`/`MODEL_RESPONSE` (thinking,
+  tool calls and assistant text), `GENERIC` results, `ERROR_MESSAGE`, `WARNING_MESSAGE`/`SYSTEM_WARNING` and the
+  `CHECKPOINT` compaction; `SYSTEM_MESSAGE` injected context is skipped. Installed transcripts carry no call ids: one
+  `GENERIC` result follows each announced call in call order, and that order is the only id-less pairing the format
+  proves. A result carrying a `tool_call_id` is paired only with the call of exactly that id; an unknown id is never
+  paired with another call. A corrupt line is skipped and never fails the read. The command writes nothing, needs only
+  POSIX `sh` builtins plus `head`, `tail`, `wc`, `stat`, `base64`, `sleep` and, on Linux, `readlink`; `python3` is
+  optional and used only for the read-only metadata fallback.
+
+- **The chat harness matrix (current control).** Only the four adapters above are read, and only they enter a reader
+  poll. The Claude Code adapter recognises `claude-code`/`claude`, Codex recognises `codex`, OpenCode recognises
+  `opencode`, and Antigravity recognises `antigravity`/`agy`/`antigravity-cli`. Every other `KnownAgents.table` entry —
+  Gemini CLI, Cursor Agent, Aider, Goose, Amp, Crush, Qwen Code, GitHub Copilot, Droid and Cline — enters Chat with
+  `NoAdapter` and its canonical display name; an unknown program uses its own basename bounded and stripped of control
+  characters; a plain shell or generic runtime gets the generic reason. The foreground PID owns the identity: a terminal
+  whose original argv is `claude` but whose foreground process is `bash` is not read, while a wrapper that `exec`s
+  another harness is followed and replaces the reader under the same PID. Only the program position is inspected
+  (executable, shell command word, `env`/launcher argument or runtime script); words after it, including a prompt that
+  names another agent, stay data. A partial foreground with only a PID leaves a positive `status.app` in charge, while
+  a known foreground name or argv overrides it. The terminal's Whistl name and dynamic title are never a harness name.
+  Unsupported agents never wake the read poll, never open a reader and never call `machine.exec`; their reason is an
+  enum plus a formatted name in the screen's locale. OpenCode without `python3` keeps
+  its own `MissingPython` reason and no Retry while that harness is current; changing the harness clears that reason.
 - `terminal.interrupt`, `terminal.kill`, `terminal.rm`, `terminal.label`.
 - `machine.exec {argv}` → `{code, stdout, stderr}` where **stdout/stderr are base64**.
 - `doc.get {name}` → `{value, version}` (version 0 = never written).

@@ -1108,7 +1108,7 @@ private data class ChatAnchor(val id: Long, val offset: Int)
 @Composable
 private fun ChatStatusBanner(state: ChatUiState, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = LocalWhistlTokens.current
-    val text = chatAvailabilityText(state.availability, state.unsupportedReason)
+    val text = chatAvailabilityText(state.availability, state.unsupportedReason, state.unsupportedHarness)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1467,12 +1467,17 @@ private fun NoticeRow(item: ChatItem.Notice) {
 private fun chatAvailabilityText(
     availability: ChatAvailability,
     unsupportedReason: ChatUnsupportedReason?,
+    unsupportedHarness: String?,
 ): String = when (availability) {
     ChatAvailability.Loading -> stringResource(R.string.agent_chat_loading)
     ChatAvailability.Ready -> stringResource(R.string.agent_chat_ready)
     ChatAvailability.Unsupported -> when (unsupportedReason) {
         ChatUnsupportedReason.MissingPython -> stringResource(R.string.agent_chat_unsupported_python)
-        ChatUnsupportedReason.NoAdapter, null -> stringResource(R.string.agent_chat_unsupported)
+        ChatUnsupportedReason.NoAdapter, null -> if (unsupportedHarness != null) {
+            stringResource(R.string.agent_chat_unsupported_harness, unsupportedHarness)
+        } else {
+            stringResource(R.string.agent_chat_unsupported)
+        }
     }
 
     ChatAvailability.WaitingMetadata -> stringResource(R.string.agent_chat_waiting_metadata)

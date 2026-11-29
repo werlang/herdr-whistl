@@ -91,6 +91,7 @@
     <string name="agent_chat_loading">Reading the transcript…</string>
     <string name="agent_chat_ready">Up to date</string>
     <string name="agent_chat_unsupported">Chat is not available for this agent. Use Terminal to follow it.</string>
+    <string name="agent_chat_unsupported_harness">The Chat does not read %1$s sessions yet; use Terminal.</string>
     <string name="agent_chat_unsupported_python">This machine has no python3, so the OpenCode conversation cannot be read. Use Terminal to follow it.</string>
     <string name="agent_chat_no_base64">This machine has no base64 command, so the transcript cannot be read.</string>
     <string name="agent_chat_session_new">New session — the conversation started over.</string>

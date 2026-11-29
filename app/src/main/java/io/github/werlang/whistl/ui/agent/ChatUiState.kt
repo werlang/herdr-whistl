@@ -71,10 +71,13 @@ enum class ChatUnsupportedReason {
  * @property detached whether the window is showing history and new bytes are not appended until Jump to latest.
  * @property sessionNotice whether to show the transient "the conversation started over" notice.
  * @property unsupportedReason why [ChatAvailability.Unsupported] is showing, when known.
+ * @property unsupportedHarness the canonical or defensive harness name for [ChatUnsupportedReason.NoAdapter], or `null`
+ *   when the terminal is only a plain shell.
  */
 data class ChatUiState(
     val availability: ChatAvailability = ChatAvailability.Loading,
     val unsupportedReason: ChatUnsupportedReason? = null,
+    val unsupportedHarness: String? = null,
     val items: List<ChatItem> = emptyList(),
     val hasEarlier: Boolean = false,
     val loadingEarlier: Boolean = false,

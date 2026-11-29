@@ -1,6 +1,8 @@
 package io.github.werlang.whistl.demo
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
+import io.github.werlang.whistl.core.chat.ChatHarnessNames
 import io.github.werlang.whistl.core.chat.ChatNoticeKind
 import io.github.werlang.whistl.core.chat.ChatNoticeLevel
 import io.github.werlang.whistl.core.chat.ChatRead
@@ -8,6 +10,7 @@ import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
+import io.github.werlang.whistl.core.chat.TerminalHarness
 import io.github.werlang.whistl.domain.Terminal
 
 /** The conversation a demo agent shows, and the state a screenshot can put it in. */
@@ -37,14 +40,23 @@ class DemoChatTranscriptService : ChatTranscriptService {
         conversations[address] = conversation
     }
 
-    override fun supports(terminal: Terminal): Boolean {
-        if (terminal.agentApp == "claude-code") return true
-        val program = terminal.name?.lowercase() ?: terminal.argv.firstOrNull()?.substringAfterLast('/')?.lowercase()
-        return program == "claude" || program == "claude-code"
-    }
+    override fun identify(terminal: Terminal): ChatHarnessIdentity =
+        if (supports(terminal)) {
+            ChatHarnessIdentity.Supported(adapterId = "demo-claude", displayName = "Claude Code")
+        } else {
+            ChatHarnessIdentity.Unsupported(ChatHarnessNames.unsupported(terminal))
+        }
+
+    override fun supports(terminal: Terminal): Boolean =
+        TerminalHarness.matches(terminal, DEMO_CLAUDE_APPS, DEMO_CLAUDE_PROGRAMS)
 
     override fun open(machineId: String, terminal: Terminal): ChatTranscriptReader =
         DemoReader(conversations[terminal.address] ?: DemoConversation())
+
+    private companion object {
+        val DEMO_CLAUDE_APPS: Set<String> = setOf("claude-code")
+        val DEMO_CLAUDE_PROGRAMS: Set<String> = setOf("claude", "claude-code")
+    }
 
     /** A reader that returns the seeded conversation, optionally with one earlier page. */
     private class DemoReader(private var conversation: DemoConversation) : ChatTranscriptReader {

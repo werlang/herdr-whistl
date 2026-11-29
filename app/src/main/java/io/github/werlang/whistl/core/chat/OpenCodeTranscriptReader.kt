@@ -384,24 +384,17 @@ private fun <K> TreeMap<K, *>.firstKeyOrNull(): K? = if (isEmpty()) null else fi
 class OpenCodeTranscriptAdapter(private val script: String) : ChatHarnessAdapter {
     override val id: String = "opencode"
 
-    override fun matches(terminal: Terminal): Boolean {
-        if (terminal.agentApp == APP) return true
-        if (isOpenCode(terminal.foreground?.name)) return true
-        if (isOpenCode(terminal.argv.firstOrNull())) return true
-        return isOpenCode(terminal.foreground?.argv?.firstOrNull())
-    }
+    override fun matches(terminal: Terminal): Boolean =
+        TerminalHarness.matches(terminal, OPENCODE_APPS, OPENCODE_PROGRAMS)
 
     override fun open(machineId: String, terminal: Terminal, exec: ChatExec): ChatTranscriptReader =
         OpenCodeTranscriptReader(terminal, script, exec)
 
-    private fun isOpenCode(program: String?): Boolean =
-        program?.substringAfterLast('/')?.lowercase() in PROGRAMS
-
     private companion object {
         /** The identifier the core reports in `status.app`. */
-        const val APP: String = "opencode"
+        val OPENCODE_APPS: Set<String> = setOf("opencode")
 
         /** The CLI binary names. */
-        val PROGRAMS: Set<String> = setOf("opencode")
+        val OPENCODE_PROGRAMS: Set<String> = setOf("opencode")
     }
 }
