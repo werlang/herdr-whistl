@@ -58,6 +58,7 @@ import io.github.werlang.whistl.ui.settings.LICENSES_SHEET_TAG
 import io.github.werlang.whistl.ui.space.NEW_AGENT_TAG
 import io.github.werlang.whistl.ui.space.PICKER_SHEET_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.spaces.CLOSE_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_CLOSE_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_RENAME_TAG
@@ -221,7 +222,7 @@ enum class ShotScreen(val slug: String) {
     /** The Agent screen's chat surface with a prompt, thinking, a reply, a tool result and a notice. */
     AgentChat("agent-chat"),
 
-    /** The chat surface on a terminal with no chat adapter: the toggle is disabled and says why. */
+    /** The chat surface on a terminal with no chat adapter: entering it is allowed and the surface says why. */
     AgentChatUnsupported("agent-chat-unsupported"),
 
     /** The chat surface while the harness session exists but its transcript file does not. */
@@ -394,7 +395,7 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.SpaceDetailMissing -> app.getString(R.string.space_detail_missing)
         ShotScreen.SpacesUnresolvedHome -> app.getString(R.string.destination_spaces)
         ShotScreen.AgentChat -> "The fix is to accept"
-        ShotScreen.AgentChatUnsupported -> app.getString(R.string.agent_chat_unsupported_caption)
+        ShotScreen.AgentChatUnsupported -> app.getString(R.string.agent_chat_unsupported)
         ShotScreen.AgentChatWaiting -> app.getString(R.string.agent_chat_waiting_transcript)
         ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
         ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
@@ -738,8 +739,10 @@ abstract class ScreenHarness {
 
             ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
+            ShotScreen.AgentChatUnsupported,
             -> {
-                clickByText(app.getString(R.string.agent_view_chat))
+                // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
+                composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
                 composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
                 if (screen == ShotScreen.AgentChatThought) {
                     clickByText(app.getString(R.string.agent_chat_thought), scroll = true)

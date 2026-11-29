@@ -172,7 +172,10 @@ data class AgentUiState(
     /** Terminal is the default surface; Chat shows the normalized transcript of a supported harness. */
     val mode: AgentViewMode = AgentViewMode.Terminal,
     val chat: ChatUiState = ChatUiState(),
-    /** Whether this terminal has a chat adapter: the Chat segment is disabled when it does not (SPEC §2.5). */
+    /**
+     * Whether this terminal has a chat adapter. An unsupported terminal still opens Chat: the surface then says why
+     * instead of disabling the control (SPEC §2.5).
+     */
     val chatEnabled: Boolean = true,
 )
 
@@ -385,8 +388,8 @@ class AgentViewModel(
             paneSize?.let { (cols, rows) -> handle.value?.resize(cols, rows) }
         }
         // A change of the chat target (the terminal's state or foreground process) can repair or invalidate the reader;
-        // a status, turn or title change cannot. Wake the loop only for the former (V1), and keep the Chat segment's
-        // support current when a shell later starts Claude Code (V7).
+        // a status, turn or title change cannot. Wake the loop only for the former (V1), and keep Chat's support current
+        // when a shell later starts Claude Code (V7).
         viewModelScope.launch {
             chatTarget.collect { target ->
                 when (target.supported) {
@@ -436,18 +439,14 @@ class AgentViewModel(
     /**
      * Switches the Agent screen between its terminal and its chat. The terminal stream stays attached while Chat is
      * showing, so toggling back keeps the canvas, the cursor, the scrollback and the pane size; polling starts only when
-     * Chat is actually visible.
+     * Chat is actually visible. Chat is always selectable: a harness with no adapter shows its reason on the Chat
+     * surface, and [refreshChatActivity] still opens no reader and starts no poll for it (V7).
      *
      * @param mode the surface to show.
      */
     fun onMode(mode: AgentViewMode) {
         if (interaction.value.mode == mode) return
         clearSessionNotice()
-        if (mode == AgentViewMode.Chat && !chatSupportedNow()) {
-            // An unsupported harness never opens a reader or polls; the Chat segment is disabled in the UI (V7).
-            chatState.value = unsupportedChat()
-            return
-        }
         interaction.update { it.copy(mode = mode) }
         if (mode == AgentViewMode.Chat) {
             refreshChatActivity()

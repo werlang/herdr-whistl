@@ -164,11 +164,16 @@ and the label **New agent**.
    core refused it. With no agent anywhere, the empty list says how to start the
    first one — connect a machine, open a space and start one there — unlike an
    empty filter, which says "No agents with this status."
-5. **Agent** — a tmux-like **terminal**, with a **Terminal / Chat** switch; Terminal is the default. The
-   switch is a native segmented control under the header and changes only the surface: the terminal stream stays
-   attached while Chat shows, so toggling back keeps the emulator's canvas, cursor, alternate screen, scrollback,
-   pane size, scroll position and IME state, and restores the input row's line-by-line semantics. Terminal mode is
-   otherwise the screen described below: a full-height monospace screen, a one-line status bar
+5. **Agent** — a tmux-like **terminal**, with a **Terminal / Chat** switch and Terminal as the default. The
+   switch is one 48 dp icon in the header, next to the options: it shows the surface that is current — a chat bubble
+   in Chat, a terminal prompt in Terminal — and its localized description states both the state and the action
+   ("Chat shown. Show terminal."). There is no switch strip between the header and the terminal, so the terminal keeps
+   every line the composer does not need. The Agent screen's action sheet repeats the switch in words as **Show chat**
+   or **Show terminal** and closes after it; the Agents list and the Space detail keep their menus unchanged. The
+   switch changes only the surface: the terminal stream stays attached while Chat shows, so toggling back keeps the
+   emulator's canvas, cursor, alternate screen, scrollback, pane size, scroll position and IME state, and restores the
+   input row's line-by-line semantics. Terminal mode is otherwise the screen described below: a full-height monospace
+   screen, a one-line status bar
    `[machine] space · agent    status`, where the pair is `space / tab` from the Herdr document (never the dynamic
    title), then a horizontally scrolling **shortcut key bar**, then a text field + Send. The screen is the
    terminal's own: its bytes come from a framed stream (`terminal.attach`, §5.1) into a VT emulator, and the screen
@@ -197,8 +202,9 @@ and the label **New agent**.
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
    assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
    monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
-   output stays monospace and collapsed until opened. An agent whose harness no adapter recognises disables the Chat
-   segment and shows the reason under the switch ("Chat is available for Claude Code agents"). The transcript is
+   output stays monospace and collapsed until opened. An agent whose harness no adapter recognises still opens Chat:
+   the surface says why ("Chat is not available for this agent. Use Terminal to follow it."), and no reader is opened
+   and no poll runs. The header icon and the sheet action always switch, so the reason is reachable. The transcript is
    read-only: nothing is written, installed or left behind on the machine.
    A backward page keeps the first visible message in place, and the view follows new messages only while it is at
    the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
@@ -216,11 +222,13 @@ and the label **New agent**.
    transient notice, and earlier pagination has its own loading and retry states. The session and its JSONL file are
    resolved and read by the fixed `machine.exec` command described in §5.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
-   Check limits — with the agent's name and address at the top. Close & Remove asks inside the sheet, then closes the
-   screen. Dismissing the sheet also drops the question or the rename field, so it reopens on the actions.
+   Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
+   also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.
+   Close & Remove asks inside the sheet, then closes the screen. Dismissing the sheet also drops the question or the
+   rename field, so it reopens on the actions.
    The status lives only in the status bar, never repeated in the header: the
-   header holds the back arrow, the name and address, the agent options, and —
-   while the machine can be retried — Reconnect.
+   header holds the back arrow, the name and address, the current-mode icon, the agent options, and — while the machine
+   can be retried — Reconnect.
    While the machine has no connection (offline or connecting), the screen keeps
    the agent's last known status and space; its status bar says `offline`, and `finished ·
    read-only` only when the core reported the program finished (phase 7 r7).

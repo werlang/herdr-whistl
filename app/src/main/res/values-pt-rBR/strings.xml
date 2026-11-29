@@ -71,6 +71,10 @@
     <!-- Agent chat (SPEC §2.5). Terminal é a superfície padrão; o transcript é normalizado, nunca lido da tela. -->
     <string name="agent_view_terminal">Terminal</string>
     <string name="agent_view_chat">Chat</string>
+    <string name="agent_mode_description_terminal">Terminal exibido. Mostrar chat.</string>
+    <string name="agent_mode_description_chat">Chat exibido. Mostrar terminal.</string>
+    <string name="agent_mode_show_chat">Mostrar chat</string>
+    <string name="agent_mode_show_terminal">Mostrar terminal</string>
     <string name="agent_chat_user">Você</string>
     <string name="agent_chat_assistant">Assistente</string>
     <string name="agent_chat_thought">Raciocínio</string>
@@ -89,7 +93,6 @@
     <string name="agent_chat_loading">Lendo o transcript…</string>
     <string name="agent_chat_ready">Atualizado</string>
     <string name="agent_chat_unsupported">O chat não está disponível para este agente. Use o Terminal para acompanhar.</string>
-    <string name="agent_chat_unsupported_caption">O chat está disponível para agentes do Claude Code.</string>
     <string name="agent_chat_no_base64">Esta máquina não tem o comando base64, então o transcript não pode ser lido.</string>
     <string name="agent_chat_session_new">Nova sessão — a conversa recomeçou.</string>
     <string name="agent_chat_jump_to_latest">Ir para o fim</string>

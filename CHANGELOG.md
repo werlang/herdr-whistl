@@ -5,6 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Agent screen's Terminal/Chat switch is compact.** The segmented strip under the header is gone, so the terminal
+  gets its height back. The switch is one 48 dp icon next to the options, showing the current surface (a chat bubble in
+  Chat, a terminal prompt in Terminal) with a localized description that names the state and the action; the action
+  sheet opened from the Agent screen repeats it as **Show chat** / **Show terminal** and closes after switching. The
+  Agents list and the Space detail keep their own menus. An agent whose harness has no adapter can now enter Chat to
+  read why, instead of a disabled segment.
+
 ## [0.9.1] - 2026-11-28
 
 ### Fixed

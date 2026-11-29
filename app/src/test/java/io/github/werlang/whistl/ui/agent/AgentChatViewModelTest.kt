@@ -208,7 +208,7 @@ class AgentChatViewModelTest {
     }
 
     @Test
-    fun anUnsupportedTerminalDisablesChatAndDoesNotRead() = chatTest {
+    fun anUnsupportedTerminalOpensChatWithItsReasonAndDoesNotRead() = chatTest {
         val fake = FakeChat().apply { supported = false }
         val (_, vm) = openAgent(fake)
         vm.onScreenVisible(true)
@@ -216,7 +216,8 @@ class AgentChatViewModelTest {
         vm.onMode(AgentViewMode.Chat)
         runCurrent()
 
-        assertFalse("the Chat segment is disabled", vm.state.value.chatEnabled)
+        assertFalse("the terminal has no chat adapter", vm.state.value.chatEnabled)
+        assertEquals("the switch is never disabled", AgentViewMode.Chat, vm.state.value.mode)
         assertEquals(ChatAvailability.Unsupported, vm.state.value.chat.availability)
         assertEquals(0, fake.refreshCount)
         assertTrue("no reader is opened for an unsupported terminal", fake.openPids.isEmpty())
@@ -236,7 +237,7 @@ class AgentChatViewModelTest {
         )
         runCurrent()
 
-        assertTrue("the Chat segment is enabled once the foreground is Claude Code", vm.state.value.chatEnabled)
+        assertTrue("the terminal gains a chat adapter once the foreground is Claude Code", vm.state.value.chatEnabled)
         vm.onMode(AgentViewMode.Chat)
         runCurrent()
         assertTrue(fake.openPids.isNotEmpty())

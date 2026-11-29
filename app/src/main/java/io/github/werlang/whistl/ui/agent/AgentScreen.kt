@@ -49,13 +49,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +79,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -93,7 +91,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -133,6 +130,7 @@ import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.keyNameRes
 import io.github.werlang.whistl.ui.agents.AgentMenu
 import io.github.werlang.whistl.ui.agents.AgentMenuSheet
+import io.github.werlang.whistl.ui.agents.AgentModeMenuAction
 import io.github.werlang.whistl.ui.agents.AgentRow
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlTokens
@@ -250,8 +248,13 @@ fun AgentContent(
     val terminalScroll = rememberScrollState()
     var terminalFollowsBottom by remember { mutableStateOf(true) }
     Column(modifier = modifier.fillMaxSize().testTag(AGENT_SCREEN_TAG)) {
-        AgentHeader(state = state, onBack = onBack, onReconnect = onReconnect, onOptions = onOpenMenu)
-        ModeToggle(mode = state.mode, chatEnabled = state.chatEnabled, onMode = onMode)
+        AgentHeader(
+            state = state,
+            onBack = onBack,
+            onReconnect = onReconnect,
+            onOptions = onOpenMenu,
+            onMode = onMode,
+        )
         when (state.mode) {
             AgentViewMode.Terminal -> TerminalOutput(
                 state = state,
@@ -327,16 +330,45 @@ fun AgentContent(
             onTogglePin = onTogglePin,
             onShowLimits = onShowLimits,
             onDismiss = onCloseMenu,
+            modeAction = AgentModeMenuAction(
+                label = stringResource(
+                    if (state.mode == AgentViewMode.Chat) R.string.agent_mode_show_terminal
+                    else R.string.agent_mode_show_chat,
+                ),
+                onSelect = {
+                    onMode(
+                        if (state.mode == AgentViewMode.Chat) AgentViewMode.Terminal
+                        else AgentViewMode.Chat,
+                    )
+                },
+            ),
         )
     }
 }
 
-/** The header: back, the name and address, Reconnect while the machine can be retried, and the options button (SPEC §2.5). */
+/** The test tag of the header's current-mode button: Chat in Chat, Terminal in Terminal. */
+const val AGENT_MODE_TAG: String = "agent-mode"
+
+/** The test tag of the header row, whose bottom edge is where the terminal viewport must start. */
+const val AGENT_HEADER_TAG: String = "agent-header"
+
+/**
+ * The header: back, the name and address, Reconnect while the machine can be retried, the current mode and the options
+ * button (SPEC §2.5). The mode control is the narrow, always-present way into the other surface; the action sheet repeats
+ * it in words for discoverability and TalkBack.
+ */
 @Composable
-private fun AgentHeader(state: AgentUiState, onBack: () -> Unit, onReconnect: () -> Unit, onOptions: () -> Unit) {
+private fun AgentHeader(
+    state: AgentUiState,
+    onBack: () -> Unit,
+    onReconnect: () -> Unit,
+    onOptions: () -> Unit,
+    onMode: (AgentViewMode) -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(AGENT_HEADER_TAG)
             .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -371,6 +403,21 @@ private fun AgentHeader(state: AgentUiState, onBack: () -> Unit, onReconnect: ()
                 Text(stringResource(R.string.machine_reconnect))
             }
         }
+        // The icon is the surface that is showing now — a chat bubble in Chat, a terminal prompt in Terminal — so the
+        // current state is readable without a label and the action is the other surface. The description says both.
+        val inChat = state.mode == AgentViewMode.Chat
+        IconButton(
+            onClick = { onMode(if (inChat) AgentViewMode.Terminal else AgentViewMode.Chat) },
+            modifier = Modifier.size(MinTouchTarget).testTag(AGENT_MODE_TAG),
+        ) {
+            Icon(
+                imageVector = if (inChat) ChatModeIcon else TerminalModeIcon,
+                contentDescription = stringResource(
+                    if (inChat) R.string.agent_mode_description_chat
+                    else R.string.agent_mode_description_terminal,
+                ),
+            )
+        }
         IconButton(onClick = onOptions, modifier = Modifier.size(MinTouchTarget)) {
             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.agent_options))
         }
@@ -381,54 +428,68 @@ private fun AgentHeader(state: AgentUiState, onBack: () -> Unit, onReconnect: ()
 private val TERMINAL_PADDING: Dp = 12.dp
 
 /**
- * The Terminal / Chat switch, a native Material 3 segmented control. Terminal is first because it is the default
- * (SPEC §2.5); the switch changes only the surface, never the live terminal stream. A terminal with no chat adapter
- * disables the Chat segment and says why under the control (V7); the reason is also its TalkBack state description.
- *
- * @param mode the selected surface.
- * @param chatEnabled whether this terminal has a chat adapter.
- * @param onMode called with the surface tapped.
+ * The Chat mode icon: a speech bubble with a tail. It is the current surface shown in the header, not an action glyph
+ * from a palette the app already has; material-icons-core carries no chat or terminal shape, and the app keeps its icon set
+ * explicit instead of adding the extended dependency (SPEC §2.5).
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModeToggle(mode: AgentViewMode, chatEnabled: Boolean, onMode: (AgentViewMode) -> Unit) {
-    val choices = listOf(
-        AgentViewMode.Terminal to stringResource(R.string.agent_view_terminal),
-        AgentViewMode.Chat to stringResource(R.string.agent_view_chat),
-    )
-    val reason = stringResource(R.string.agent_chat_unsupported_caption)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            choices.forEachIndexed { index, (choice, label) ->
-                val enabled = choice != AgentViewMode.Chat || chatEnabled
-                SegmentedButton(
-                    selected = mode == choice,
-                    onClick = { onMode(choice) },
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
-                    modifier = Modifier
-                        .heightIn(min = MinTouchTarget)
-                        .semantics { if (!enabled) stateDescription = reason },
-                    label = { Text(label) },
-                )
-            }
-        }
-        if (!chatEnabled) {
-            Text(
-                text = reason,
-                style = MaterialTheme.typography.bodySmall,
-                color = LocalWhistlTokens.current.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+private val ChatModeIcon: ImageVector = ImageVector.Builder(
+    name = "ChatMode",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+).apply {
+    path(fill = SolidColor(Color.White)) {
+        moveTo(4f, 4f)
+        lineTo(20f, 4f)
+        lineTo(20f, 17f)
+        lineTo(9f, 17f)
+        lineTo(5f, 21f)
+        lineTo(5f, 17f)
+        lineTo(4f, 17f)
+        close()
     }
-}
+}.build()
+
+/**
+ * The Terminal mode icon: a screen outline with a prompt chevron and a cursor line, the visual shorthand for a shell. It
+ * is the current surface shown in the header (SPEC §2.5).
+ */
+private val TerminalModeIcon: ImageVector = ImageVector.Builder(
+    name = "TerminalMode",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+).apply {
+    path(
+        fill = null,
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2f,
+    ) {
+        moveTo(3f, 4f)
+        lineTo(21f, 4f)
+        lineTo(21f, 20f)
+        lineTo(3f, 20f)
+        close()
+    }
+    path(fill = SolidColor(Color.White)) {
+        moveTo(6.5f, 8.5f)
+        lineTo(11f, 12f)
+        lineTo(6.5f, 15.5f)
+        lineTo(8f, 17f)
+        lineTo(14f, 12f)
+        lineTo(8f, 7f)
+        close()
+    }
+    path(fill = SolidColor(Color.White)) {
+        moveTo(13f, 16f)
+        lineTo(18f, 16f)
+        lineTo(18f, 17.5f)
+        lineTo(13f, 17.5f)
+        close()
+    }
+}.build()
 
 /**
  * Repeats [onPress] while the control is held, after [ARROW_HOLD_MS] and then every [ARROW_REPEAT_MS] (0.6.3). A tap and a
@@ -586,6 +647,11 @@ private fun TerminalOutput(
             .fillMaxWidth()
             .background(tokens.terminal)
             .onSizeChanged { pane = it }
+            // The tag and the description sit on the viewport, before the scroll and the inner padding, so the
+            // semantics bounds are the same rectangle onSizeChanged reports to the core. The lines keep their own
+            // nodes inside the scroll container; only this outer node is the pane.
+            .testTag(AGENT_OUTPUT_TAG)
+            .semantics { contentDescription = description }
             .verticalScroll(scroll)
             // A frame with no history is a full-screen program: nothing is kept above its screen, so a drag pages the
             // program itself instead of a pane that has nothing to move (0.5.7). The signal is [TerminalFrame.screenStart],
@@ -609,9 +675,7 @@ private fun TerminalOutput(
                     }
                 }
             }
-            .padding(TERMINAL_PADDING)
-            .testTag(AGENT_OUTPUT_TAG)
-            .semantics { contentDescription = description },
+            .padding(TERMINAL_PADDING),
     ) {
         Canvas(Modifier.fillMaxWidth().height(contentHeightDp)) {
             val top = scroll.value.toFloat() - padding

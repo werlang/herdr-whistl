@@ -52,6 +52,16 @@ const val AGENT_ACTIONS_SHEET_TAG: String = "agent-actions-sheet"
 const val AGENT_CLOSE_CONFIRM_TAG: String = "agent-close-confirm"
 
 /**
+ * The optional surface switch the Agent screen adds to the sheet: Show chat or Show terminal. The label is localized by
+ * the screen, because the sheet itself knows nothing about the agent's view mode; the Agents list and the Space detail
+ * do not pass one, so their actions stay exactly as they were (SPEC §2.5).
+ *
+ * @property label the localized action label.
+ * @property onSelect switches the surface; the sheet closes after it returns.
+ */
+data class AgentModeMenuAction(val label: String, val onSelect: () -> Unit)
+
+/**
  * The action sheet of one agent (phase 9, SPEC §2.4): Interrupt, Close & Remove, Rename, Pin/Unpin, Check limits.
  *
  * The same sheet opens from the Agents list, from a space's agent rows and from the agent's own screen, so the actions are
@@ -69,6 +79,7 @@ const val AGENT_CLOSE_CONFIRM_TAG: String = "agent-close-confirm"
  * @param onTogglePin pins the agent, or unpins it.
  * @param onShowLimits asks the agent's machine for its subscription limits.
  * @param onDismiss closes the sheet.
+ * @param modeAction the Agent screen's optional Show chat / Show terminal action; absent elsewhere.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +95,7 @@ fun AgentMenuSheet(
     onTogglePin: () -> Unit,
     onShowLimits: () -> Unit,
     onDismiss: () -> Unit,
+    modeAction: AgentModeMenuAction? = null,
 ) {
     val tokens = LocalWhistlTokens.current
     ModalBottomSheet(
@@ -163,6 +175,14 @@ fun AgentMenuSheet(
                     }
                 }
                 else -> {
+                    // The Agent screen's own surface switch. The sheet closes after the switch, as it does for Pin/Unpin;
+                    // the list and the Space detail pass no mode action, so their menus keep the same five actions.
+                    modeAction?.let { action ->
+                        SheetAction(action.label) {
+                            action.onSelect()
+                            onDismiss()
+                        }
+                    }
                     // A finished agent has nothing to interrupt; the other actions always make sense.
                     if (menu.row.live) {
                         SheetAction(stringResource(R.string.agents_action_interrupt), onInterrupt)
