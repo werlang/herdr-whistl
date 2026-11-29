@@ -1,5 +1,6 @@
 package io.github.werlang.whistl.core.chat
 
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,6 +10,28 @@ class CodexSessionLocatorTest {
 
     private val cwd = "/home/u/project"
     private val now = 10_000_000L
+
+    /**
+     * A rollout whose first line is parsed from JSON, so its `payload.source` is read the way the locate output carries
+     * it.
+     */
+    private fun parsedCandidate(
+        id: String,
+        source: String,
+        open: Boolean = false,
+        created: Long = 1_000_000L,
+        mtime: Long = now - 1_000L,
+    ): CodexCandidate {
+        val timestamp = Instant.ofEpochMilli(created)
+        val line = """{"timestamp":"$timestamp","type":"session_meta","payload":{"id":"$id","session_id":"$id","timestamp":"$timestamp","cwd":"$cwd","source":"$source"}}"""
+        return CodexCandidate(
+            relPath = "2026/11/29/rollout-2026-11-29T10-00-00-$id.jsonl",
+            mtimeMs = mtime,
+            size = 100L,
+            meta = CodexSessionMeta.parse(line.toByteArray()),
+            openByPid = open,
+        )
+    }
 
     private fun candidate(
         id: String,
@@ -89,6 +112,28 @@ class CodexSessionLocatorTest {
         val second = candidate("01a2b3c4-0000-7000-8000-000000000002", created = 1_100_000L, mtime = now - 1_000L)
 
         assertEquals(CodexLocation.Ambiguous, choose(listOf(first, second)))
+    }
+
+    @Test
+    fun aNonInteractiveExecRolloutInTheSameCwdDoesNotMakeTheTuiSessionAmbiguous() {
+        val tui = parsedCandidate("01a2b3c4-0000-7000-8000-000000000001", source = "vscode")
+        val firstExec = parsedCandidate("01a2b3c4-0000-7000-8000-000000000002", source = "exec", mtime = now - 100L)
+        val secondExec = parsedCandidate("01a2b3c4-0000-7000-8000-000000000003", source = "exec", mtime = now - 50L)
+
+        val found = choose(listOf(firstExec, secondExec, tui))
+
+        assertTrue(found is CodexLocation.Found)
+        assertEquals(tui.meta?.sessionId, (found as CodexLocation.Found).session.sessionId)
+    }
+
+    @Test
+    fun anExecRolloutHeldOpenByThePidIsStillChosen() {
+        val exec = parsedCandidate("01a2b3c4-0000-7000-8000-000000000001", source = "exec", open = true)
+
+        val found = choose(listOf(exec))
+
+        assertTrue(found is CodexLocation.Found)
+        assertEquals(exec.meta?.sessionId, (found as CodexLocation.Found).session.sessionId)
     }
 
     @Test

@@ -29,6 +29,8 @@ internal val CodexRolloutPath: Regex =
  * @property parentThreadId a child rollout's `parent_thread_id`, when present.
  * @property sourceIsObject whether `payload.source` is the object Codex writes for spawned agents.
  * @property threadSource `payload.thread_source` (`user`, `subagent`, …), when present.
+ * @property sourceIsExec whether `payload.source` is the string `"exec"` of a non-interactive `codex exec` run. Such a
+ *   rollout is never chosen by the time/cwd fallback, because a run in the same cwd says nothing about the terminal.
  */
 internal data class CodexSessionMeta(
     val sessionId: String,
@@ -37,6 +39,7 @@ internal data class CodexSessionMeta(
     val parentThreadId: String?,
     val sourceIsObject: Boolean,
     val threadSource: String?,
+    val sourceIsExec: Boolean = false,
 ) {
     /** Whether this rollout belongs to an agent spawned by another Codex thread, not to the terminal itself. */
     val isSubagent: Boolean
@@ -80,6 +83,7 @@ internal data class CodexSessionMeta(
                 parentThreadId = parent,
                 sourceIsObject = source is JsonObject,
                 threadSource = payload.string("thread_source"),
+                sourceIsExec = payload.string("source") == "exec",
             )
         }
 
@@ -131,6 +135,7 @@ internal data class CodexSessionMeta(
  * @property mtimeMs the rollout's modification time, or `0` when the machine could not report it.
  * @property size the rollout's size.
  * @property openByPid whether the terminal's foreground PID held this rollout open during discovery.
+ * @property sourceIsExec whether the rollout is a non-interactive `codex exec` run, which the time/cwd fallback skips.
  */
 internal data class CodexSessionRef(
     val relPath: String,
@@ -140,6 +145,7 @@ internal data class CodexSessionRef(
     val mtimeMs: Long,
     val size: Long,
     val openByPid: Boolean,
+    val sourceIsExec: Boolean = false,
 )
 
 /**
@@ -164,9 +170,11 @@ internal sealed interface CodexLocation {
  * cached rollout is not replaced by a stranger in the same cwd just because it was written later. Only the first
  * discovery consults an announced `codex resume <uuid>`, even for an old rollout, and it must still name the terminal's
  * exact cwd. Otherwise a rollout must have been created no earlier than the terminal (with a small clock skew), which
- * excludes old rollouts from other terminals and from subagents. Among equally plausible rollouts the locator returns
- * [CodexLocation.Ambiguous] rather than picking one, and a window the command cut short is ambiguous too instead of
- * trusting its single candidate.
+ * excludes old rollouts from other terminals and from subagents. A non-interactive `codex exec` rollout is never chosen
+ * by that time/cwd fallback: it is eligible only through the open descriptor, the loaded conversation or an explicit
+ * resume, so the terminal's own TUI rollout is not hidden by a run in the same cwd. Among equally plausible rollouts
+ * the locator returns [CodexLocation.Ambiguous] rather than picking one, and a window the command cut short is
+ * ambiguous too instead of trusting its single candidate.
  */
 internal object CodexSessionLocator {
     /** How far a session timestamp may sit before the terminal's creation time and still belong to it. */
@@ -222,7 +230,9 @@ internal object CodexSessionLocator {
             }
         }
 
-        var eligible = refs
+        // Only here is a non-interactive `codex exec` run excluded: by time alone it cannot be told from the terminal's
+        // own conversation, and it would make the TUI session ambiguous.
+        var eligible = refs.filterNot { it.sourceIsExec }
         if (createdMs > 0L) {
             eligible = eligible.filter { it.createdMs >= createdMs - TIME_SKEW_MS }
         }
@@ -302,6 +312,7 @@ internal data class CodexCandidate(
             mtimeMs = mtimeMs,
             size = size,
             openByPid = openByPid,
+            sourceIsExec = parsed.sourceIsExec,
         )
     }
 }

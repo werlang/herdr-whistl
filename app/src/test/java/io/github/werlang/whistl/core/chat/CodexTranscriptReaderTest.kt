@@ -132,6 +132,16 @@ class CodexTranscriptReaderTest {
         return file
     }
 
+    /** A non-interactive `codex exec` run: its originator is `codex_exec` and its `source` is the string `"exec"`. */
+    private fun execRollout(id: String, createdMs: Long, body: String): File {
+        val timestamp = Instant.ofEpochMilli(createdMs).toString()
+        val line = """{"timestamp":"$timestamp","type":"session_meta","payload":{"id":"$id","session_id":"$id","timestamp":"$timestamp","cwd":"$cwd","originator":"codex_exec","source":"exec","thread_source":"user"}}"""
+        val file = File(home, ".codex/sessions/2026/11/29/rollout-2026-11-29T10-00-00-$id.jsonl")
+        file.parentFile?.mkdirs()
+        file.writeText(line + "\n" + body)
+        return file
+    }
+
     @Test
     fun theAdapterRecognisesCodexByTheCoreAppAndByArgv() {
         val adapter = CodexTranscriptAdapter(script)
@@ -190,6 +200,20 @@ class CodexTranscriptReaderTest {
         assertEquals(ChatReadStatus.Ready, read.status)
         assertEquals(uuid, read.sessionId)
         assertEquals(listOf("parent"), read.items.mapNotNull { (it as? ChatItem.User)?.text })
+    }
+
+    @Test
+    fun aNonInteractiveExecRunInTheSameCwdDoesNotHideTheTuiConversation() = runBlocking {
+        rollout(body = userLine("tui question") + "\n" + assistantLine("tui answer") + "\n")
+        execRollout(other, createdMs = 1_100_000L, body = userLine("exec prompt") + "\n")
+        execRollout("01a2b3c4-0000-7000-8000-000000000003", createdMs = 1_200_000L, body = userLine("exec again") + "\n")
+
+        val read = reader().refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(uuid, read.sessionId)
+        assertEquals(listOf("tui question"), read.items.mapNotNull { (it as? ChatItem.User)?.text })
+        assertEquals(listOf("tui answer"), read.items.mapNotNull { (it as? ChatItem.Assistant)?.text })
     }
 
     @Test

@@ -7,8 +7,10 @@
 #
 # Codex keeps one JSONL rollout per conversation under ${CODEX_HOME:-$HOME/.codex}/sessions as
 # YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl. The locate mode returns the newest rollout files whose first
-# session_meta line names the terminal's exact cwd in any JSON whitespace style; spawned-agent rollouts are skipped so
-# they cannot fill the window, and the Kotlin side parses the first line and rejects children and ambiguous matches.
+# session_meta line names the terminal's exact cwd in any JSON whitespace style. Spawned-agent rollouts and
+# non-interactive `codex exec` rollouts (source "exec") are skipped by that scan so they cannot fill the window; the
+# descriptor and resume branches still list an exec rollout. The Kotlin side parses the first line,
+# rejects children, and excludes exec rollouts from its time/cwd fallback and from ambiguous matches.
 # The read mode returns one byte window of one rollout, always with the first line so Kotlin can confirm that the bytes
 # still belong to the same conversation before applying them.
 #
@@ -85,6 +87,16 @@ locate)
     is_child() {
         case $1 in
             *'"parent_thread_id"'*|*'"thread_source":"subagent"'*|*'"source":{'*) return 0 ;;
+        esac
+        return 1
+    }
+
+    # A non-interactive `codex exec` run is not the terminal's conversation by cwd or time. It is skipped only by the
+    # scan phase, so a run in the same cwd cannot fill the window and hide the TUI rollout. It is deliberately not part
+    # of is_child: the descriptor and resume branches still list it.
+    is_exec() {
+        case $1 in
+            *'"source":"exec"'*) return 0 ;;
         esac
         return 1
     }
@@ -180,6 +192,7 @@ $rel
             [ -n "$first" ] || continue
             collapsed=$(collapse "$first")
             is_child "$collapsed" && continue
+            is_exec "$collapsed" && continue
             printf '%s' "$collapsed" | grep -F -q -- '"cwd"' || continue
             if matches_cwd "$collapsed"; then
                 ours="$ours$file

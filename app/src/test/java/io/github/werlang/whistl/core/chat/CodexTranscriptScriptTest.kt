@@ -51,6 +51,10 @@ class CodexTranscriptScriptTest {
     private fun childMeta(id: String, parent: String = uuid): String =
         """{"type":"session_meta","payload":{"id":"$id","cwd":${jsonString(cwd)},"source":{"subagent":{}},"parent_thread_id":"$parent"}}"""
 
+    /** A non-interactive `codex exec` run: its originator is `codex_exec` and its `source` is the string `"exec"`. */
+    private fun execMeta(id: String, directory: String = cwd): String =
+        """{"timestamp":"2026-11-29T10:00:00Z","type":"session_meta","payload":{"id":"$id","session_id":"$id","timestamp":"2026-11-29T10:00:00Z","cwd":${jsonString(directory)},"originator":"codex_exec","source":"exec","thread_source":"user"}}"""
+
     private fun rollout(id: String = uuid, directory: String = cwd, body: String = ""): File {
         val file = File(codexHome, "sessions/2026/11/29/rollout-2026-11-29T10-00-00-$id.jsonl")
         file.parentFile?.mkdirs()
@@ -219,6 +223,60 @@ class CodexTranscriptScriptTest {
 
         assertEquals(1, frame.candidates.size)
         assertEquals(uuid, frame.candidates.single().meta?.sessionId)
+    }
+
+    @Test
+    fun execRolloutsDoNotConsumeTheCandidateWindowAndHideTheTuiSession() {
+        rollout()
+        for (index in 1..20) {
+            val exec = "01a2b3c4-0000-7000-8000-0000000002%02d".format(index)
+            rolloutWithFirstLine(exec, execMeta(exec))
+        }
+
+        val frame = locate()
+
+        assertEquals(1, frame.candidates.size)
+        assertEquals(uuid, frame.candidates.single().meta?.sessionId)
+        assertFalse(frame.windowTruncated)
+    }
+
+    /**
+     * The scan and the Kotlin parser agree on what an exec rollout is: a spaced `"source": "exec"` line is skipped by the
+     * scan exactly like a compact one, and Kotlin parses the same line as an exec run.
+     */
+    @Test
+    fun aSpacedExecFirstLineIsSkippedByTheScanAndParsedAsExecByKotlin() {
+        rollout()
+        val exec = "01a2b3c4-0000-7000-8000-000000000301"
+        val spaced = execMeta(exec).replace("\":", "\": ").replace(",\"", ", \"")
+        rolloutWithFirstLine(exec, spaced)
+
+        val frame = locate()
+
+        assertEquals(listOf(uuid), frame.candidates.map { it.meta?.sessionId })
+
+        // Had the same line reached Kotlin (through a resume, say), its fallback would also refuse it.
+        val tui = frame.candidates.single()
+        val parsedExec = CodexCandidate(
+            relPath = "2026/11/29/rollout-2026-11-29T10-00-00-$exec.jsonl",
+            mtimeMs = tui.mtimeMs,
+            size = 1L,
+            meta = CodexSessionMeta.parse(spaced.toByteArray()),
+        )
+        val chosen = CodexSessionLocator.choose(listOf(parsedExec, tui), cwd, 0L, null, null)
+        assertEquals(uuid, (chosen as CodexLocation.Found).session.sessionId)
+    }
+
+    /** An explicit `codex exec resume <id>`-style announcement still lists the exec rollout; only the scan skips it. */
+    @Test
+    fun anExecRolloutNamedByAResumeIsStillListed() {
+        rollout()
+        val exec = "01a2b3c4-0000-7000-8000-000000000302"
+        rolloutWithFirstLine(exec, execMeta(exec))
+
+        val frame = locate(resume = exec)
+
+        assertTrue(frame.candidates.any { it.meta?.sessionId == exec })
     }
 
     @Test

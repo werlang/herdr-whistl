@@ -419,10 +419,15 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `date`, `base64` and, on Linux, `readlink`; it does not use Python or `jq`. Locate collapses JSON whitespace before
   matching the JSON-escaped cwd, so compact and spaced `session_meta` lines are found alike, and skips rollouts whose
   first line carries `parent_thread_id` or an object `source` so spawned agents cannot fill the window and hide the
-  parent; any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On Linux, locate checks
-  `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it `@open 1` (the path must
-  still be under the sessions directory). Kotlin parses the first line's `session_meta.payload` and rejects rollouts
-  with `parent_thread_id` or an object `source` (spawned agents), plus any cwd but the terminal's exact one. The
+  parent. It skips non-interactive `codex exec` rollouts (`source` the string `"exec"`) the same way, so such runs never
+  fill the window or become a fallback candidate; they stay listed through the PID's own descriptor and an explicit
+  resume, so a terminal that itself runs `codex exec` is still read. Any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On
+  Linux, locate checks `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it
+  `@open 1` (the path must still be under the sessions directory). Codex's TUI may write its rollout through a shared
+  app-server daemon, so the foreground process can hold no descriptor of its own and the time/cwd fallback is the only
+  path; that fallback must exclude `codex exec` runs to stay unambiguous. Kotlin parses the first line's
+  `session_meta.payload` and rejects rollouts with `parent_thread_id` or an object `source` (spawned agents), plus any
+  cwd but the terminal's exact one, and in the time/cwd fallback also a `source` of `"exec"`. The
   open-descriptor candidate wins, newest first, so a stale `codex resume <uuid>` in the argv snapshot cannot pull the
   reader back to an older open rollout. Without an open descriptor the loaded conversation is kept; only the first
   discovery consults an announced resume, even for an old rollout. Otherwise the first session must have been created
