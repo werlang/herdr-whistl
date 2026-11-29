@@ -5,6 +5,7 @@ import io.github.werlang.whistl.core.chat.ChatHarnessAdapter
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptAdapter
+import io.github.werlang.whistl.core.chat.CodexTranscriptAdapter
 import io.github.werlang.whistl.core.rpc.HcClient
 import io.github.werlang.whistl.core.rpc.TransportLost
 import io.github.werlang.whistl.domain.Terminal
@@ -15,17 +16,21 @@ import kotlinx.coroutines.withContext
 /**
  * [ChatTranscriptService] over the machine's live connection (SPEC §2.5). Each read takes the machine's lease for the
  * duration of one `machine.exec`, so the chat never opens a second session, installs anything or writes a temporary file
- * on the machine. The adapters are the only harness-specific part: Claude Code is registered first, and a Codex adapter
- * can be added without changing the polling or the UI.
+ * on the machine. The adapters are the only harness-specific part: Claude Code is registered first and Codex second.
  *
  * @param machines the machines and their leases.
- * @param script the fixed transcript shell body, read once from the app's assets.
+ * @param claudeScript the fixed Claude Code transcript shell body, read once from the app's assets.
+ * @param codexScript the fixed Codex transcript shell body, read once from the app's assets.
  * @param adapters the harnesses this build can read, in match order.
  */
 class MachineChatTranscriptService(
     private val machines: MachinesRepository,
-    private val script: String,
-    private val adapters: List<ChatHarnessAdapter> = listOf(ClaudeTranscriptAdapter(script)),
+    claudeScript: String,
+    codexScript: String,
+    private val adapters: List<ChatHarnessAdapter> = listOf(
+        ClaudeTranscriptAdapter(claudeScript),
+        CodexTranscriptAdapter(codexScript),
+    ),
 ) : ChatTranscriptService {
     override fun supports(terminal: Terminal): Boolean = adapterFor(terminal) != null
 

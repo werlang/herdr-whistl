@@ -1,0 +1,8 @@
+{"timestamp":"2026-11-29T11:00:00Z","ordinal":0,"type":"session_meta","payload":{"session_id":"01a2b3c4-0000-7000-8000-000000000002","id":"01a2b3c4-0000-7000-8000-000000000002","timestamp":"2026-11-29T11:00:00Z","cwd":"/home/u/project","source":"cli","thread_source":"user"}}
+{"timestamp":"2026-11-29T11:00:01Z","ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-1","command":["/bin/bash","-lc","echo hi"],"cwd":"/home/u/project","status":"completed","aggregated_output":"hi\n","exit_code":0}}}
+{"timestamp":"2026-11-29T11:00:01Z","ordinal":2,"type":"response_item","payload":{"type":"custom_tool_call","id":"ctc-mirror","call_id":"call-mirror","name":"exec","input":"{\"cmd\":\"echo hi\"}","status":"completed"}}
+{"timestamp":"2026-11-29T11:00:01Z","ordinal":3,"type":"response_item","payload":{"type":"function_call","id":"fc-peer","call_id":"call_peer","name":"send_message","arguments":"{\"description\":\"notify peer\"}","status":"completed"}}
+{"timestamp":"2026-11-29T11:00:01Z","ordinal":4,"type":"response_item","payload":{"type":"function_call_output","id":"fco-peer","call_id":"call_peer","output":"sent"}}
+{"timestamp":"2026-11-29T11:00:01Z","ordinal":5,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"call_peer","kind":"started","agent_path":"/root/peer"}}}
+{"timestamp":"2026-11-29T11:00:02Z","ordinal":6,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"file-1","changes":[{"path":"src/Main.kt"}],"diff":"@@ -1 +1 @@"}}}
+{"timestamp":"2026-11-29T11:00:03Z","ordinal":7,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a2","content":[{"type":"Text","text":"done"}]}}}

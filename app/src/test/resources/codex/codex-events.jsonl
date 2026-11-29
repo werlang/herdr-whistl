@@ -1,0 +1,16 @@
+{"timestamp":"2026-11-29T10:00:00Z","ordinal":0,"type":"session_meta","payload":{"account_scoped":false,"session_id":"01a2b3c4-0000-7000-8000-000000000001","id":"01a2b3c4-0000-7000-8000-000000000001","timestamp":"2026-11-29T10:00:00Z","cwd":"/home/u/project","source":"cli","thread_source":"user"}}
+{"timestamp":"2026-11-29T10:00:01Z","ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"hello codex"}]}}}
+{"timestamp":"2026-11-29T10:00:01Z","ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","id":"m1","content":[{"type":"text","text":"hello codex"}]}}
+{"timestamp":"2026-11-29T10:00:02Z","ordinal":3,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"hi there"}]}}}
+{"timestamp":"2026-11-29T10:00:02Z","ordinal":4,"type":"response_item","payload":{"type":"message","role":"assistant","id":"m2","content":[{"type":"text","text":"hi there"}]}}
+{"timestamp":"2026-11-29T10:00:03Z","ordinal":5,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r1","summary_text":["weighing options"],"raw_content":[]}}}
+{"timestamp":"2026-11-29T10:00:03Z","ordinal":6,"type":"response_item","payload":{"type":"reasoning","id":"r1","summary":[{"type":"summary_text","text":"weighing options"}]}}
+{"timestamp":"2026-11-29T10:00:04Z","ordinal":7,"type":"response_item","payload":{"type":"function_call","id":"fc1","call_id":"call-1","name":"send_message","arguments":"{\"description\":\"ask peer\"}","status":"completed"}}
+{"timestamp":"2026-11-29T10:00:04Z","ordinal":8,"type":"response_item","payload":{"type":"custom_tool_call","id":"ctc2","call_id":"call-2","name":"wait_agent","input":"{\"description\":\"wait peer\"}","status":"completed"}}
+{"timestamp":"2026-11-29T10:00:05Z","ordinal":9,"type":"response_item","payload":{"type":"custom_tool_call_output","id":"ctco2","call_id":"call-2","output":[{"type":"text","text":"/home/u/project"}]}}
+{"timestamp":"2026-11-29T10:00:05Z","ordinal":10,"type":"response_item","payload":{"type":"function_call_output","id":"fco1","call_id":"call-1","output":"file-a\nfile-b"}}
+{"timestamp":"2026-11-29T10:00:06Z","ordinal":11,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"<environment_context><cwd>/home/u/project</cwd></environment_context>"}]}}}
+{"timestamp":"2026-11-29T10:00:07Z","ordinal":12,"type":"event_msg","payload":{"type":"context_compacted"}}
+{"timestamp":"2026-11-29T10:00:08Z","ordinal":13,"type":"event_msg","payload":{"type":"warning","message":"slow network"}}
+{"timestamp":"2026-11-29T10:00:09Z","ordinal":14,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u3","content":[{"type":"text","text":"<system-reminder>noise</system-reminder>real prompt"}]}}}
+{"timestamp":"2026-11-29T10:00:10Z","ordinal":15,"type":"event_msg",

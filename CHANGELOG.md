@@ -5,6 +5,25 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Chat for Codex.** The real transcript service now registers Codex beside Claude Code. A fixed read-only
+  `chat/codex-transcript.sh` finds rollouts under `$CODEX_HOME/sessions` or `~/.codex/sessions` and reads tails and
+  backward pages by byte offset, positional argv and a 256 KiB cap, without Python or `jq` and without writing on the
+  machine. On Linux the rollout the foreground PID holds open wins (newest first, so a stale `codex resume` argv
+  snapshot cannot revert it); without a descriptor the loaded conversation is kept. Only the first discovery consults
+  an announced `codex resume <uuid>`, then the terminal's exact cwd and creation time. The scan matches compact and
+  spaced JSON alike, skips spawned-agent rollouts so they cannot fill the window, and reports when the candidate
+  window was cut short so a single entry is not silently trusted. Subagents, other workspaces and ambiguous matches
+  are refused instead of guessed. Every read carries the rollout's first line and its bytes are applied only when that
+  line still confirms the terminal's exact, non-subagent conversation; an in-place replacement with a confirmed new
+  id discards the loaded window instead of merging two conversations. `/clear`, a resumed thread under the same PID, a
+  missing file and a truncation reset the identity and window. The normalized feed reads `event_msg.item_completed`
+  (user, assistant, thinking, commands, file changes, MCP/agent items) and notices, never duplicates the mirrored
+  `response_item` messages/reasoning or the `exec` mirror of a command, and pairs other `function_call`/
+  `custom_tool_call` results by call id so interleaved tools keep their own output and ids as the window grows. The same
+  polling, 200-item/1 MiB window, 600-item/3 MiB paged cap and stable ids as Claude Chat apply.
+
 ### Changed
 
 - **The Agent screen's Terminal/Chat switch is compact.** The segmented strip under the header is gone, so the terminal

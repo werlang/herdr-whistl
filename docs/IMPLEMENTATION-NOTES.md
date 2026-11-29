@@ -3,12 +3,12 @@
 Where the implementation had to choose something the spec does not pin down. Read this with
 `SPEC.md`.
 
-## Claude Code chat transcript
+## Chat transcripts
 
-The chat surface reads Claude Code's JSONL transcript rather than reconstructing the conversation from the terminal
+The chat surface reads each harness's JSONL transcript rather than reconstructing the conversation from the terminal
 screen (SPEC §2.5, §5). The reader is harness-neutral at its seam: `core/chat/ChatTranscript.kt` defines the
-normalized items and the `ChatHarnessAdapter`/`ChatTranscriptService` interfaces; `ClaudeTranscriptAdapter` is the
-first adapter, so a Codex adapter can be added without touching the polling loop or the UI.
+normalized items and the `ChatHarnessAdapter`/`ChatTranscriptService` interfaces; `ClaudeTranscriptAdapter` and
+`CodexTranscriptAdapter` are registered without touching the polling loop or the UI.
 
 Resolution follows Claude Code's own layout: `~/.claude/sessions/<pid>.json` gives the session id and cwd, and
 `~/.claude/projects/<dir>/<sessionId>.jsonl` holds the transcript, where `<dir>` is the cwd with every ASCII
@@ -48,7 +48,46 @@ renders an assistant reply with the light markdown subset in `ui/agent/ChatMarkd
 and list lines, via `AnnotatedString`); the rest of the surface is plain text, without markdown interpretation.
 
 The foreground PID comes from the core's optional `foreground` object (`terminal.list`, the snapshot, `created` and the
-observed `foreground` event). It is never obtained with an `hc get` subprocess or a targeted metadata poll.
+observed `foreground` event). It is never obtained with an `hc get` subprocess or a targeted metadata poll. Codex uses
+the same object's `cwd`, `argv` (for `codex resume <uuid>`) and `pid` (for the Linux open-descriptor hint).
+
+### Codex
+
+`app/src/main/assets/chat/codex-transcript.sh` is one fixed POSIX `sh` body with two positional modes. `locate` scans
+`${CODEX_HOME:-$HOME/.codex}/sessions` for `YYYY/MM/DD/rollout-*.jsonl` files and returns up to 16 candidates with an
+`@open` flag, mtime, size and base64 first line. It first checks `/proc/<pid>/fd` on Linux for a rollout held open by
+the terminal's foreground PID. The bounded scan collapses JSON whitespace before matching the JSON-escaped exact cwd,
+so compact and spaced forms match alike; it skips first lines carrying `parent_thread_id` or an object `source`, so a
+fan-out of children cannot fill the window and hide the parent, emits the exact-cwd rollouts first, keeps other
+`cwd`-bearing files as a fallback after them, and sets `@more 1` when the window ended before every exact-cwd rollout.
+`read` returns one byte window of a validated relative rollout path and always includes the first line (`@session`),
+not only on a tail read, so an increment or a backward page can prove the bytes still belong to the same conversation.
+The script uses `find`, `sort`, `head`, `tail`, `wc`, `grep`, `sed`, `date`, `base64` and Linux `readlink`; it does not
+need Python or `jq`.
+
+Kotlin parses the first line's `session_meta.payload` (`id`, `cwd`, `timestamp`, `source`, `parent_thread_id`) and
+refuses children (`parent_thread_id` or an object `source`) and any cwd but the terminal's. An open descriptor wins
+first and is resolved newest-first: it is the rollout the process itself is writing, so `/clear` and a resumed thread
+under the same PID are followed even when the previous rollout is still open, and a stale `codex resume` argv snapshot
+does not choose an older open descriptor. Without an open descriptor the loaded conversation is kept; only the first
+discovery consults a `codex resume <uuid>` in the terminal or foreground argv, even when its rollout predates the
+terminal. Otherwise a rollout must have been created within 5 s before the terminal's creation time, and two plausible
+rollouts in one cwd — or a single candidate from a window the asset marked `@more` — are ambiguous; a cached rollout is
+kept instead of switching on mtime. Discovery runs again after 10 s of quiet rather than gating on the reader's frozen
+terminal status. Every read must confirm the terminal's exact, non-subagent conversation before its bytes are applied;
+a changed first line with a new session id is adopted only after that confirmation, discards the loaded window and
+reloads the new tail, so an in-place replacement of the same path is never appended to the old items. A truncation, a
+missing file or an unconfirmed first line resets the identity and window.
+
+The mapper reads the `event_msg`/`item_completed` stream (`UserMessage`, `AgentMessage`, `Reasoning`,
+`CommandExecution`, `FileChange`, `McpToolCall`, `ImageView`, `CollabAgentToolCall`, `SubAgentActivity`) plus the
+compaction, interruption, warning and error notices. The mirrored `response_item.message` and `reasoning` entries are
+ignored. `response_item` calls named `exec`/`exec_command` are the `CommandExecution` mirror and are skipped; other
+`function_call`/`custom_tool_call` entries are paired with their `_output` by `call_id`, so interleaved calls keep
+their own results, and an agent activity whose id is a `call_` id is left to that call stream. The choice depends on
+the tool family, not on which other items are in the current byte window, so growing or paging the window does not
+erase an independent tool. Ids, byte caps, partial-line handling and backward paging use the same rules and shared
+line splitter as Claude.
 
 ## Tilde and relative folders in spaces
 

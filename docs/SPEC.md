@@ -195,7 +195,7 @@ and the label **New agent**.
    The key bar and the terminal-only gestures belong to Terminal; the composer is shared, and both surfaces show it
    (Send goes through `terminal.send`; a long press presses the text as keys).
    **Chat** shows the harness's own JSONL transcript, never a parse of the terminal screen, when a registered harness
-   adapter recognises the agent (Claude Code first; the adapter seam leaves room for Codex). It shows the user turns,
+   adapter recognises the agent (Claude Code and Codex). It shows the user turns,
    the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the
    harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
    a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
@@ -354,7 +354,8 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `docs/event-shapes.md`). `terminal.list`, the events snapshot, a `created` event and the `foreground` event all
   decode it tolerantly; a partial `foreground` event keeps the fields it omits and an explicit `null` clears one.
   `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
-  The chat reads the foreground PID from this object; it never polls a separate target just to repair it.
+  The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its Linux descriptor hint,
+  the cwd for exact matching and argv for an announced resume); it never polls a separate target just to repair it.
 - `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
@@ -371,7 +372,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `terminal_list_agent_status.json`.
 - `terminal.send {terminal, text}` pastes text and presses Enter.
 - `terminal.keys {terminal, keys:["ctrl+c","up","enter","esc","tab",…]}`.
-- **Chat transcript (`machine.exec`, read-only).** Claude Code writes `~/.claude/sessions/<pid>.json`
+- **Claude Code transcript (`machine.exec`, read-only).** Claude Code writes `~/.claude/sessions/<pid>.json`
   (`sessionId`, `cwd`) and `~/.claude/projects/<dir>/<sessionId>.jsonl`, where `<dir>` is the cwd with every ASCII
   non-alphanumeric replaced by `-`. One fixed POSIX `sh` script, passed from the app's assets as the body of
   `sh -c`, does all the work:
@@ -392,6 +393,42 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   changes an id already on screen. A backward page is bounded at 256 KiB and may grow the loaded history to 3 MiB
   and 600 items; beyond that the newest lines are dropped and appends pause (detached) until the user jumps to the
   latest.
+- **Codex transcript (`machine.exec`, read-only).** Codex keeps one JSONL rollout per thread under
+  `${CODEX_HOME:-$HOME/.codex}/sessions/YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl`. One fixed POSIX `sh` asset,
+  `chat/codex-transcript.sh`, has two modes and every value is a positional argument:
+  `sh -c <asset> whistl-codex locate <cwd> <created_ms> <resume_id> <pid> <max_candidates> <meta_max>` returns up to
+  16 rollout files (`@candidate`, `@open`, `@mtime` in epoch milliseconds, `@size`, `@meta` + base64 first line) plus
+  `@more 1` when the window stopped before every exact-cwd rollout;
+  `sh -c <asset> whistl-codex read <relPath> <offset> <maxBytes> <endOffset> <metaMax>` returns `@file`, `@size`,
+  `@start`, the first line on every read that touches the file (`@session` + base64), `@data` + base64 and `@end`,
+  capped at 256 KiB. Paths are relative to the sessions directory and validated as `YYYY/MM/DD/rollout-*.jsonl`. The
+  command writes nothing and needs only POSIX `sh` builtins plus `find`, `sort`, `head`, `tail`, `wc`, `grep`, `sed`,
+  `date`, `base64` and, on Linux, `readlink`; it does not use Python or `jq`. Locate collapses JSON whitespace before
+  matching the JSON-escaped cwd, so compact and spaced `session_meta` lines are found alike, and skips rollouts whose
+  first line carries `parent_thread_id` or an object `source` so spawned agents cannot fill the window and hide the
+  parent; any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On Linux, locate checks
+  `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it `@open 1` (the path must
+  still be under the sessions directory). Kotlin parses the first line's `session_meta.payload` and rejects rollouts
+  with `parent_thread_id` or an object `source` (spawned agents), plus any cwd but the terminal's exact one. The
+  open-descriptor candidate wins, newest first, so a stale `codex resume <uuid>` in the argv snapshot cannot pull the
+  reader back to an older open rollout. Without an open descriptor the loaded conversation is kept; only the first
+  discovery consults an announced resume, even for an old rollout. Otherwise the first session must have been created
+  no earlier than the terminal (5 s clock skew), and two plausible sessions in one cwd — or a window `@more` cut short
+  — are ambiguous rather than guessed. The lookup runs again after 10 s of quiet, independent of the frozen terminal
+  status, so a changed descriptor follows `/clear` and a resumed thread under the same PID. Every read carries the
+  first line and the reader applies no bytes unless it still confirms the terminal's exact, non-subagent
+  conversation; a changed first line with a new id is adopted only after that confirmation and the loaded window is
+  discarded instead of merging two conversations. A missing file, a truncation or a first line that no longer
+  confirms the terminal resets the session identity and loaded window. The steady state is one `machine.exec` per
+  poll, with the same 3 s polling, 200-item/1 MiB window, 256 KiB backward page,
+  600-item/3 MiB paged cap, stable byte-offset ids and partial-line drop as the Claude reader. The mapper reads
+  `event_msg.item_completed` (`UserMessage`, `AgentMessage`, `Reasoning`, `CommandExecution`, `FileChange`,
+  `McpToolCall`, `ImageView`, `CollabAgentToolCall`, `SubAgentActivity`) and the compaction/interruption/warning/error
+  notices; the mirrored `response_item.message` and `reasoning` entries are never shown twice. `response_item` calls
+  named `exec`/`exec_command` are the mirror of `CommandExecution` and are skipped; other `function_call`/
+  `custom_tool_call` entries and their `_output` results are paired by `call_id`, including interleaved calls, and an
+  agent activity whose id is a `call_` id is left to that call stream. The policy depends on the tool family, not on
+  which other items happen to be in the current byte window.
 - `terminal.interrupt`, `terminal.kill`, `terminal.rm`, `terminal.label`.
 - `machine.exec {argv}` → `{code, stdout, stderr}` where **stdout/stderr are base64**.
 - `doc.get {name}` → `{value, version}` (version 0 = never written).

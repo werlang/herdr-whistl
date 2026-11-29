@@ -8,6 +8,7 @@ import io.github.werlang.whistl.core.ssh.KeyManager
 import io.github.werlang.whistl.core.ssh.SshMachineConnector
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
+import io.github.werlang.whistl.core.chat.CodexTranscriptCommand
 import io.github.werlang.whistl.data.AgentsRepository
 import io.github.werlang.whistl.data.ClientPublicKey
 import io.github.werlang.whistl.data.DefaultInstalledAgentsRepository
@@ -202,8 +203,12 @@ private class LiveCore(context: Context, scope: CoroutineScope) {
 
     val chat: ChatTranscriptService = MachineChatTranscriptService(
         machines = machines,
-        script = context.applicationContext.assets
+        claudeScript = context.applicationContext.assets
             .open(ClaudeTranscriptCommand.ASSET_PATH)
+            .bufferedReader()
+            .use { it.readText() },
+        codexScript = context.applicationContext.assets
+            .open(CodexTranscriptCommand.ASSET_PATH)
             .bufferedReader()
             .use { it.readText() },
     )
