@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-28
+
 ### Fixed
 
 - Dragging back through Claude Code (and other full-screen programs) pages the program again instead of stopping after one
@@ -654,7 +656,8 @@ delivered it as a line (the agent answered).
 - herdr-core 0.1.18 protocol client with recorded conformance fixtures, Ed25519 keys held in the
   Android Keystore, no telemetry and no network traffic other than SSH to hosts you add.
 
-[Unreleased]: https://github.com/werlang/herdr-whistl/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/werlang/herdr-whistl/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/werlang/herdr-whistl/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/werlang/herdr-whistl/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/werlang/herdr-whistl/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/werlang/herdr-whistl/compare/v0.7.9...v0.8.0
