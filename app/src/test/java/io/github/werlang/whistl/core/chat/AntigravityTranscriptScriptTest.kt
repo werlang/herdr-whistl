@@ -157,6 +157,23 @@ class AntigravityTranscriptScriptTest {
         return AntigravityTranscriptCommand.parseRead(lastStdout).getOrThrow()
     }
 
+    /**
+     * Finds [name] where this host really keeps it, checking that the file is executable before it is linked into a
+     * restricted fixture PATH. Linux usually merges `/usr/bin` into `/bin`, while macOS keeps BSD utilities such as
+     * `base64`, `head`, `tail`, `wc` and `stat` under `/usr/bin`; a hard-coded `/bin` link would dangle there.
+     */
+    private fun hostExecutable(name: String): File {
+        val directories = System.getenv("PATH").orEmpty()
+            .split(File.pathSeparator)
+            .filter { it.isNotEmpty() }
+            .plus(listOf("/usr/bin", "/bin"))
+            .distinct()
+        return directories.asSequence()
+            .map { File(it, name) }
+            .firstOrNull { it.isFile && it.canExecute() }
+            ?: error("no executable $name on PATH, /usr/bin or /bin")
+    }
+
     @Test
     fun anExplicitSessionHintOutranksTheMetadataFallback() {
         val wanted = transcript()
@@ -219,7 +236,7 @@ class AntigravityTranscriptScriptTest {
         metadata(AntigravityStore.Row(uuid, listOf(uri())))
         val bin = temp.newFolder("bin")
         listOf("sh", "base64", "head", "tail", "wc", "stat").forEach { name ->
-            java.nio.file.Files.createSymbolicLink(File(bin, name).toPath(), File("/bin/$name").toPath())
+            java.nio.file.Files.createSymbolicLink(File(bin, name).toPath(), hostExecutable(name).toPath())
         }
 
         val frame = executeWithPath(bin, hint = uuid)
@@ -510,7 +527,7 @@ class AntigravityTranscriptScriptTest {
         )
 
         val emptyPath = temp.newFolder("empty-path")
-        java.nio.file.Files.createSymbolicLink(File(emptyPath, "sh").toPath(), File("/bin/sh").toPath())
+        java.nio.file.Files.createSymbolicLink(File(emptyPath, "sh").toPath(), hostExecutable("sh").toPath())
         val code = execute(
             AntigravityTranscriptCommand.locateArgv(script(), AntigravityLocateRequest(cwd = cwd, createdMs = 0L)),
             mapOf("PATH" to emptyPath.absolutePath),
