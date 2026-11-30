@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-29
+
+### Fixed
+
+- OpenCode Chat waits for a uniquely identified session and clears stale messages when the terminal changes sessions.
+- Codex Chat can find the interactive transcript behind newer background `codex exec` rollouts, even when the foreground
+  process holds no transcript file open.
+
 ## [0.10.0] - 2026-11-29
 
 ### Added
@@ -732,7 +740,8 @@ delivered it as a line (the agent answered).
 - herdr-core 0.1.18 protocol client with recorded conformance fixtures, Ed25519 keys held in the
   Android Keystore, no telemetry and no network traffic other than SSH to hosts you add.
 
-[Unreleased]: https://github.com/werlang/herdr-whistl/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/werlang/herdr-whistl/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/werlang/herdr-whistl/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/werlang/herdr-whistl/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/werlang/herdr-whistl/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/werlang/herdr-whistl/compare/v0.8.1...v0.9.0
