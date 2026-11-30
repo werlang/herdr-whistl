@@ -1184,10 +1184,7 @@ class AgentViewModel(
         }
         var reader = chatReader
         if (reader == null) {
-            val initial = if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
-                openCodeTitleSignal == "OpenCode"
-            ) terminal.copy(title = "OpenCode") else terminal
-            reader = service.open(machineId, initial) ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
+            reader = service.open(machineId, terminal) ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
             chatReader = reader
             chatReaderPid = terminal.foreground?.pid
         }
