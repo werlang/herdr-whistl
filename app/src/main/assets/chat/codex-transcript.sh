@@ -78,7 +78,7 @@ locate)
     escaped_cwd=$(printf '%s' "$cwd" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/[[:space:]]//g')
 
     first_line() {
-        head -n 1 "$1" 2>/dev/null | head -c "$meta_max"
+        head -c "$meta_max" "$1" 2>/dev/null | head -n 1
     }
 
     # A spawned agent's rollout never belongs to the terminal and must not consume the candidate window and hide the
@@ -146,6 +146,17 @@ $rel
         return 0
     }
 
+    # Avoid rereading metadata already emitted by an authoritative hint.
+    already_seen() {
+        rel=${1#"$root"/}
+        case "$seen" in
+            *"
+$rel
+"*) return 0 ;;
+        esac
+        return 1
+    }
+
     # The PID's open descriptors are the strongest hint: the process itself names the rollout it is writing. Linux
     # only; elsewhere the exact-cwd/created-time path below is used. A child rollout is skipped so a fan-out cannot
     # fill the window before the parent.
@@ -157,6 +168,7 @@ $rel
                 "$root"/*/rollout-*.jsonl) ;;
                 *) continue ;;
             esac
+            already_seen "$target" && continue
             first=$(first_line "$target")
             collapsed=$(collapse "$first")
             is_child "$collapsed" && continue
@@ -168,6 +180,7 @@ $rel
     if [ -n "$resume" ]; then
         for file in "$root"/*/*/*/rollout-*"$resume".jsonl; do
             [ "$count" -ge "$limit" ] && break
+            already_seen "$file" && continue
             first=$(first_line "$file")
             [ -n "$first" ] || continue
             printf '%s' "$first" | grep -F -q -- '"cwd"' || continue
@@ -178,7 +191,22 @@ $rel
 
     if [ "$count" -lt "$limit" ]; then
         # Newest first by the timestamp embedded in the rollout name, so a bounded scan sees current conversations.
-        files=$(find "$root" -type f -name 'rollout-*.jsonl' 2>/dev/null | sort -r | head -n 128)
+        # Keep a two-day guard beyond the exact cutoff: find rounds ages to days and its clock may differ slightly.
+        # If the cutoff or remote clock is unavailable, retain the unfiltered bounded scan; resumes may name old files.
+        age_days=
+        now=$(date +%s 2>/dev/null) || now=
+        case $now in ''|*[!0-9]*) now=0 ;; esac
+        if [ -z "$resume" ] && [ "$created" -gt 0 ] && [ "$now" -gt 0 ]; then
+            age_seconds=$((now - created / 1000 + 5))
+            [ "$age_seconds" -ge 0 ] || age_seconds=0
+            age_days=$((age_seconds / 86400 + 2))
+        fi
+        if [ -n "$age_days" ]; then
+            files=$(find "$root" -type f -name 'rollout-*.jsonl' -mtime "-$age_days" 2>/dev/null | sort -r | head -n 257)
+        else
+            files=$(find "$root" -type f -name 'rollout-*.jsonl' 2>/dev/null | sort -r | head -n 257)
+        fi
+        scanned=0
         ours="
 "
         others="
@@ -188,19 +216,33 @@ $rel
         IFS='
 '
         for file in $files; do
+            scanned=$((scanned + 1))
+            if [ "$scanned" -gt 256 ]; then more=1; break; fi
+            already_seen "$file" && continue
+            rel=${file#"$root"/}
+            # Only schema-valid relative paths can be used as tab-delimited cache keys.
+            case $rel in
+                [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*.jsonl) ;;
+                *) continue ;;
+            esac
+            name=${rel#??????????/rollout-}
+            name=${name%.jsonl}
+            case $name in ''|*[!A-Za-z0-9._:+-]*) continue ;; esac
+            [ "${#name}" -le 200 ] || continue
             first=$(first_line "$file")
             [ -n "$first" ] || continue
             collapsed=$(collapse "$first")
             is_child "$collapsed" && continue
             is_exec "$collapsed" && continue
             printf '%s' "$collapsed" | grep -F -q -- '"cwd"' || continue
+            entry="$rel	$first"
             if matches_cwd "$collapsed"; then
-                ours="$ours$file
+                ours="$ours$entry
 "
             else
                 # A valid session in another whitespace/escape style must not vanish in the pre-filter; Kotlin
                 # parses the line and rejects it unless the cwd is the terminal's exact one.
-                others="$others$file
+                others="$others$entry
 "
             fi
         done
@@ -209,14 +251,15 @@ $rel
         drain() {
             list=$1
             strict=$2
-            for file in $list; do
+            for entry in $list; do
+                rel=${entry%%	*}
+                first=${entry#*	}
                 if [ "$count" -ge "$limit" ]; then
                     [ "$strict" = 1 ] && more=1
                     break
                 fi
-                first=$(first_line "$file")
                 [ -n "$first" ] || continue
-                write_candidate "$file" 0 "$first"
+                write_candidate "$root/$rel" 0 "$first"
             done
         }
         drain "$ours" 1
@@ -265,7 +308,7 @@ read)
     # conversation. A rollout replaced in place (even with an equal or larger size) must never be appended.
     if [ "$meta_max" -gt 0 ]; then
         printf '@session\n'
-        head -n 1 "$file" | head -c "$meta_max" | base64
+        head -c "$meta_max" "$file" | head -n 1 | base64
     fi
 
     if [ "$offset" = "-1" ]; then

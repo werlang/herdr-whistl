@@ -11,13 +11,11 @@ import kotlinx.coroutines.CancellationException
  *
  * The SQLite store is polled, never watched. Every refresh resolves the session again from the terminal's dynamic title
  * and exact directory, so `/new` and `/resume` under the same PID are followed; the loaded window is dropped when
- * the resolved id changes or no session is found. The `OpenCode` home/untitled placeholder can keep or adopt only a
- * session with a NULL title, never a titled session. The session title is the TUI's `OC | <title>` with the prefix
- * removed, and a truncated title (`…`/`...`) matches by prefix inside the fixed script. Outside the placeholder case,
- * a known session id stays loaded unless one unique title match
- * proves a switch, so a sibling's update in the same directory cannot steal a conversation whose title carries no
- * evidence; with no known id, the exact directory and terminal creation time are the fallback and two indistinguishable
- * candidates wait. A child session is never selected.
+ * the resolved id changes or no session is found. The shared `OpenCode` home/untitled placeholder cannot identify a
+ * session, so it clears the window and waits. The session title is the TUI's `OC | <title>` with the prefix
+ * removed, and a truncated title (`…`/`...`) matches by prefix inside the fixed script. A changed title requires a
+ * unique match before any session can be loaded, as does a fresh reader with a recognized named title. Otherwise a known
+ * id stays loaded on a missing or ambiguous title. A fresh reader never guesses from the directory. A child session is never selected.
  *
  * Rows are kept by `seq`; a changed row replaces its old copy, and the script's fingerprint notices an update even when
  * the clipped payload happens to look the same. The forward cursor is the `(time_updated, seq)` pair the script returns,
@@ -76,23 +74,44 @@ class OpenCodeTranscriptReader(
     override val hasEarlier: Boolean
         get() = hasEarlierFlag && (oldestSeq ?: 1L) > 1L
 
+    private var targetGeneration = 0L
+    private var lastSignal = OpenCodeTranscriptCommand.titleSignal(terminal.title)
+    private var windowChanged = false
+
     override fun updateTarget(terminal: Terminal) {
+        val signal = OpenCodeTranscriptCommand.titleSignal(terminal.title)
+        if (signal != null && signal != lastSignal && (lastSignal != null || signal == "OpenCode")) {
+            targetGeneration++
+            windowChanged = windowChanged || sessionId != null
+            resetWindow()
+            sessionId = null
+        }
+        if (signal != null) lastSignal = signal
         this.terminal = terminal
+    }
+
+    private fun waitForPlaceholder(): ChatRead {
+        val changed = windowChanged
+        windowChanged = false
+        return snapshot(ChatReadStatus.WaitingMetadata, sessionChanged = changed)
     }
 
     override suspend fun refresh(): ChatRead {
         val untitled = OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)
+        if (untitled) return waitForPlaceholder()
+        val generation = targetGeneration
         val request = OpenCodePollRequest(
-            title = if (untitled) "" else OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
+            title = OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
             cwd = foregroundDirectory(),
             since = since,
             sinceSeq = sinceSeq,
             limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
             knownSessionId = sessionId,
-            untitled = untitled,
+            strictTitle = sessionId == null,
             minCreatedMs = (terminal.createdMs ?: 0L).let { if (it > 0L) (it - CLOCK_SKEW_MS).coerceAtLeast(0L) else 0L },
         )
         val outcome = exchangePoll(request)
+        if (generation != targetGeneration) return snapshot(ChatReadStatus.WaitingMetadata)
         val frame = when (outcome) {
             is Outcome.Failure -> return snapshot(ChatReadStatus.ReadError, reason = outcome.reason)
             is Outcome.Frame -> outcome.frame
@@ -101,8 +120,9 @@ class OpenCodeTranscriptReader(
             OpenCodeTranscriptState.Wal -> snapshot(ChatReadStatus.WaitingDatabase)
             OpenCodeTranscriptState.Missing -> snapshot(ChatReadStatus.WaitingTranscript)
             OpenCodeTranscriptState.NoSession -> {
-                val changed = sessionId != null
-                if (changed) {
+                val changed = windowChanged || sessionId != null
+                windowChanged = false
+                if (sessionId != null) {
                     resetWindow()
                     sessionId = null
                 }
@@ -112,11 +132,19 @@ class OpenCodeTranscriptReader(
             OpenCodeTranscriptState.Error, OpenCodeTranscriptState.Malformed ->
                 snapshot(ChatReadStatus.ReadError)
 
-            OpenCodeTranscriptState.Ready -> applyPoll(frame)
+            OpenCodeTranscriptState.Ready -> {
+                if (frame.sessionId == null) return snapshot(ChatReadStatus.WaitingMetadata)
+                val changed = windowChanged
+                windowChanged = false
+                val read = applyPoll(frame)
+                read.copy(sessionChanged = read.sessionChanged || changed)
+            }
         }
     }
 
     override suspend fun earlier(): ChatRead {
+        if (OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)) return waitForPlaceholder()
+        val generation = targetGeneration
         val current = sessionId ?: return snapshot(ChatReadStatus.WaitingMetadata)
         // The cursor comes from every seq read, not from the visible items: a
         // whole page of corrupt rows must still move past itself.
@@ -129,6 +157,11 @@ class OpenCodeTranscriptReader(
                 limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
             ),
         )
+        if (generation != targetGeneration) return snapshot(ChatReadStatus.WaitingMetadata)
+        // A same-title refresh can resolve another session without changing the target generation.
+        if (current != sessionId) {
+            return snapshot(if (sessionId == null) ChatReadStatus.WaitingMetadata else ChatReadStatus.Ready)
+        }
         val frame = when (outcome) {
             is Outcome.Failure -> return snapshot(ChatReadStatus.ReadError, reason = outcome.reason)
             is Outcome.Frame -> outcome.frame

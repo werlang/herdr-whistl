@@ -41,6 +41,7 @@ class OpenCodeTranscriptCommandTest {
                 "ses_main",
                 "1000",
                 "0",
+                "0",
             ),
             argv,
         )
@@ -57,7 +58,8 @@ class OpenCodeTranscriptCommandTest {
     @Test
     fun pollArgvCarriesTheUntitledFlag() {
         assertEquals("0", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest()).last())
-        assertEquals("1", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest(untitled = true)).last())
+        assertEquals("1", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest(untitled = true))[14])
+        assertEquals("1", OpenCodeTranscriptCommand.pollArgv("SCRIPT", OpenCodePollRequest(strictTitle = true)).last())
     }
 
     @Test
@@ -109,6 +111,7 @@ class OpenCodeTranscriptCommandTest {
         assertEquals("Build fea…", OpenCodeTranscriptCommand.tuiTitle("OC | Build fea…"))
         assertEquals(null, OpenCodeTranscriptCommand.tuiTitle("OC |  "))
         assertEquals(null, OpenCodeTranscriptCommand.tuiTitle(null))
+        assertEquals(null, OpenCodeTranscriptCommand.tuiTitle("Build feature"))
     }
 
     @Test

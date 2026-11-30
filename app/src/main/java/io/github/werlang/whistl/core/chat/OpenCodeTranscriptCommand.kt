@@ -20,6 +20,7 @@ internal data class OpenCodePollRequest(
     val knownSessionId: String? = null,
     val minCreatedMs: Long = 0L,
     val untitled: Boolean = false,
+    val strictTitle: Boolean = false,
 )
 
 /** One backward-page request for the fixed OpenCode transcript command. */
@@ -169,6 +170,7 @@ internal object OpenCodeTranscriptCommand {
             known,
             request.minCreatedMs.toString(),
             if (request.untitled) "1" else "0",
+            if (request.strictTitle) "1" else "0",
         )
     }
 
@@ -233,8 +235,15 @@ internal object OpenCodeTranscriptCommand {
      */
     fun tuiTitle(raw: String?): String? {
         val text = raw?.trim().orEmpty()
-        val session = text.replaceFirst(Regex("^OC\\s*\\|\\s*", RegexOption.IGNORE_CASE), "").trim()
+        val prefix = Regex("^OC\\s*\\|\\s*", RegexOption.IGNORE_CASE).find(text) ?: return null
+        val session = text.substring(prefix.range.last + 1).trim()
         return session.takeIf { it.isNotEmpty() }
+    }
+
+    /** A reliable title signal; arbitrary terminal titles do not establish a session transition. */
+    fun titleSignal(raw: String?): String? = when {
+        isPlaceholderTitle(raw) -> "OpenCode"
+        else -> tuiTitle(raw)?.let { "OC | $it" }
     }
 
     /** Whether the raw TUI title denotes its home screen or an untitled session. */

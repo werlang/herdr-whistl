@@ -9,6 +9,8 @@ import io.github.werlang.whistl.support.LocalTranscriptExec
 import io.github.werlang.whistl.support.OpenCodeStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -157,40 +159,170 @@ class OpenCodeTranscriptReaderTest {
         assertConversation(b.refresh(), "ses_beta", "beta")
     }
 
+    /** A sole sibling and a previously loaded session both remain unattributed until a real title arrives. */
     @Test
-    fun anUntitledNewSessionIsAdoptedWhenItIsTheOnlyCandidate() = runBlocking {
+    fun placeholderClearsTheLoadedWindowAndWaitsUntilARealTitle() = runBlocking {
         twoTerminals()
+        insertUntitled("ses_sibling", 3_000L)
         val subject = reader(terminal(title = "OC | Alpha work"))
-        subject.refresh()
+        assertConversation(subject.refresh(), "ses_alpha", "alpha")
         subject.updateTarget(terminal(title = "OpenCode"))
-        assertEquals(ChatReadStatus.WaitingMetadata, subject.refresh().status)
-        insertUntitled("ses_alpha2", 3_000L)
-        val read = subject.refresh()
-        assertEquals(ChatReadStatus.Ready, read.status)
-        assertEquals("ses_alpha2", read.sessionId)
-        assertEquals(listOf("untitled question"), read.items.map { (it as ChatItem.User).text })
-        insertUntitled("ses_alpha3", 4_000L)
-        val ambiguous = reader(terminal(title = "OpenCode")).refresh()
-        assertEquals(ChatReadStatus.WaitingMetadata, ambiguous.status)
-        assertTrue(ambiguous.items.isEmpty())
+        repeat(2) {
+            val read = subject.refresh()
+            assertEquals(ChatReadStatus.WaitingMetadata, read.status)
+            assertNull(read.sessionId)
+            assertTrue(read.items.isEmpty())
+            assertFalse(read.hasEarlier)
+        }
+        assertEquals(ChatReadStatus.WaitingMetadata, subject.earlier().status)
+        subject.updateTarget(terminal(title = "OC | Beta work"))
+        assertConversation(subject.refresh(), "ses_beta", "beta")
     }
 
+    /** Changed titles cannot reuse the previous session or guess from cwd, and recover when unique. */
     @Test
-    fun aKnownUntitledSessionStaysUnderThePlaceholder() = runBlocking {
+    fun changedTitleWaitsThroughMissingAndDuplicateMatchesThenRecovers() = runBlocking {
         twoTerminals()
-        insertUntitled("ses_alpha2", 3_000L)
-        val subject = reader(terminal(title = "OpenCode"))
-        assertEquals("ses_alpha2", subject.refresh().sessionId)
-        insertUntitled("ses_alpha3", 4_000L)
-        assertEquals(0, store.python(
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); "
-                + "c.execute('update session_v2 set time_updated=99999 where id=?', ('ses_beta',)); c.commit(); c.close()",
-            store.database.absolutePath,
-        ).first)
-        val read = subject.refresh()
-        assertEquals(ChatReadStatus.Ready, read.status)
-        assertEquals("ses_alpha2", read.sessionId)
-        assertEquals(listOf("untitled question"), read.items.map { (it as ChatItem.User).text })
+        val subject = reader(terminal(title = "OC | Alpha work"))
+        assertConversation(subject.refresh(), "ses_alpha", "alpha")
+        subject.updateTarget(terminal(title = "OC | Gamma work"))
+        assertTrue(subject.refresh().items.isEmpty())
+        val insert = """
+            import sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            for id in ('ses_gamma1', 'ses_gamma2'):
+                c.execute("insert into session_v2 values (?,null,'/home/u/project','Gamma work',null,3000,3000)", (id,))
+            c.commit()
+        """.trimIndent()
+        assertEquals(0, store.python(insert, store.database.absolutePath).first)
+        assertEquals(ChatReadStatus.WaitingMetadata, subject.refresh().status)
+        assertTrue(subject.refresh().items.isEmpty())
+        assertEquals(0, store.python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"delete from session_v2 where id='ses_gamma2'\"); c.commit()", store.database.absolutePath).first)
+        assertEquals("ses_gamma1", subject.refresh().sessionId)
+    }
+
+    /** Fresh named readers and strict readers never fall back to a sibling or a bare title. */
+    @Test
+    fun freshNamedAndStrictUnrecognizedTitlesWaitForAUniqueMatch() = runBlocking {
+        twoTerminals()
+        val subject = reader(terminal(title = "OC | Missing", createdMs = 7_000L))
+        assertEquals(ChatReadStatus.WaitingMetadata, subject.refresh().status)
+        subject.updateTarget(terminal(title = "Beta work", createdMs = 7_000L))
+        assertEquals(ChatReadStatus.WaitingMetadata, subject.refresh().status)
+        subject.updateTarget(terminal(title = "OC | Beta work", createdMs = 7_000L))
+        assertConversation(subject.refresh(), "ses_beta", "beta")
+    }
+
+    /** A fresh reader cannot attribute the only cwd sibling without a recognized name. */
+    @Test
+    fun freshUnrecognizedTitlesWaitForUniqueNamedAttribution() = runBlocking {
+        twoTerminals()
+        assertEquals(0, store.python("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"delete from session_v2 where id='ses_alpha'\"); c.commit()", store.database.absolutePath).first)
+        for (initialTitle in listOf(null, "Beta work")) {
+            val subject = reader(terminal(title = initialTitle))
+            val waiting = subject.refresh()
+            assertEquals(ChatReadStatus.WaitingMetadata, waiting.status)
+            assertNull(waiting.sessionId)
+            assertTrue(waiting.items.isEmpty())
+            subject.updateTarget(terminal(title = "OC | Beta work"))
+            assertConversation(subject.refresh(), "ses_beta", "beta")
+            subject.updateTarget(terminal(title = "arbitrary"))
+            assertConversation(subject.refresh(), "ses_beta", "beta")
+        }
+    }
+
+    /** A failed remote read after a title transition cannot restore the old window. */
+    @Test
+    fun changedTitleKeepsWindowEmptyOnTransientReadFailure() = runBlocking {
+        twoTerminals()
+        var fail = false
+        val exec = ChatExec { argv ->
+            if (fail) ExecResult(1, "", "", false, false) else machine.exec(argv)
+        }
+        val subject = OpenCodeTranscriptReader(terminal(title = "OC | Alpha work"), script, exec)
+        assertConversation(subject.refresh(), "ses_alpha", "alpha")
+        subject.updateTarget(terminal(title = "OC | Beta work"))
+        fail = true
+        val failed = subject.refresh()
+        assertEquals(ChatReadStatus.ReadError, failed.status)
+        assertTrue(failed.items.isEmpty())
+        fail = false
+        val recovered = subject.refresh()
+        assertConversation(recovered, "ses_beta", "beta")
+        assertTrue(recovered.sessionChanged)
+    }
+
+    /** A late exchange from the previous title cannot erase a newer successful load. */
+    @Test
+    fun oldInFlightRefreshDoesNotClearTheNewWindow() = runBlocking {
+        twoTerminals()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var delayNext = false
+        val exec = ChatExec { argv ->
+            if (delayNext) {
+                delayNext = false
+                val result = machine.exec(argv)
+                entered.complete(Unit)
+                release.await()
+                result
+            } else machine.exec(argv)
+        }
+        val subject = OpenCodeTranscriptReader(terminal(title = "OC | Alpha work"), script, exec)
+        assertConversation(subject.refresh(), "ses_alpha", "alpha")
+        delayNext = true
+        val old = async { subject.refresh() }
+        entered.await()
+        subject.updateTarget(terminal(title = "OC | Beta work"))
+        assertConversation(subject.refresh(), "ses_beta", "beta")
+        release.complete(Unit)
+        assertEquals("ses_beta", old.await().sessionId)
+        assertConversation(subject.refresh(), "ses_beta", "beta")
+    }
+
+    /** A late page cannot merge into a different session resolved under the same title. */
+    @Test
+    fun oldEarlierPageDoesNotMergeIntoSameTitleReplacement() = runBlocking {
+        for (seq in 8L..30L) {
+            store.append(seq, "user", """{"text":"u-$seq","files":[]}""", seq * 1_000L)
+        }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var delayNext = false
+        val exec = ChatExec { argv ->
+            if (delayNext) {
+                delayNext = false
+                val result = machine.exec(argv)
+                entered.complete(Unit)
+                release.await()
+                result
+            } else machine.exec(argv)
+        }
+        val subject = OpenCodeTranscriptReader(terminal(), script, exec)
+        assertTrue(subject.refresh().hasEarlier)
+        delayNext = true
+        val old = async { subject.earlier() }
+        entered.await()
+        val code = """
+            import sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            c.execute("update session_v2 set title='Old work' where id='ses_main'")
+            c.execute("update session_v2 set title='Build feature' where id='ses_new'")
+            c.execute("insert into session_message values (?,?,?,?,?,?,?)", ('m-new', 'ses_new', 'user', 31, 31000, 31000, '{"text":"new session","files":[]}'))
+            c.commit()
+            c.close()
+        """.trimIndent()
+        assertEquals(0, store.python(code, store.database.absolutePath).first)
+        val replacement = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, replacement.status)
+        assertEquals("ses_new", replacement.sessionId)
+        assertEquals(listOf("new session"), replacement.items.map { (it as ChatItem.User).text })
+        release.complete(Unit)
+        val late = old.await()
+        assertEquals(ChatReadStatus.Ready, late.status)
+        assertEquals(replacement.sessionId, late.sessionId)
+        assertEquals(replacement.items, late.items)
+        assertEquals(replacement.hasEarlier, late.hasEarlier)
     }
 
     @Test

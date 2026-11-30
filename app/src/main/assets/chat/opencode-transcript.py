@@ -7,12 +7,12 @@
 # core `spawn_failed` before any result exists. Nothing is interpolated into
 # SQL: every value is bound with `?`.
 #
-#   poll:    <db> poll    <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> [<untitled>]
+#   poll:    <db> poll    <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> [<untitled> [<strictTitle>]]
 #   earlier: <db> earlier <sessionId> <beforeSeq> <limit>
 #
 # <untitled> is "1" when the terminal shows OpenCode's placeholder title (its home screen, or a session whose title is
-# still NULL). The title is then ignored and only an untitled session can be kept or adopted. "0", or no value at all,
-# is the ordinary titled read.
+# still NULL). It cannot identify a session, so the poll waits. "0", or no value at all,
+# is the ordinary titled read. A strict title requires one title match without cwd/time fallback.
 #
 # It never writes on the machine. `mode=ro` is opened through an escaped file
 # URI, SQLite temporaries stay in memory, and a WAL database whose -wal/-shm
@@ -126,15 +126,10 @@ def known_session(connection, known):
     ).fetchone()
 
 
-def fallback_sessions(connection, cwd, min_created, untitled=False):
-    """At most two parent sessions in the exact directory, never another workspace.
-
-    With [untitled] only sessions whose title is NULL (still the placeholder) are candidates.
-    """
+def fallback_sessions(connection, cwd, min_created):
+    """At most two parent sessions in the exact directory, never another workspace."""
     sql = "SELECT " + SESSION_COLUMNS + " FROM session_v2 WHERE parent_id IS NULL AND directory = ?"
     arguments = [cwd]
-    if untitled:
-        sql += " AND title IS NULL"
     if min_created > 0:
         sql += " AND time_created >= ?"
         arguments.append(min_created)
@@ -142,26 +137,24 @@ def fallback_sessions(connection, cwd, min_created, untitled=False):
     return connection.execute(sql, arguments).fetchall()
 
 
-def select_session(connection, title, cwd, min_created, known, untitled=False):
-    """Keep the known id unless one unique title match is evidence of a switch.
+def select_session(connection, title, cwd, min_created, known, untitled=False, strict_title=False):
+    """Resolve a unique title, or apply the ordinary known-id/cwd fallback unless strict.
 
     A title change under the same foreground PID is the only signal that
     /new or /resume moved the conversation, so an exact or prefix title that
     matches one session is adopted. With no title, or with several matches,
     the loaded id stays. An initial reader with no single candidate is
     ambiguous and waits instead of adopting the most recently updated sibling.
-    The placeholder only keeps or adopts sessions with a NULL title.
+    The shared home/untitled placeholder cannot identify a foreground session.
     """
-    current = known_session(connection, known)
     if untitled:
-        # The placeholder excludes titled sessions, even when previously loaded.
-        if current is not None and current[1] is None:
-            return current
-        fallback = fallback_sessions(connection, cwd, min_created, untitled=True) if cwd else []
-        return fallback[0] if len(fallback) == 1 else None
+        return None
+    current = known_session(connection, known)
     matches = title_matches(connection, title, cwd) if title else []
     if len(matches) == 1:
         return matches[0]
+    if strict_title:
+        return None
     if current is not None:
         return current
     if len(matches) > 1:
@@ -329,9 +322,9 @@ def fit_with_metadata(session_text, records, has_earlier, more_hint, reverse_all
     return payload, next_since, next_seq
 
 
-def poll(connection, title, cwd, since, since_seq, limit, known_session, min_created, untitled=False):
+def poll(connection, title, cwd, since, since_seq, limit, known_session, min_created, untitled=False, strict_title=False):
     """Emit a poll for the resolved session, respecting the placeholder flag."""
-    session = select_session(connection, title, cwd, min_created, known_session, untitled)
+    session = select_session(connection, title, cwd, min_created, known_session, untitled, strict_title)
     if session is None:
         emit({"state": "nosession", "since": int(since), "since_seq": int(since_seq)})
     session_id = session[0]
@@ -431,6 +424,7 @@ def main():
                 argv[7],
                 max(0, parse_int(argv[8])),
                 len(argv) > 9 and argv[9] == "1",
+                len(argv) > 10 and argv[10] == "1",
             )
         elif mode == "earlier":
             if len(argv) < 5:

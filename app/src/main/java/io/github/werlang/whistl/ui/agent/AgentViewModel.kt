@@ -10,6 +10,7 @@ import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
+import io.github.werlang.whistl.core.chat.OpenCodeTranscriptCommand
 import io.github.werlang.whistl.data.ActionResult
 import io.github.werlang.whistl.data.AgentAction
 import io.github.werlang.whistl.data.AgentsRepository
@@ -273,6 +274,8 @@ class AgentViewModel(
 
     /** Bumped whenever Chat stops being active, so a late read never lands in another mode or target. */
     private var chatGeneration: Long = 0L
+    private var chatWindowGeneration: Long = 0L
+    private var openCodeTitleSignal: String? = null
     private var chatJob: Job? = null
     private val chatWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -326,16 +329,23 @@ class AgentViewModel(
         .scan(Sighting()) { seen, now -> Sighting(now = now, lastSeen = now ?: seen.lastSeen) }
 
     /**
-     * The only terminal facts that decide the chat target and its support: a status, turn or title change is not one, so
+     * The terminal facts that decide the chat target and its support. The shared OpenCode placeholder also invalidates
+     * the window immediately; other title changes do not wake polling. A status or turn change is not a target, so
      * the loop is not woken by the many updates a working agent produces (V1). The harness identity is part of the
      * target because a wrapper that `exec`s another agent keeps the same foreground PID while the harness changes.
      *
      * @property state the terminal's lifecycle state.
      * @property pid the foreground process, which names the harness session.
+     * @property openCodePlaceholder whether the shared OpenCode title makes session attribution impossible.
      * @property identity what the transcript service says the terminal runs, or `null` when the machine currently lists
      *   no terminal for this address (offline).
      */
-    private data class ChatTarget(val state: TerminalState?, val pid: Long?, val identity: ChatHarnessIdentity?)
+    private data class ChatTarget(
+        val state: TerminalState?,
+        val pid: Long?,
+        val identity: ChatHarnessIdentity?,
+        val openCodePlaceholder: Boolean = false,
+    )
 
     private val chatTarget: StateFlow<ChatTarget> = agentsRepo.agents
         .map { list ->
@@ -348,10 +358,13 @@ class AgentViewModel(
         }
         .distinctUntilChanged()
         .map { terminal ->
+            val identity = terminal?.let { chat?.identify(it) }
             ChatTarget(
                 state = terminal?.state,
                 pid = terminal?.foreground?.pid,
-                identity = terminal?.let { chat?.identify(it) },
+                identity = identity,
+                openCodePlaceholder = (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
+                    OpenCodeTranscriptCommand.isPlaceholderTitle(terminal?.title),
             )
         }
         .distinctUntilChanged()
@@ -402,7 +415,7 @@ class AgentViewModel(
                 chatHarness = identity
                 if (identityChanged) {
                     discardChatReader()
-                    if (identity is ChatHarnessIdentity.Supported) {
+                    if (identity is ChatHarnessIdentity.Supported && !(target.openCodePlaceholder && target.state == TerminalState.Live)) {
                         // The previous harness's items belong to another program; never show them under the new one.
                         chatState.update {
                             it.copy(
@@ -417,6 +430,33 @@ class AgentViewModel(
                                 sessionNotice = false,
                             )
                         }
+                    }
+                }
+                if (!identityChanged && (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
+                    chatReader != null && target.pid != chatReaderPid
+                ) {
+                    // A replacement process cannot inherit the old reader's visible conversation.
+                    clearOpenCodeWindow()
+                    discardChatReader()
+                }
+                if (target.openCodePlaceholder && target.state == TerminalState.Live) {
+                    // The shared title cannot distinguish home from any untitled session, even across a switch.
+                    chatGeneration++
+                    chatWindowGeneration++
+                    currentTerminal()?.let { chatReader?.updateTarget(it) }
+                    openCodeTitleSignal = "OpenCode"
+                    clearSessionNotice()
+                    chatState.update {
+                        it.copy(
+                            availability = ChatAvailability.WaitingMetadata,
+                            unsupportedReason = null,
+                            unsupportedHarness = null,
+                            items = emptyList(),
+                            hasEarlier = false,
+                            loadingEarlier = false,
+                            earlierFailed = false,
+                            detached = false,
+                        )
                     }
                 }
                 when (identity) {
@@ -537,15 +577,16 @@ class AgentViewModel(
     fun onLoadEarlierChat() {
         val reader = chatReader ?: return
         val current = chatState.value
+        if ((chatHarness as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" && currentSignature() != chatSignature) return
         if (!current.hasEarlier || current.loadingEarlier) return
         clearSessionNotice()
         chatState.update { it.copy(loadingEarlier = true, earlierFailed = false) }
         val generation = chatGeneration
+        val windowGeneration = chatWindowGeneration
         val signature = currentSignature()
         viewModelScope.launch {
             val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.earlier() }
-            if (generation != chatGeneration || reader !== chatReader || !chatActive) {
-                chatState.update { it.copy(loadingEarlier = false) }
+            if (generation != chatGeneration || windowGeneration != chatWindowGeneration || reader !== chatReader || !chatActive) {
                 return@launch
             }
             // The harness may change under the same PID while the page is in flight; its items belong to the old reader.
@@ -582,12 +623,14 @@ class AgentViewModel(
      */
     fun onJumpToLatestChat() {
         val reader = chatReader ?: return
+        if ((chatHarness as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" && currentSignature() != chatSignature) return
         clearSessionNotice()
         val generation = chatGeneration
+        val windowGeneration = chatWindowGeneration
         val signature = currentSignature()
         viewModelScope.launch {
             val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.latest() }
-            if (generation != chatGeneration || reader !== chatReader || !chatActive) return@launch
+            if (generation != chatGeneration || windowGeneration != chatWindowGeneration || reader !== chatReader || !chatActive) return@launch
             if (signature == null || currentSignature() != signature) return@launch
             if (read?.reason == ChatReadReason.MissingPython) {
                 chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
@@ -983,10 +1026,19 @@ class AgentViewModel(
     /** The current terminal's signature, or `null` when the machine no longer lists it. */
     private fun currentSignature(): ChatSignature? = currentTerminal()?.let { signatureOf(it) }
 
+    /** Invalidates OpenCode's visible conversation and any page still in flight. */
+    private fun clearOpenCodeWindow() {
+        chatWindowGeneration++
+        clearSessionNotice()
+        chatState.update { it.copy(items = emptyList(), hasEarlier = false, loadingEarlier = false, earlierFailed = false, detached = false) }
+    }
+
     /** Drops the open reader so the next read opens one for the current harness. In-flight results land nowhere. */
     private fun discardChatReader() {
         chatReader = null
+        chatState.update { it.copy(loadingEarlier = false) }
         chatReaderPid = null
+        openCodeTitleSignal = null
         chatSignature = null
     }
 
@@ -1031,6 +1083,7 @@ class AgentViewModel(
     private fun stopChatLoop() {
         chatActive = false
         chatGeneration++
+        chatState.update { it.copy(loadingEarlier = false) }
         chatJob?.cancel()
         chatJob = null
     }
@@ -1069,7 +1122,8 @@ class AgentViewModel(
                     throw e
                 } catch (e: Exception) {
                     failed = true
-                    chatState.value.copy(availability = ChatAvailability.ReadError)
+                    if (chatTarget.value.openCodePlaceholder) null
+                    else chatState.value.copy(availability = ChatAvailability.ReadError)
                 }
                 if (generation != chatGeneration || !chatActive) {
                     if (!chatActive) return@launch
@@ -1109,19 +1163,40 @@ class AgentViewModel(
             is ConnectionState.Connected -> Unit
             else -> return chatState.value.copy(availability = ChatAvailability.Offline)
         }
+        if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
+            OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)
+        ) return chatState.value.copy(availability = ChatAvailability.WaitingMetadata)
         val signature = signatureOf(terminal)
         if (signature != chatSignature) {
             val previous = chatSignature
-            chatSignature = signature
             val harnessChanged = previous == null || previous.harnessId != signature.harnessId
-            val processChanged = previous == null || signature.pid == null || signature.pid != chatReaderPid
-            if (chatReader != null && (harnessChanged || processChanged)) discardChatReader()
+            val processChanged = previous == null || signature.pid != chatReaderPid ||
+                (signature.pid == null && (identity as? ChatHarnessIdentity.Supported)?.adapterId != "opencode")
+            if (chatReader != null && (harnessChanged || processChanged)) {
+                if (processChanged && (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode") {
+                    clearOpenCodeWindow()
+                }
+                val previousSignal = openCodeTitleSignal
+                discardChatReader()
+                if (!harnessChanged) openCodeTitleSignal = previousSignal
+            }
+            chatSignature = signature
         }
         var reader = chatReader
         if (reader == null) {
-            reader = service.open(machineId, terminal) ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
+            val initial = if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
+                openCodeTitleSignal == "OpenCode"
+            ) terminal.copy(title = "OpenCode") else terminal
+            reader = service.open(machineId, initial) ?: return unsupportedChat(ChatUnsupportedReason.NoAdapter)
             chatReader = reader
             chatReaderPid = terminal.foreground?.pid
+        }
+        if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode") {
+            val signal = OpenCodeTranscriptCommand.titleSignal(terminal.title)
+            if (signal != null && openCodeTitleSignal != null && signal != openCodeTitleSignal) {
+                clearOpenCodeWindow()
+            }
+            if (signal != null) openCodeTitleSignal = signal
         }
         reader.updateTarget(terminal)
         val read = readWithTimeout(reader)

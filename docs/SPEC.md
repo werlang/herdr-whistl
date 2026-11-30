@@ -217,13 +217,16 @@ and the label **New agent**.
    every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
    read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
    foreground PID or harness identity changes, or when a connection comes back; a status, turn or title change that
-   leaves those alone never wakes it. A harness change under the same PID — a wrapper that `exec`s another agent —
-   replaces the reader and discards an answer in flight, including a pagination or jump publication. A title change is
+   leaves those alone never wakes it, except that entering or leaving the exact OpenCode placeholder wakes it. A harness change under
+   the same PID — a wrapper that `exec`s another agent —
+   replaces the reader and discards an answer in flight, including a pagination or jump publication. An OpenCode foreground PID change also immediately clears its visible window before a replacement reader runs. A title change is
    still seen by the next scheduled poll: the reader receives the current terminal before each read, so OpenCode follows
-   `/new` or `/resume` under the same PID when the dynamic `OC | <title>` changes, without an extra RPC or an immediate
-   wake. Each read is single-flight with a bounded timeout,
+   `/new` or `/resume` under the same PID when the dynamic `OC | <title>` changes. The exact `OpenCode` placeholder
+   immediately clears the window and paging errors, invalidates in-flight reads, and waits for attributable metadata. Each read is single-flight with a bounded timeout,
    and a late result is discarded when the mode or target changes, including a dynamic-title change during the read (the
-   old title's session is never published as the new conversation); a turn change alone does not discard it. A failed
+   old title's session is never published as the new conversation). OpenCode Earlier and Jump also wait for the reader
+   to bind the current signature before starting. Stopping Chat or replacing a reader clears the earlier-page loading
+   state; an old completion cannot clear a newer request. A turn change alone does not discard a read. A failed
    read backs off to 6,
    12 and 24 seconds and then every 30 seconds, and a successful read or Retry resets it to 3 seconds. The states are
    distinct: unsupported harness, waiting for metadata, waiting for the transcript, waiting for a safe database read,
@@ -365,7 +368,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   decode it tolerantly; a partial `foreground` event keeps the fields it omits and an explicit `null` clears one.
   `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
   The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its Linux descriptor hint,
-  the cwd for exact matching and argv for an announced resume; OpenCode uses the exact cwd for its session fallback while
+  the cwd for exact matching and argv for an announced resume; OpenCode uses the exact cwd to constrain matches while
   the dynamic `OC | <title>` names the session; Antigravity uses the PID for its descriptor hint, a process-start resume
   flag in argv and the workspace URI in `conversation_summaries.db` when neither is available); it never polls a separate
   target just to repair it.
@@ -411,7 +414,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `chat/codex-transcript.sh`, has two modes and every value is a positional argument:
   `sh -c <asset> whistl-codex locate <cwd> <created_ms> <resume_id> <pid> <max_candidates> <meta_max>` returns up to
   16 rollout files (`@candidate`, `@open`, `@mtime` in epoch milliseconds, `@size`, `@meta` + base64 first line) plus
-  `@more 1` when the window stopped before every exact-cwd rollout;
+  `@more 1` when the candidate cap or the separate 256-path metadata scan budget can hide a plausible rollout;
   `sh -c <asset> whistl-codex read <relPath> <offset> <maxBytes> <endOffset> <metaMax>` returns `@file`, `@size`,
   `@start`, the first line on every read that touches the file (`@session` + base64), `@data` + base64 and `@end`,
   capped at 256 KiB. Paths are relative to the sessions directory and validated as `YYYY/MM/DD/rollout-*.jsonl`. The
@@ -420,7 +423,11 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   matching the JSON-escaped cwd, so compact and spaced `session_meta` lines are found alike, and skips rollouts whose
   first line carries `parent_thread_id` or an object `source` so spawned agents cannot fill the window and hide the
   parent. It skips non-interactive `codex exec` rollouts (`source` the string `"exec"`) the same way, so such runs never
-  fill the window or become a fallback candidate; they stay listed through the PID's own descriptor and an explicit
+  fill the output window or become a fallback candidate; metadata inspection is capped before first-line extraction.
+  With no resume hint and a positive terminal creation time, a portable modification-age filter excludes clearly old
+  files before the 256-path limit, with a two-day guard for rounding and clock skew; if the remote clock is unavailable
+  the scan stays unfiltered. The exact modification-time cutoff still applies to candidates. Discovery can still wait
+  when more than 256 potentially recent paths remain; it never guesses past that limit. Exec rollouts stay listed through the PID's own descriptor and an explicit
   resume, so a terminal that itself runs `codex exec` is still read. Any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On
   Linux, locate checks `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it
   `@open 1` (the path must still be under the sessions directory). Codex's TUI may write its rollout through a shared
@@ -454,7 +461,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `sh -c 'command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"' <label> <body> <db> …`. The spawned
   program is therefore `sh`, which exists even when the interpreter does not, so a missing `python3` is a real exit 127
   instead of hc's `spawn_failed` error before any `ExecResult` exists. Every value after the body is a separate positional
-  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> <untitled>` or
+  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> <untitled> <strictTitle>` or
   `<db> earlier <sessionId> <beforeSeq> <limit>`. The script expands a leading `~` with the remote `HOME`, opens an
   escaped `file:…?mode=ro` URI, sets `query_only` and `temp_store=MEMORY` (a read must not leave a temporary b-tree on
   disk), and uses fixed statements with `?` bindings for the title, cwd, session id, cutoff, cursor and limit; a title
@@ -463,15 +470,18 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   machine.
 
   The resolved session is the known session id unless one unique title match proves a switch. The `OpenCode` home/untitled
-  placeholder keeps or adopts only a session with a NULL title, never a titled session; a no-session answer drops the
-  loaded conversation. The terminal's `OC | <title>` (a trailing `…`/`...` matches by prefix, as in the fixed `titleClause`) is looked up in the foreground
+  placeholder is shared by home and every untitled session, so neither a NULL-title row nor a cached id identifies the
+  foreground session. Chat clears the loaded conversation and waits without reading the store until a real title arrives;
+  the script also returns no session for the placeholder flag. A no-session answer drops the loaded conversation. The terminal's `OC | <title>`
+  (a trailing `…`/`...` matches by prefix, as in the fixed `titleClause`) is looked up in the foreground
   cwd when one is known, preferring the exact directory; exactly one match is adopted, so `/new` and `/resume` under one
-  PID are followed when the title changes. Outside the placeholder case, with no title, several title matches, or no
-  match, the already loaded id stays, so a sibling updating in the same cwd cannot steal the conversation. With no loaded id, the exact directory and a
-  creation time no earlier than the terminal (5 s skew) are the fallback only when one candidate remains; two
-  indistinguishable new sessions wait instead of guessing the most recently updated one. With a known cwd, a session in
+  PID are followed when the title changes. A fresh reader requires a recognized named `OC |` title and a unique title match until attributed, including after a
+  PID replacement or when the PID is absent. A recognized, materially different title, including one following the
+  placeholder, clears the window and cursors before the next read and also requires a unique title match until resolved;
+  zero or multiple matches and transient errors cannot reuse the previous session or the cwd/time fallback. While waiting
+  strictly, only a recognized named `OC |` title can be queried; arbitrary or bare titles cannot resolve the session. Otherwise the known id stays on a missing or ambiguous title match. The production reader never uses a cwd/time fallback before attribution; the script retains that fallback for legacy non-strict invocations. With a known cwd, a session in
   another workspace is never chosen, and `parent_id` must be null, so a child of another conversation is never selected;
-  without a cwd the title may still select its session, but a time-only fallback waits. A changed id discards the old
+  without a cwd the title may still select its session. A changed id discards the old
   window. A backward page binds the loaded session id and a `seq < beforeSeq` cutoff, so it keeps the same conversation
   and its stable item ids.
 

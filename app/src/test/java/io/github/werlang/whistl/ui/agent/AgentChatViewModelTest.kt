@@ -473,6 +473,29 @@ class AgentChatViewModelTest {
         assertTrue(fake.refreshCount >= 2)
     }
 
+    /** A replacement PID clears the old OpenCode window before its new reader can time out. */
+    @Test
+    fun openCodePidReplacementClearsSameTitleWindowBeforeTimeout() = chatTest {
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "old conversation")), hasEarlier = true) }
+        }
+        val (h, vm) = openAgent(fake, terminalJson("t1", status = "working", app = "opencode", title = "OC | Alpha", foreground = foregroundJson(pid = 7, name = "opencode")))
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, vm.state.value.chat.items.size)
+        fake.gate = CompletableDeferred()
+        h.pushEvent(eventLine("foreground", "t1", 2, foregroundJson(pid = 8, name = "opencode")))
+        runCurrent()
+        assertEquals(listOf(7L, 8L), fake.openPids)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        assertFalse(vm.state.value.chat.hasEarlier)
+        advanceTimeBy(8_001)
+        runCurrent()
+        assertEquals(ChatAvailability.ReadError, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+    }
+
     @Test
     fun switchingAwayWhileAReadIsInFlightDiscardsItsResult() = chatTest {
         val gate = CompletableDeferred<Unit>()
@@ -517,6 +540,166 @@ class AgentChatViewModelTest {
 
         assertEquals(1, fake.refreshCount)
         assertTrue("the result of the old title was published", vm.state.value.chat.items.isEmpty())
+    }
+
+    /** A poll started under a real title cannot publish after the placeholder replaces it. */
+    @Test
+    fun openCodePlaceholderRejectsAnInFlightPoll() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            this.gate = gate
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "late"))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OpenCode"))))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ChatAvailability.WaitingMetadata, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+    }
+
+    /** The placeholder clears an existing window and blocks a late earlier page, then a real title can recover. */
+    @Test
+    fun openCodePlaceholderClearsWindowAndRejectsAnInFlightPage() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "loaded")), hasEarlier = true) }
+            earlierGate = gate
+            nextEarlier = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "old page"))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.loadingEarlier)
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OpenCode"))))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ChatAvailability.WaitingMetadata, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        assertFalse(vm.state.value.chat.hasEarlier)
+        assertFalse(vm.state.value.chat.loadingEarlier)
+        assertFalse(vm.state.value.chat.earlierFailed)
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        h.pushEvent(eventLine("title", "t1", 3, dataOf("title" to JsonPrimitive("OC | Second"))))
+        runCurrent()
+        assertEquals(listOf(ChatItem.Assistant(1, "loaded")), vm.state.value.chat.items)
+    }
+
+    /** A timed-out scheduled read after a title change cannot publish the old window or an old page. */
+    @Test
+    fun openCodeTitleTransitionClearsWindowBeforeTimeoutAndRejectsOldPage() = chatTest {
+        val pageGate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "old")), hasEarlier = true) }
+            earlierGate = pageGate
+            nextEarlier = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "old page"))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        fake.gate = CompletableDeferred()
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OC | Second"))))
+        runCurrent()
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        pageGate.complete(Unit)
+        runCurrent()
+        advanceTimeBy(8_001)
+        runCurrent()
+        assertEquals(ChatAvailability.ReadError, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        assertFalse(vm.state.value.chat.loadingEarlier)
+        fake.gate = null
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(3, "new"))) }
+        advanceTimeBy(6_001)
+        runCurrent()
+        assertEquals(listOf(ChatItem.Assistant(3, "new")), vm.state.value.chat.items)
+    }
+
+    /** Before the next poll, neither action may use a reader bound to the previous OpenCode title. */
+    @Test
+    fun openCodeActionsWaitForTheReaderToBindTheNewTitle() = chatTest {
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "old")), hasEarlier = true, detached = true) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OC | Second"))))
+        runCurrent()
+        vm.onLoadEarlierChat()
+        vm.onJumpToLatestChat()
+        runCurrent()
+        assertEquals(0, fake.earlierCount)
+        assertEquals(0, fake.latestCount)
+        assertFalse(vm.state.value.chat.loadingEarlier)
+    }
+
+    /** Stopping invalidates an old page without allowing it to clear a newer request. */
+    @Test
+    fun stoppingChatClearsLoadingAndOldPageCannotClearNewRequest() = chatTest {
+        val oldGate = CompletableDeferred<Unit>()
+        val newGate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, hasEarlier = true) }
+            earlierGate = oldGate
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        vm.onMode(AgentViewMode.Terminal)
+        assertFalse(vm.state.value.chat.loadingEarlier)
+        fake.earlierGate = newGate
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.loadingEarlier)
+        oldGate.complete(Unit)
+        runCurrent()
+        assertTrue(vm.state.value.chat.loadingEarlier)
+        newGate.complete(Unit)
+        runCurrent()
+        assertFalse(vm.state.value.chat.loadingEarlier)
+    }
+
+    /** An earlier-page failure cannot preserve its error or the old window under the shared placeholder. */
+    @Test
+    fun openCodePlaceholderClearsPreviousPageError() = chatTest {
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "loaded")), hasEarlier = true) }
+            nextEarlier = { ChatRead(ChatReadStatus.ReadError, listOf(ChatItem.Assistant(1, "loaded"))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.earlierFailed)
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OpenCode"))))
+        runCurrent()
+        assertEquals(ChatAvailability.WaitingMetadata, vm.state.value.chat.availability)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+        assertFalse(vm.state.value.chat.earlierFailed)
+        assertFalse(vm.state.value.chat.hasEarlier)
     }
 
     @Test

@@ -85,7 +85,7 @@ class OpenCodeTranscriptScriptTest {
     }
 
     @Test
-    fun placeholderSelectionIgnoresTitlesAndRestrictsFallbackToUntitledParents() {
+    fun placeholderNeverAttributesAnUntitledSiblingOrKnownSession() {
         assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "/home/u/project", known = "ses_main", untitled = true).state)
         assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "", untitled = true).state)
         val insert = """
@@ -98,8 +98,8 @@ class OpenCodeTranscriptScriptTest {
             c.close()
         """.trimIndent()
         assertEquals(0, store.python(insert, store.database.absolutePath).first)
-        assertEquals("ses_blank", poll("Build feature", "/home/u/project", untitled = true).sessionId)
-        assertEquals("ses_blank", poll("Resumed work", "/home/u/project", known = "ses_blank", untitled = true).sessionId)
+        assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "/home/u/project", untitled = true).state)
+        assertEquals(OpenCodeTranscriptState.NoSession, poll("Resumed work", "/home/u/project", known = "ses_blank", untitled = true).state)
         assertEquals(OpenCodeTranscriptState.NoSession, poll("Build feature", "/home/u/project", minCreated = 3_001L, untitled = true).state)
         assertEquals("ses_main", poll("Build feature", "/home/u/project", known = "ses_blank", untitled = false).sessionId)
     }

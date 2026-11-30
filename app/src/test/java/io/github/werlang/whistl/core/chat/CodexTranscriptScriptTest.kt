@@ -141,6 +141,20 @@ class CodexTranscriptScriptTest {
         assertTrue(candidate.mtimeMs > 0L)
     }
 
+    /** A tab in the root and in JSON whitespace must not split the cached candidate or its metadata. */
+    @Test
+    fun locateFindsRolloutWhenCodexHomeContainsATab() {
+        codexHome = File(home, "codex\thome")
+        val firstLine = meta().replace("{\"timestamp\"", "{\t\"timestamp\"")
+        val wanted = rolloutWithFirstLine(uuid, firstLine)
+
+        val candidate = locate().candidates.single()
+
+        assertEquals(wanted.absolutePath, File(codexHome, "sessions/${candidate.relPath}").absolutePath)
+        assertEquals(uuid, candidate.meta?.sessionId)
+        assertEquals(cwd, candidate.meta?.cwd)
+    }
+
     @Test
     fun locateKeepsSpacesAndQuotesInTheCwdAsOneArgument() {
         val directory = "/home/u/project with space's"
@@ -228,8 +242,8 @@ class CodexTranscriptScriptTest {
     @Test
     fun execRolloutsDoNotConsumeTheCandidateWindowAndHideTheTuiSession() {
         rollout()
-        for (index in 1..20) {
-            val exec = "01a2b3c4-0000-7000-8000-0000000002%02d".format(index)
+        for (index in 1..128) {
+            val exec = "01a2b3c4-0000-7000-8000-%012d".format(2000 + index)
             rolloutWithFirstLine(exec, execMeta(exec))
         }
 
@@ -238,6 +252,45 @@ class CodexTranscriptScriptTest {
         assertEquals(1, frame.candidates.size)
         assertEquals(uuid, frame.candidates.single().meta?.sessionId)
         assertFalse(frame.windowTruncated)
+    }
+
+    /** A second TUI behind 128 exec paths must be visible, and exhaustion must signal uncertainty. */
+    @Test
+    fun boundedScanFindsBothTuisAndReportsUninspectedPaths() {
+        rollout()
+        val second = "01a2b3c4-0000-7000-8000-000000009999"
+        rollout(second)
+        for (index in 1..128) {
+            val id = "01a2b3c4-0000-7000-8000-%012d".format(20000 + index)
+            rolloutWithFirstLine(id, execMeta(id))
+        }
+        assertEquals(2, locate().candidates.size)
+        for (index in 129..256) {
+            val id = "01a2b3c4-0000-7000-8000-%012d".format(20000 + index)
+            rolloutWithFirstLine(id, execMeta(id))
+        }
+        assertTrue(locate().windowTruncated)
+    }
+
+    /** Clearly old history must not exhaust the scan before a current TUI can be resolved. */
+    @Test
+    fun oldHistoryDoesNotHideTheCurrentTui() {
+        val created = System.currentTimeMillis() - 60_000L
+        val currentMeta = meta().replace("2026-11-29T10:00:00Z", java.time.Instant.now().toString())
+        rolloutWithFirstLine(uuid, currentMeta)
+        for (index in 1..257) {
+            val id = "01a2b3c4-0000-7000-8000-%012d".format(30000 + index)
+            val old = rollout(id)
+            assertTrue(old.setLastModified(created - 30L * 24 * 60 * 60 * 1000))
+        }
+
+        val frame = locate(createdMs = created)
+
+        assertEquals(listOf(uuid), frame.candidates.map { it.meta?.sessionId })
+        assertFalse(frame.windowTruncated)
+        assertTrue(lastStdout.contains("@more 0\n"))
+        val chosen = CodexSessionLocator.choose(frame.candidates, cwd, created, null, null, frame.windowTruncated)
+        assertEquals(uuid, (chosen as CodexLocation.Found).session.sessionId)
     }
 
     /**
