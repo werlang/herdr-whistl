@@ -5,6 +5,33 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-01
+
+### Added
+
+- **Agent questions in Chat.** A structured question (`AskUserQuestion`, `ask_question`, `question`,
+  `request_user_input`) is no longer an opaque tool row: Claude Code, Codex, Antigravity and OpenCode transcripts map it
+  to one normalized `ChatItem.Question` in the position the call occupies, with its options and descriptions clamped to
+  two lines. The card shows whether it waits for an answer, was answered — naming the option the transcript identifies —
+  or was cancelled by an interruption, in English and Brazilian Portuguese.
+- **Answer a question from the phone.** Tapping an option on the live question card sends `down` × index then `enter` on
+  the agent's terminal, and `Cancel` sends `esc`, reusing the existing keystroke path. A card accepts one answer, the
+  guard is atomic and cleared when the session or reader changes, and nothing is sent in Terminal mode, for a card that
+  is no longer the last pending question, or while the terminal is offline.
+
+### Fixed
+
+- **Launching an agent inside a space uses the space's live folder.** The desktop's precedence is now ported: a pinned
+  space keeps its locked folder, otherwise the deepest live terminal `cwd` belonging to the space is probed and used, and
+  the stored folder is the last resort. A space created with the default `~` — the case where agents opened in the home
+  directory — now starts in the project the space is actually working in, and a space with no usable folder stays
+  unavailable instead of silently falling back to home.
+- **A folder verdict from a dead connection is no longer reused.** Starting an agent requires a path checked on the
+  current connection, and a transient probe failure (timeout, unparsable output, unreadable home) is retried once before
+  the space is reported unavailable.
+- A tool call with no recognisable subject keeps its first sentence as the row title instead of rendering an empty row.
+- The OpenCode mapper reads a question from `content`/`output` when its `metadata` object is empty.
+
 ## [0.10.1] - 2026-11-29
 
 ### Fixed
