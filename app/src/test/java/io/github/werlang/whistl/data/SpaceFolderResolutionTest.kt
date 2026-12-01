@@ -1,5 +1,6 @@
 package io.github.werlang.whistl.data
 
+import io.github.werlang.whistl.domain.KnownAgents
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.RepoStack
 import io.github.werlang.whistl.support.eventLine
@@ -10,12 +11,15 @@ import io.github.werlang.whistl.support.spacesDocJson
 import io.github.werlang.whistl.support.terminalJson
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,6 +31,7 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpaceFolderResolutionTest {
+    private val claude = StartChoice.Known(KnownAgents.table.first { it.id == "claude" })
 
     /** A stack whose machine is connected, with [document] on the fake core and [events] in its snapshot. */
     private suspend fun TestScope.connectedWith(
@@ -59,6 +64,59 @@ class SpaceFolderResolutionTest {
         assertEquals(FolderResolution.Resolved("/home/u/code/web"), resolutions["sp_a"])
         assertEquals(FolderResolution.Resolved("/home/u/code/web"), resolutions["sp_c"])
         assertEquals(FolderResolution.Resolved("/srv/app"), resolutions["sp_b"])
+    }
+
+    /** A transient bad probe blocks the first start and is retried on the same connection before any agent runs. */
+    @Test
+    fun startUsesTheLiveResolvedPathAfterAnEarlierProbeFailed() = runTest {
+        val (h, machine, launches) = withFailedProbe()
+
+        assertEquals(StartResult.FolderUnavailable(UnresolvableReason.BadOutput), h.agents.start(machine, "sp_web", claude))
+        assertTrue(launches.isEmpty())
+
+        h.core.probeOutput = { "/worktrees/web\n" }
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(StartResult.Started("t-web"), h.agents.start(machine, "sp_web", claude))
+        assertEquals("/worktrees/web", launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** A reconnect replaces the failed verdict and waits for its own probe before starting in the new path. */
+    @Test
+    fun startWaitsForTheNewConnectionAfterAnEarlierConnectionFailed() = runTest {
+        val (h, machine, launches) = withFailedProbe()
+        assertEquals(StartResult.FolderUnavailable(UnresolvableReason.BadOutput), h.agents.start(machine, "sp_web", claude))
+
+        h.core.probeOutput = { "/worktrees/web\n" }
+        h.core.probeFinishesAfterPolls = 2
+        h.machines.reconnect(machine)
+        runCurrent()
+        assertEquals(StartResult.FolderUnavailable(null), h.agents.start(machine, "sp_web", claude))
+        assertTrue(launches.isEmpty())
+
+        advanceTimeBy(FolderResolver.POLL_INTERVAL_MS)
+        runCurrent()
+        assertEquals(StartResult.Started("t-web"), h.agents.start(machine, "sp_web", claude))
+        assertEquals("/worktrees/web", launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** Starts with a saved path and a live probe that has since failed, capturing only actual agent launches. */
+    private suspend fun TestScope.withFailedProbe(): Triple<RepoStack, String, List<JsonObject>> {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_web", "web", "~/code/web")))
+        h.folderCache.put("m1", "~/code/web", "/old-home/code/web")
+        h.core.probeOutput = { "unreadable probe" }
+        val launches = mutableListOf<JsonObject>()
+        h.connector.commandReply = { request ->
+            h.core.handle(request) ?: run {
+                check(request.getValue("method").jsonPrimitive.content == "terminal.run")
+                launches += request.getValue("params").jsonObject
+                buildJsonObject { put("result", terminalJson("t-web", cwd = "/worktrees/web")) }
+            }
+        }
+        val machine = h.addMachine()
+        runCurrent()
+        return Triple(h, machine, launches)
     }
 
     /** The `whistl` document keeps the folder exactly as typed, after resolution and after an edit. */

@@ -136,9 +136,12 @@ and the label **New agent**.
    machine is offline (and the moves off at the edge of the pin section).
    Closing the space confirms first and returns to the previous screen.
    Agent rows: name, id, status pill on its own line.
-   Extended FAB **+ New agent** in the accent colour (disabled when offline) →
+   Extended FAB **+ New agent** in the accent colour (enabled while connected with a resolved folder) →
    **picker only**: the agents installed on that machine + "Terminal" (the
    machine's shell). No task text box. Tapping an option starts it and opens it.
+   The launch passes the absolute folder verified on the current connection as `cwd`. Blank folders and failed or
+   pending probes keep the picker disabled. Timeouts, unreadable HOME and bad probe output get one automatic retry
+   after the other folders are checked. A later document refresh or connection tries failed probes again.
    An empty list says "Tap + to start an agent or a terminal."; a space that is
    gone shows a "Space not found" card with an explanation and **Back to
    Spaces**.

@@ -242,7 +242,8 @@ class DefaultAgentsRepository(
     override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
         val group = spaces.groups().value.firstOrNull { it.machineId == machineId }
         val space = group?.spaces?.firstOrNull { it.id == spaceId } ?: return StartResult.UnknownSpace
-        // The folder is checked before any command: an unresolved folder never reaches terminal.run.
+        if (group.offline) return StartResult.Offline
+        // Only a path checked on the live connection can be passed to terminal.run.
         val cwd = when (val resolution = group.resolutionOf(space)) {
             is FolderResolution.Resolved -> resolution.path
             is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(resolution.reason)

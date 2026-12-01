@@ -149,11 +149,11 @@ identity and base64 payload.
 ## Tilde and relative folders in spaces
 
 The `whistl` document stores the folder exactly as typed (`~`, `~/code/web-app`, an absolute path).
-herdr-core does not expand `~`, so the app resolves it once per machine: it starts a throwaway
-terminal with `cwd` set to the folder and `argv = ["pwd"]`, reads the absolute path from its
-output, and removes the terminal. The resolved path is cached locally, never written to the
-document, and is what agent `cwd`s are matched against. A folder that cannot be resolved shows as
-an error on that space row instead of silently landing under "No space".
+herdr-core does not expand `~`. On each connection the app reads HOME for tilde paths and probes the
+folder with a throwaway terminal running `argv = ["pwd"]`. The app passes the absolute path from the
+probe to agent launches and uses it to match agent `cwd`s. It caches successful paths locally for
+offline display. Failures stay visible on their space rows and are checked again on refresh or
+reconnect. A timeout, unreadable HOME or bad output also gets one retry on the current pass.
 
 ## SSH crypto provider: bundled BouncyCastle on every API level
 

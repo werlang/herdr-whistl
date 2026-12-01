@@ -14,6 +14,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +34,13 @@ const val DEFAULT_FOLDER: String = "~"
 
 /** Write attempts for one space change before a conflict is reported (see [docReadModifyWrite]). */
 private const val MAX_ATTEMPTS: Int = 5
+
+/** Give a transient folder probe failure one more chance after the other spaces have been checked. */
+private const val FOLDER_RETRY_DELAY_MS: Long = 500
+
+private val transientFolderErrors = setOf(
+    UnresolvableReason.Timeout, UnresolvableReason.BadOutput, UnresolvableReason.HomeUnreadable,
+)
 
 /**
  * One machine's spaces, in display order (SPEC §1: pinned first, then order).
@@ -189,8 +199,8 @@ interface SpacesRepository {
  * offline. Writes run through [docReadModifyWrite] with the machine's live client.
  *
  * On each connection the folders of the spaces are resolved (see [FolderResolver]) in a job of their own, so a slow probe
- * never holds up the connection state. A folder's verdict is kept for the life of the app; while none exists, a path
- * resolved earlier and kept in [folderCache] is used. The resolved paths are never written to the document.
+ * never holds up the connection state. Only the current connection's verdict can enable starting an agent.
+ * Previously resolved paths in [folderCache] are used for offline display and never written to the document.
  *
  * @param scope the scope for watchers and resolution jobs.
  * @param machines the machines and their leases.
@@ -385,16 +395,18 @@ class DefaultSpacesRepository(
         }
     }
 
-    /** A connection has opened: its folder resolver, so each folder is probed once on this connection. */
+    /** A connection has opened: give its resolver and verdicts a fresh scope. */
     private fun startConnection(id: String) {
         val client = leases[id]?.client() ?: return
         resolvers[id] = FolderResolver(id, client, folderCache)
+        verdicts[id] = ConcurrentHashMap()
     }
 
-    /** The connection has ended: its resolution job stops, and its resolver is dropped. */
+    /** The connection has ended: discard its live verdicts and stop its probes. */
     private fun endConnection(id: String) {
         resolving.remove(id)?.cancel()
         resolvers.remove(id)
+        verdicts.remove(id)
     }
 
     /**
@@ -496,39 +508,56 @@ class DefaultSpacesRepository(
 
     /**
      * Resolves the folders of the machine's spaces on its live connection, in a job of its own, so a slow probe never holds
-     * up the connection state. A newer call replaces the job still running. The resolver keeps each folder's result, so a
-     * folder is probed once per connection.
+     * up the connection state. A newer call replaces the job still running. Retry transient failures once after the first
+     * pass so one slow folder does not delay the other folders or keep New agent disabled for the entire connection.
      *
      * @param id the machine.
      */
     private fun resolveFolders(id: String) {
         val resolver = resolvers[id] ?: return
+        val connectionVerdicts = verdicts[id] ?: return
         resolving.remove(id)?.cancel()
         resolving[id] = scope.launch {
             // A blank folder is not probed: there is no path to check, and the space stays usable by label and tab.
             val folders = documents[id]?.spaces.orEmpty().map { it.folder }.filter { it.isNotBlank() }.distinct()
-            for (folder in folders) {
-                val verdict = try {
-                    resolver.resolve(folder)
-                } catch (e: TransportLost) {
-                    return@launch
+            try {
+                val retry = folders.filter { folder ->
+                    val verdict = resolveFolder(folder, resolver, connectionVerdicts)
+                    verdict is FolderResolution.Unresolvable && verdict.reason in transientFolderErrors
                 }
-                verdicts.getOrPut(id) { ConcurrentHashMap() }[folder] = verdict
-                publish()
+                if (retry.isNotEmpty()) {
+                    delay(FOLDER_RETRY_DELAY_MS)
+                    retry.forEach { resolveFolder(it, resolver, connectionVerdicts) }
+                }
+            } catch (_: TransportLost) {
+                // The next connection will check the folders again.
             }
         }
     }
 
+    /** Publishes a probe's verdict into the current job's connection snapshot. */
+    private suspend fun resolveFolder(
+        folder: String,
+        resolver: FolderResolver,
+        connectionVerdicts: MutableMap<String, FolderResolution>,
+    ): FolderResolution {
+        val verdict = resolver.resolve(folder)
+        currentCoroutineContext().ensureActive()
+        connectionVerdicts[folder] = verdict
+        publish()
+        return verdict
+    }
+
     /**
-     * The resolution of a folder on a machine: the latest verdict from a connection, else the path kept on this device for
-     * it, else `null`.
+     * The current connection's verdict, or the last saved resolved path when offline.
      *
      * @param machineId the machine.
      * @param folder the folder as typed.
      * @return the resolution, or `null` when none is known.
      */
     private fun resolutionOf(machineId: String, folder: String): FolderResolution? =
-        verdicts[machineId]?.get(folder) ?: folderCache.get(machineId, folder)?.let { FolderResolution.Resolved(it) }
+        if (online[machineId] == true) verdicts[machineId]?.get(folder)
+        else folderCache.get(machineId, folder)?.let { FolderResolution.Resolved(it) }
 
     private fun remember(id: String, doc: SpacesDocument) {
         documents[id] = doc

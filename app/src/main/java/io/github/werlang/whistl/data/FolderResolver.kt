@@ -113,8 +113,8 @@ interface ResolvedFolderCache {
  * Resolves the space folders of one machine connection to absolute paths (phase 4 decision 1, amended: the home directory
  * is read once per connection).
  *
- * Create one instance per connection. It memoises the result per folder, so each folder is probed at most once on that
- * connection, and it reads the home directory at most once. A folder is resolved like this:
+ * Create one instance per connection. It memoises successful probes, and reads HOME again only if the last read failed.
+ * A folder is resolved like this:
  * 1. `~` becomes the home directory, and `~/x` becomes home plus `/x`. `~user` is [UnresolvableReason.UnsupportedTilde];
  *    any other folder is used as typed. No shell string is built from the folder: argv is always a list.
  * 2. A probe runs `pwd` in that folder with [PROBE_LABEL], and the probe is polled until it has finished (every
@@ -135,7 +135,7 @@ class FolderResolver(
     private val cache: ResolvedFolderCache,
 ) {
     private val mutex = Mutex()
-    private val results = HashMap<String, FolderResolution>()
+    private val results = HashMap<String, FolderResolution.Resolved>()
     private var home: HomeRead? = null
 
     /**
@@ -154,17 +154,15 @@ class FolderResolver(
      * Resolves [folder] on this connection.
      *
      * @param folder the folder exactly as typed in the space.
-     * @return the resolution; the same one on every later call on this connection, except that a folder whose home directory
-     *   could not be read this time is resolved again on the next call.
+     * @return the resolution. A failed probe is run again on the next call.
      * @throws TransportLost when the connection is lost during the probe. Nothing is remembered for [folder] then.
      */
     suspend fun resolve(folder: String): FolderResolution = mutex.withLock {
         results[folder] ?: compute(folder).also { result ->
-            // A home directory that could not be read this time is not a verdict: the next call reads it again.
-            if (result !is FolderResolution.Unresolvable || result.reason != UnresolvableReason.HomeUnreadable) {
+            if (result is FolderResolution.Resolved) {
                 results[folder] = result
+                cache.put(machineId, folder, result.path)
             }
-            if (result is FolderResolution.Resolved) cache.put(machineId, folder, result.path)
         }
     }
 
