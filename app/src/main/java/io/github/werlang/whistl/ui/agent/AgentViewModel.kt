@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
@@ -211,6 +212,8 @@ private data class Interaction(
     val limitsLoading: Boolean = false,
     /** The selected surface. Terminal stays the default; toggling does not close the terminal stream. */
     val mode: AgentViewMode = AgentViewMode.Terminal,
+    /** Question item ids that have already sent a tap answer or cancellation, preventing double-send. */
+    val answeringQuestions: Set<Long> = emptySet(),
 )
 
 /**
@@ -976,6 +979,43 @@ class AgentViewModel(
         sendKeys(keystrokes.names)
     }
 
+    /**
+     * Answers the active pending question card by pressing `down` × [optionIndex] then `enter` on the live terminal.
+     * Enforces an anti-double-send guard per card and requires a live, connected terminal.
+     *
+     * @param questionId the transcript item id of the question card.
+     * @param optionIndex 0-based index of the tapped option.
+     */
+    fun onAnswerQuestion(questionId: Long, optionIndex: Int) {
+        clearSessionNotice()
+        val current = state.value
+        if (!current.canType) return
+        if (activeQuestionId(current.chat.items) != questionId) return
+        val question = current.chat.items.firstOrNull { it.id == questionId } as? ChatItem.Question ?: return
+        if (optionIndex !in question.options.indices) return
+        val own = interaction.value
+        if (questionId in own.answeringQuestions) return
+        interaction.value = own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        sendKeys(questionOptionKeys(optionIndex))
+    }
+
+    /**
+     * Cancels the active pending question card by pressing `esc` on the live terminal.
+     * Enforces an anti-double-send guard per card and requires a live, connected terminal.
+     *
+     * @param questionId the transcript item id of the question card.
+     */
+    fun onCancelQuestion(questionId: Long) {
+        clearSessionNotice()
+        val current = state.value
+        if (!current.canType) return
+        if (activeQuestionId(current.chat.items) != questionId) return
+        val own = interaction.value
+        if (questionId in own.answeringQuestions) return
+        interaction.value = own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        sendKeys(QUESTION_CANCEL_KEYS)
+    }
+
     private fun sendKeys(names: List<String>) {
         viewModelScope.launch {
             val outcome = handle.value?.keys(names) ?: TerminalAction.Offline
@@ -1358,7 +1398,7 @@ class AgentViewModel(
             limits = own.limits,
             limitsLoading = own.limitsLoading,
             mode = own.mode,
-            chat = chatWindow,
+            chat = chatWindow.copy(answeringQuestionIds = own.answeringQuestions),
             chatEnabled = terminal != null && chat?.identify(terminal) is ChatHarnessIdentity.Supported,
         )
     }

@@ -193,6 +193,8 @@ fun AgentScreen(
         onRetryChat = viewModel::onRetryChat,
         onLoadEarlierChat = viewModel::onLoadEarlierChat,
         onJumpToLatestChat = viewModel::onJumpToLatestChat,
+        onAnswerQuestion = viewModel::onAnswerQuestion,
+        onCancelQuestion = viewModel::onCancelQuestion,
         modifier = modifier,
     )
 }
@@ -225,6 +227,8 @@ fun AgentContent(
     onRetryChat: () -> Unit = {},
     onLoadEarlierChat: () -> Unit = {},
     onJumpToLatestChat: () -> Unit = {},
+    onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
+    onCancelQuestion: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycle = LocalLifecycleOwner.current
@@ -273,6 +277,9 @@ fun AgentContent(
                 onLoadEarlier = onLoadEarlierChat,
                 onRetry = onRetryChat,
                 onJumpToLatest = onJumpToLatestChat,
+                canAnswerQuestions = state.canType,
+                onAnswerQuestion = onAnswerQuestion,
+                onCancelQuestion = onCancelQuestion,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -990,10 +997,15 @@ internal fun ChatTranscript(
     onRetry: () -> Unit,
     onJumpToLatest: () -> Unit,
     modifier: Modifier = Modifier,
+    canAnswerQuestions: Boolean = false,
+    onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
+    onCancelQuestion: (Long) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     var followsBottom by remember { mutableStateOf(true) }
     var anchor by remember { mutableStateOf<ChatAnchor?>(null) }
+    var localAnswering by remember { mutableStateOf(emptySet<Long>()) }
+    val activeQuestion = activeQuestionId(state.items)
     val pagination = state.hasEarlier || state.loadingEarlier || state.earlierFailed
     val statusRow = state.availability != ChatAvailability.Ready
     val leading = if (pagination) 1 else 0
@@ -1072,7 +1084,29 @@ internal fun ChatTranscript(
                     }
                 }
                 items(state.items, key = { "chat-item-${it.id}" }) { item -> // i18n-ok: a lazy-list key, not user-visible
-                    ChatItemRow(item)
+                    if (item is ChatItem.Question) {
+                        val answering = item.id in state.answeringQuestionIds || item.id in localAnswering
+                        val interactive = canAnswerQuestions && item.id == activeQuestion && !answering
+                        QuestionRow(
+                            item = item,
+                            interactive = interactive,
+                            answering = answering,
+                            onSelectOption = { index ->
+                                if (interactive) {
+                                    localAnswering = localAnswering + item.id
+                                    onAnswerQuestion(item.id, index)
+                                }
+                            },
+                            onCancel = {
+                                if (interactive) {
+                                    localAnswering = localAnswering + item.id
+                                    onCancelQuestion(item.id)
+                                }
+                            },
+                        )
+                    } else {
+                        ChatItemRow(item)
+                    }
                 }
                 if (state.availability == ChatAvailability.Ready && state.items.isEmpty()) {
                     item(key = "chat-empty") {
@@ -1193,20 +1227,37 @@ internal fun ChatItemRow(item: ChatItem) {
 
         is ChatItem.Thought -> ThoughtRow(item)
         is ChatItem.Tool -> ToolRow(item)
-        is ChatItem.Question -> QuestionRow(item)
+        is ChatItem.Question -> QuestionRow(
+            item = item,
+            interactive = false,
+            answering = false,
+            onSelectOption = {},
+            onCancel = {},
+        )
         is ChatItem.Notice -> NoticeRow(item)
     }
 }
 
-/** A read-only question in its transcript position; descriptions stay compact and completed answers are explicit. */
+/**
+ * A question in its transcript position; interactive only when it is the last running question with no user reply
+ * after it and the terminal is live and connected. After one tap, options disable and the card shows Answering.
+ */
 @Composable
-private fun QuestionRow(item: ChatItem.Question) {
+private fun QuestionRow(
+    item: ChatItem.Question,
+    interactive: Boolean,
+    answering: Boolean,
+    onSelectOption: (Int) -> Unit,
+    onCancel: () -> Unit,
+) {
     val tokens = LocalWhistlTokens.current
     val cancelled = item.status == ChatQuestionStatus.Cancelled
-    val status = when (item.status) {
-        ChatQuestionStatus.Running -> stringResource(R.string.agent_chat_question_waiting)
-        ChatQuestionStatus.Answered -> stringResource(R.string.agent_chat_question_answered)
-        ChatQuestionStatus.Cancelled -> stringResource(R.string.agent_chat_question_cancelled)
+    val runningAnswering = item.status == ChatQuestionStatus.Running && answering
+    val status = when {
+        runningAnswering -> stringResource(R.string.agent_chat_question_answering)
+        item.status == ChatQuestionStatus.Running -> stringResource(R.string.agent_chat_question_waiting)
+        item.status == ChatQuestionStatus.Answered -> stringResource(R.string.agent_chat_question_answered)
+        else -> stringResource(R.string.agent_chat_question_cancelled)
     }
     Column(
         modifier = Modifier
@@ -1227,14 +1278,31 @@ private fun QuestionRow(item: ChatItem.Question) {
             style = MaterialTheme.typography.bodyLarge,
             color = tokens.dim,
         )
-        item.options.forEach { option ->
+        item.options.forEachIndexed { index, option ->
             val selected = item.status == ChatQuestionStatus.Answered && option.label in item.selectedLabels
+            val optionBackground = when {
+                selected || interactive || runningAnswering -> MaterialTheme.colorScheme.surface
+                else -> Color.Transparent
+            }
+            val optionModifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(optionBackground)
+                .let { base ->
+                    when {
+                        interactive -> base
+                            .heightIn(min = MinTouchTarget)
+                            .clickable(onClick = { onSelectOption(index) })
+                        runningAnswering -> base
+                            .heightIn(min = MinTouchTarget)
+                            .alpha(0.6f)
+                            .clickable(enabled = false, onClick = {})
+                        else -> base
+                    }
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp)
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = optionModifier,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1261,6 +1329,15 @@ private fun QuestionRow(item: ChatItem.Question) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+        if (item.status == ChatQuestionStatus.Running && (interactive || runningAnswering)) {
+            TextButton(
+                onClick = onCancel,
+                enabled = interactive,
+                modifier = Modifier.heightIn(min = MinTouchTarget),
+            ) {
+                Text(stringResource(R.string.agent_chat_question_cancel))
             }
         }
     }

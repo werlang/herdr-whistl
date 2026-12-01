@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 
 /** Which surface of the Agent screen is showing. Terminal is the default (SPEC §2.5). */
 enum class AgentViewMode {
@@ -84,4 +85,25 @@ data class ChatUiState(
     val earlierFailed: Boolean = false,
     val detached: Boolean = false,
     val sessionNotice: Boolean = false,
+    val answeringQuestionIds: Set<Long> = emptySet(),
 )
+
+/**
+ * The id of the only question card that may be answered by tap: the last [ChatItem.Question] whose status is
+ * [ChatQuestionStatus.Running] and which has no [ChatItem.User] item after it.
+ *
+ * @param items the normalized transcript items in order.
+ * @return the active question's id, or `null` when no question is pending or the user already replied after it.
+ */
+internal fun activeQuestionId(items: List<ChatItem>): Long? {
+    val lastRunningIndex = items.indexOfLast { it is ChatItem.Question && it.status == ChatQuestionStatus.Running }
+    if (lastRunningIndex < 0) return null
+    val hasUserAfter = items.subList(lastRunningIndex + 1, items.size).any { it is ChatItem.User }
+    return if (hasUserAfter) null else items[lastRunningIndex].id
+}
+
+/** Key sequence sent via `terminal.keys` to pick option [index] (0-based): `down` × index followed by `enter`. */
+internal fun questionOptionKeys(index: Int): List<String> = List(index) { "down" } + "enter" // i18n-ok: core key names, not user-visible
+
+/** Key sequence sent via `terminal.keys` to cancel a running question prompt. */
+internal val QUESTION_CANCEL_KEYS: List<String> = listOf("esc") // i18n-ok: core key name, not user-visible

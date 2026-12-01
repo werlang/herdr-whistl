@@ -3,7 +3,9 @@ package io.github.werlang.whistl.ui
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import io.github.werlang.whistl.core.chat.ChatItem
@@ -11,7 +13,10 @@ import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.ui.agent.ChatAvailability
 import io.github.werlang.whistl.ui.agent.ChatTranscript
 import io.github.werlang.whistl.ui.agent.ChatUiState
+import io.github.werlang.whistl.ui.agent.QUESTION_CANCEL_KEYS
+import io.github.werlang.whistl.ui.agent.questionOptionKeys
 import io.github.werlang.whistl.ui.theme.WhistlTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,8 +97,114 @@ class AgentQuestionCardTest : ScreenHarness() {
         composeRule.onNodeWithText("Keep the current API").assertIsDisplayed().assertHasNoClickAction()
     }
 
+    /** Tapping the second option sends `down, enter` once, switches to Answering, and blocks repeated taps. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun tappingSecondOptionSendsDownEnterOnceAndDisablesCard() {
+        val sent = mutableListOf<List<String>>()
+        val question = runningQuestion()
+        showRows(
+            question,
+            canAnswerQuestions = true,
+            onAnswerQuestion = { _, index -> sent += questionOptionKeys(index) },
+            onCancelQuestion = { sent += QUESTION_CANCEL_KEYS },
+        )
+
+        composeRule.onNodeWithText("Replace the API").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(listOf("down", "enter")), sent)
+        composeRule.onNodeWithText("Answering…").assertIsDisplayed()
+        composeRule.onNodeWithText("Replace the API").assertIsNotEnabled()
+        composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
+
+        composeRule.onNodeWithText("Replace the API").performClick()
+        composeRule.onNodeWithText("Keep the current API").performClick()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals("repeated taps must not send again", 1, sent.size)
+    }
+
+    /** Tapping Cancel sends `esc` once and disables the card in Brazilian Portuguese. */
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun tappingCancelSendsEscOnceAndDisablesCard() {
+        val sent = mutableListOf<List<String>>()
+        showRows(
+            runningQuestion(),
+            canAnswerQuestions = true,
+            onAnswerQuestion = { _, index -> sent += questionOptionKeys(index) },
+            onCancelQuestion = { sent += QUESTION_CANCEL_KEYS },
+        )
+
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(listOf("esc")), sent)
+        composeRule.onNodeWithText("Respondendo…").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancelar").assertIsNotEnabled()
+
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, sent.size)
+    }
+
+    /** A running question followed by a User item is no longer pending and does not accept taps. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun questionFollowedByUserMessageDoesNotAcceptTap() {
+        val sent = mutableListOf<List<String>>()
+        showRows(
+            runningQuestion(),
+            ChatItem.User(id = 4, text = "Keep the current API"),
+            canAnswerQuestions = true,
+            onAnswerQuestion = { _, index -> sent += questionOptionKeys(index) },
+            onCancelQuestion = { sent += QUESTION_CANCEL_KEYS },
+        )
+
+        composeRule.onNodeWithText("Replace the API").assertIsDisplayed().assertHasNoClickAction()
+        composeRule.onNodeWithText("Cancel").assertDoesNotExist()
+        assertTrue(sent.isEmpty())
+    }
+
+    /** When two running questions exist, only the last one accepts taps. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun earlierRunningQuestionDoesNotAcceptTap() {
+        val sent = mutableListOf<Pair<Long, List<String>>>()
+        val older = runningQuestion(id = 10, first = "Old A", second = "Old B")
+        val latest = runningQuestion(id = 11, first = "New A", second = "New B")
+        showRows(
+            older,
+            latest,
+            canAnswerQuestions = true,
+            onAnswerQuestion = { id, index -> sent += id to questionOptionKeys(index) },
+        )
+
+        composeRule.onNodeWithText("Old B").assertIsDisplayed().assertHasNoClickAction()
+        composeRule.onNodeWithText("New B").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(11L to listOf("down", "enter")), sent)
+    }
+
+    /** When disconnected/offline (`canAnswerQuestions = false`), a running question stays read-only. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun disconnectedTerminalKeepsRunningQuestionReadOnly() {
+        showRows(runningQuestion(), canAnswerQuestions = false)
+
+        composeRule.onNodeWithText("Replace the API").assertIsDisplayed().assertHasNoClickAction()
+        composeRule.onNodeWithText("Cancel").assertDoesNotExist()
+    }
+
     /** Renders the production chat surface with an injected transcript using the shared Robolectric screen harness. */
-    private fun showRows(vararg items: ChatItem) {
+    private fun showRows(
+        vararg items: ChatItem,
+        canAnswerQuestions: Boolean = false,
+        onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
+        onCancelQuestion: (Long) -> Unit = {},
+    ) {
         composeRule.setContent {
             WhistlTheme {
                 ChatTranscript(
@@ -101,11 +212,29 @@ class AgentQuestionCardTest : ScreenHarness() {
                     onLoadEarlier = {},
                     onRetry = {},
                     onJumpToLatest = {},
+                    canAnswerQuestions = canAnswerQuestions,
+                    onAnswerQuestion = onAnswerQuestion,
+                    onCancelQuestion = onCancelQuestion,
                 )
             }
         }
         composeRule.waitForIdle()
     }
+
+    /** A running question card with two options for tap-to-answer tests. */
+    private fun runningQuestion(
+        id: Long = 3,
+        first: String = "Keep the current API",
+        second: String = "Replace the API",
+    ) = ChatItem.Question(
+        id = id,
+        prompt = "Which approach should I take?",
+        options = listOf(
+            ChatItem.Question.Option(first, "Preserve existing callers."),
+            ChatItem.Question.Option(second, "Update every caller."),
+        ),
+        status = ChatQuestionStatus.Running,
+    )
 
     /** A small answered card shared by locale and state assertions. */
     private fun answeredQuestion() = ChatItem.Question(

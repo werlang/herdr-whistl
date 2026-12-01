@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
@@ -28,6 +29,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -999,5 +1003,98 @@ class AgentChatViewModelTest {
 
         assertEquals(ChatAvailability.WaitingDatabase, vm.state.value.chat.availability)
         assertEquals(1, fake.refreshCount)
+    }
+
+    @Test
+    fun answeringActiveQuestionSendsDownAndEnterOnceAndGuardsDoubleSend() = chatTest {
+        val question = ChatItem.Question(
+            id = 42,
+            prompt = "Pick one",
+            options = listOf(
+                ChatItem.Question.Option("First"),
+                ChatItem.Question.Option("Second"),
+            ),
+            status = ChatQuestionStatus.Running,
+        )
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question)) } }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onAnswerQuestion(42, 1)
+        vm.onAnswerQuestion(42, 0)
+        vm.onCancelQuestion(42)
+        runCurrent()
+
+        assertEquals(listOf(listOf("down", "enter")), sentKeys)
+        assertTrue(42L in vm.state.value.chat.answeringQuestionIds)
+    }
+
+    @Test
+    fun cancellingActiveQuestionSendsEscOnceAndGuardsDoubleSend() = chatTest {
+        val question = ChatItem.Question(
+            id = 43,
+            prompt = "Pick one",
+            options = listOf(ChatItem.Question.Option("First")),
+            status = ChatQuestionStatus.Running,
+        )
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question)) } }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onCancelQuestion(43)
+        vm.onCancelQuestion(43)
+        runCurrent()
+
+        assertEquals(listOf(listOf("esc")), sentKeys)
+        assertTrue(43L in vm.state.value.chat.answeringQuestionIds)
+    }
+
+    @Test
+    fun supersededOrOfflineQuestionIgnoresAnswerAndCancel() = chatTest {
+        val question = ChatItem.Question(
+            id = 44,
+            prompt = "Pick one",
+            options = listOf(ChatItem.Question.Option("First"), ChatItem.Question.Option("Second")),
+            status = ChatQuestionStatus.Running,
+        )
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question, ChatItem.User(45, "First"))) }
+        }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onAnswerQuestion(44, 1)
+        vm.onCancelQuestion(44)
+        runCurrent()
+
+        assertTrue("question followed by User must not send keys", sentKeys.isEmpty())
+        assertTrue(vm.state.value.chat.answeringQuestionIds.isEmpty())
     }
 }

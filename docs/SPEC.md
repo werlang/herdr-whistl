@@ -139,9 +139,12 @@ and the label **New agent**.
    Extended FAB **+ New agent** in the accent colour (enabled while connected with a resolved folder) →
    **picker only**: the agents installed on that machine + "Terminal" (the
    machine's shell). No task text box. Tapping an option starts it and opens it.
-   The launch passes the absolute folder verified on the current connection as `cwd`. Blank folders and failed or
-   pending probes keep the picker disabled. Timeouts, unreadable HOME and bad probe output get one automatic retry
-   after the other folders are checked. A later document refresh or connection tries failed probes again.
+   The launch resolves `cwd` in desktop order: a pinned space's locked folder first, otherwise the deepest `cwd` of a
+   live terminal in that space (breaking depth ties by terminal address), otherwise the space's stored folder. Every
+   chosen path is verified on the current connection before `terminal.run`, and live paths are never written back to the
+   core document. Blank folders with no live terminal and failed or pending probes keep the picker disabled. Timeouts,
+   unreadable HOME and bad probe output get one automatic retry after the other folders are checked. A later document
+   refresh or connection tries failed probes again.
    An empty list says "Tap + to start an agent or a terminal."; a space that is
    gone shows a "Space not found" card with an explanation and **Back to
    Spaces**.
@@ -205,10 +208,13 @@ and the label **New agent**.
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
    assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
    monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
-   output stays monospace and collapsed until opened. A structured question from any of the four harnesses is a
-   read-only card in transcript order, with the first prompt in the call, its choices and their descriptions. Its
-   result updates the same card to answered or cancelled. Selected choices appear when the transcript identifies
-   them. Replies still use the shared composer or Terminal. Those four adapters are the whole read matrix: every other
+   output stays monospace and collapsed until opened. A structured question from any of the four harnesses is rendered as
+   a card in transcript order, with the first prompt in the call, its choices and their descriptions. When the terminal
+   is live and connected and the card is the last `Running` question with no later `User` turn, tapping choice *i* sends
+   `down` × *i* then `enter` via `terminal.keys`, and Cancel sends `esc`; each card accepts one tap and disables itself
+   in an "Answering…" state to prevent double sends. Disconnected, finished, answered, cancelled or superseded cards stay
+   read-only. Its result updates the same card to answered or cancelled. Selected choices appear when the transcript
+   identifies them. Replies still use the shared composer or Terminal. Those four adapters are the whole read matrix: every other
    `KnownAgents` entry enters Chat with `NoAdapter` and its canonical display name, and an unknown program enters with
    its own defensive program identity; the terminal's Whistl name and dynamic title are never a harness name. The
    surface says why in both cases ("The Chat does not read <name> sessions yet; use Terminal."), and no reader is opened
