@@ -278,4 +278,185 @@ class SpaceFolderResolutionTest {
         assertEquals(listOf("t-agent"), h.agents.agents.value.map { it.agent.terminal.address })
         assertEquals(1, h.agents.blockedCount.value)
     }
+
+    /** Captures non-probe `terminal.run` requests while delegating probes and docs to [RepoStack.core]. */
+    private fun captureLaunches(h: RepoStack): MutableList<JsonObject> {
+        val launches = mutableListOf<JsonObject>()
+        h.connector.commandReply = { request ->
+            h.core.handle(request) ?: run {
+                check(request.getValue("method").jsonPrimitive.content == "terminal.run")
+                val params = request.getValue("params").jsonObject
+                launches += params
+                buildJsonObject {
+                    put("result", terminalJson("t-new", cwd = params.getValue("cwd").jsonPrimitive.content))
+                }
+            }
+        }
+        return launches
+    }
+
+    /** A pinned space with a locked folder always launches in that locked folder even when a live terminal is elsewhere. */
+    @Test
+    fun pinnedSpaceWithLockedFolderStartsInLockedFolder() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(
+            listOf(spaceJson("sp_pin", "pinned", "/srv/locked", pinned = true)),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/home/workspaces/other",
+                            labels = mapOf("whistl.space" to "sp_pin"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_pin", claude))
+        assertEquals("/srv/locked", launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** A blank-folder space launches in its live terminal's cwd (probed) and stays FolderUnavailable with no live terminal. */
+    @Test
+    fun blankFolderSpaceUsesLiveTerminalCwdAndBlocksWithoutOne() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(
+            listOf(
+                spaceJson("sp_live", "live", ""),
+                spaceJson("sp_empty", "empty", ""),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/home/workspaces/x",
+                            labels = mapOf("whistl.space" to "sp_live"),
+                        ),
+                        terminalJson(
+                            "t-done",
+                            state = "finished",
+                            cwd = "/home/workspaces/old",
+                            labels = mapOf("whistl.space" to "sp_empty"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.FolderUnavailable(null), h.agents.start(machine, "sp_empty", claude))
+        assertTrue("blank space with no live terminal must not launch", launches.isEmpty())
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_live", claude))
+        assertEquals("/home/workspaces/x", launches.single().getValue("cwd").jsonPrimitive.content)
+        assertTrue("live folder must be probed before launch", "/home/workspaces/x" in h.core.probeFolders)
+        val storedFolder = h.core.value!!.getValue("spaces").jsonArray
+            .first { it.jsonObject.getValue("id").jsonPrimitive.content == "sp_live" }
+            .jsonObject.getValue("folder").jsonPrimitive.content
+        assertEquals("live folder must never be written back to the core document", "", storedFolder)
+    }
+
+    /** A space created with `~` launches in its live terminal's cwd instead of the home directory. */
+    @Test
+    fun tildeFolderSpaceUsesLiveTerminalCwd() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_tilde", "tilde", "~")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/home/workspaces/x",
+                            labels = mapOf("whistl.space" to "sp_tilde"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_tilde", claude))
+        assertEquals("/home/workspaces/x", launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** Among live terminals in a space, the deepest cwd wins, breaking ties by terminal address ascending. */
+    @Test
+    fun liveFolderPicksDeepestCwdWithStableAddressTieBreak() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(
+            listOf(
+                spaceJson("sp_deep", "deep", ""),
+                spaceJson("sp_tie", "tie", ""),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson("t-1", cwd = "/home/workspaces", labels = mapOf("whistl.space" to "sp_deep")),
+                        terminalJson("t-2", cwd = "/home/workspaces/x/sub", labels = mapOf("whistl.space" to "sp_deep")),
+                        terminalJson("t-z", cwd = "/home/workspaces/z", labels = mapOf("whistl.space" to "sp_tie")),
+                        terminalJson("t-a", cwd = "/home/workspaces/a", labels = mapOf("whistl.space" to "sp_tie")),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_deep", claude))
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_tie", claude))
+        assertEquals(
+            listOf("/home/workspaces/x/sub", "/home/workspaces/a"),
+            launches.map { it.getValue("cwd").jsonPrimitive.content },
+        )
+    }
+
+    /** A live terminal cwd that fails probing blocks the launch rather than calling terminal.run with a missing folder. */
+    @Test
+    fun missingLiveFolderBlocksStartWithoutLaunching() = runTest {
+        val h = RepoStack(this)
+        h.core.missingFolders += "/home/workspaces/gone"
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_gone", "gone", "")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/home/workspaces/gone",
+                            labels = mapOf("whistl.space" to "sp_gone"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.FolderUnavailable(UnresolvableReason.NotFound), h.agents.start(machine, "sp_gone", claude))
+        assertTrue("non-existent live folder must not launch an agent", launches.isEmpty())
+    }
 }

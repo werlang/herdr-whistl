@@ -2,6 +2,7 @@ package io.github.werlang.whistl.data
 
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.Terminal
+import io.github.werlang.whistl.domain.TerminalState
 
 /**
  * Pure rules for spaces (SPEC §1, §5): matching an agent to its space, the order spaces are shown in, and the edits to
@@ -76,6 +77,33 @@ fun matchSpace(
             .maxByOrNull { (folder, _) -> folder.length }
             ?.second
 }
+
+/**
+ * The deepest non-blank `cwd` of a live terminal belonging to [spaceId] on [machineId], breaking depth ties by
+ * terminal address ascending for stability. Returns `null` when the space has no live terminal with a usable `cwd`.
+ *
+ * @param agents the known agents across machines.
+ * @param machineId the machine id.
+ * @param spaceId the space id.
+ * @return the normalized `cwd`, or `null`.
+ */
+fun liveSpaceFolder(agents: List<MachineAgent>, machineId: String, spaceId: String): String? =
+    agents
+        .asSequence()
+        .filter { it.machineId == machineId && it.spaceId == spaceId }
+        .map { it.agent.terminal }
+        .filter { it.state == TerminalState.Live }
+        .mapNotNull { terminal ->
+            val cwd = terminal.cwd?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            terminal.address to normalizeFolder(cwd)
+        }
+        .sortedWith(compareByDescending<Pair<String, String>> { folderDepth(it.second) }.thenBy { it.first })
+        .firstOrNull()
+        ?.second
+
+/** Path depth as segment count (`/` is 0, `/a` is 1, `/a/b` is 2). */
+private fun folderDepth(path: String): Int =
+    if (path == "/") 0 else path.count { it == '/' }
 
 /**
  * The name a new space gets when none is typed: the last segment of its folder, so `~/code/web-app` is `web-app`.

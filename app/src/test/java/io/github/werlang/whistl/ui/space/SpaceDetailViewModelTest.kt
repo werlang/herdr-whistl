@@ -36,6 +36,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -365,6 +366,26 @@ class SpaceDetailViewModelTest {
         assertEquals(NewAgentBlock.Folder(FolderState.None), vm.state.value.newAgent.block)
         vm.openPicker()
         assertNull("there is no folder to start in", vm.state.value.picker)
+    }
+
+    /** A space with no stored folder enables New agent when a live terminal in the space reports a cwd. */
+    @Test
+    fun aSpaceWithoutAFolderEnablesNewAgentWhenALiveTerminalHasACwd() {
+        val blank = SpaceRecord(id = SPACE, name = "gladcode2", folder = "", pinned = false, order = 0)
+        val liveAgent = MachineAgent(
+            machineId = MACHINE,
+            agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/x")),
+            space = blank,
+        )
+        val vm = model(
+            groups = listOf(group(records = listOf(blank), resolution = null)),
+            agents = ScriptedAgents(listOf(liveAgent)),
+        )
+
+        assertTrue(vm.state.value.newAgent.enabled)
+        assertNull(vm.state.value.newAgent.block)
+        vm.openPicker()
+        assertNotNull(vm.state.value.picker)
     }
 
     /** New agent is off on an unresolved folder, and says why. */

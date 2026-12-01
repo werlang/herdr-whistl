@@ -19,6 +19,7 @@ import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.data.isWaitingForUser
+import io.github.werlang.whistl.data.liveSpaceFolder
 import io.github.werlang.whistl.data.sortWithPinned
 import io.github.werlang.whistl.data.withLiveTerminal
 import io.github.werlang.whistl.domain.AgentStatus
@@ -300,8 +301,11 @@ class SpaceDetailViewModel(
         )
         val (status, issue) = connections[machineId]?.let(::classify)
             ?: (if (group.offline) MachineStatus.Offline else MachineStatus.Connected) to null
+        val hasLiveFolder = !(space.pinned && space.folder.isNotBlank()) &&
+            liveSpaceFolder(agentList, machineId, spaceId) != null
         val block = when {
             group.offline -> NewAgentBlock.MachineOffline
+            hasLiveFolder -> null
             folderState != FolderState.Resolved -> NewAgentBlock.Folder(folderState)
             else -> null
         }

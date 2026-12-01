@@ -239,15 +239,31 @@ class DefaultAgentsRepository(
     /** The login shell read for each machine, with the connection it was read on: a new connection reads it again. */
     private val shells = ConcurrentHashMap<String, Pair<HcClient, String>>()
 
+    /** Per-connection folder resolver for live terminal cwds not already verified on the space. */
+    private val liveResolvers = ConcurrentHashMap<String, Pair<HcClient, FolderResolver>>()
+
     override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
         val group = spaces.groups().value.firstOrNull { it.machineId == machineId }
         val space = group?.spaces?.firstOrNull { it.id == spaceId } ?: return StartResult.UnknownSpace
         if (group.offline) return StartResult.Offline
-        // Only a path checked on the live connection can be passed to terminal.run.
-        val cwd = when (val resolution = group.resolutionOf(space)) {
-            is FolderResolution.Resolved -> resolution.path
-            is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(resolution.reason)
-            null -> return StartResult.FolderUnavailable(null)
+        // Desktop launch precedence: (1) pinned space with locked folder, (2) deepest live terminal cwd in the space,
+        // (3) stored space folder. Every chosen path is verified by FolderResolver on the live connection.
+        val liveFolder = if (space.pinned && space.folder.isNotBlank()) {
+            null
+        } else {
+            liveSpaceFolder(agents.value, machineId, spaceId)
+        }
+        val storedResolution = group.resolutionOf(space)
+        val preResolvedCwd = if (liveFolder != null) {
+            (storedResolution as? FolderResolution.Resolved)
+                ?.path
+                ?.takeIf { normalizeFolder(it) == liveFolder }
+        } else {
+            when (storedResolution) {
+                is FolderResolution.Resolved -> storedResolution.path
+                is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(storedResolution.reason)
+                null -> return StartResult.FolderUnavailable(null)
+            }
         }
         val lease = try {
             machines.acquire(machineId)
@@ -256,6 +272,10 @@ class DefaultAgentsRepository(
         }
         try {
             val client = lease.client() ?: return StartResult.Offline
+            val cwd = preResolvedCwd ?: when (val resolution = liveResolverFor(machineId, client).resolve(liveFolder!!)) {
+                is FolderResolution.Resolved -> resolution.path
+                is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(resolution.reason)
+            }
             val argv = when (choice) {
                 is StartChoice.Known -> choice.agent.argv
                 StartChoice.Terminal -> listOf(shellOf(machineId, client), "-l")
@@ -358,11 +378,24 @@ class DefaultAgentsRepository(
         return shell
     }
 
+    /**
+     * A [FolderResolver] bound to [client] for probing live terminal `cwd` values on this connection without persisting
+     * them to the device folder cache or the `whistl` document.
+     */
+    private fun liveResolverFor(machineId: String, client: HcClient): FolderResolver {
+        liveResolvers[machineId]?.let { (cached, resolver) -> if (cached === client) return resolver }
+        val resolver = FolderResolver(machineId, client, NoOpResolvedFolderCache)
+        liveResolvers[machineId] = client to resolver
+        return resolver
+    }
+
     private suspend fun reconcile(ids: Set<String>) {
         for (id in watchers.keys.toList()) {
             if (id !in ids) {
                 watchers.remove(id)?.cancelAndJoin()
                 announcedUnknown.remove(id)
+                shells.remove(id)
+                liveResolvers.remove(id)
             }
         }
         for (id in ids) {
@@ -543,4 +576,11 @@ class DefaultAgentsRepository(
             if (previous[address] != terminal) updated["$machineId/$address"] = now
         }
     }
+}
+
+/** In-memory no-op cache used when probing a live terminal's `cwd` without persisting it. */
+private object NoOpResolvedFolderCache : ResolvedFolderCache {
+    override fun get(machineId: String, folder: String): String? = null
+    override fun put(machineId: String, folder: String, path: String) = Unit
+    override fun remove(machineId: String) = Unit
 }
