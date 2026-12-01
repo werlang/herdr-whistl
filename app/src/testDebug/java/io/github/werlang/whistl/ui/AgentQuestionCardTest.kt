@@ -1,15 +1,30 @@
 package io.github.werlang.whistl.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.TextFieldValue
 import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
+import io.github.werlang.whistl.data.FontSize
+import io.github.werlang.whistl.data.TerminalReach
+import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.ShortcutBar
+import io.github.werlang.whistl.domain.TerminalFrame
+import io.github.werlang.whistl.ui.agent.AgentContent
+import io.github.werlang.whistl.ui.agent.AgentStatusLabel
+import io.github.werlang.whistl.ui.agent.AgentUiState
+import io.github.werlang.whistl.ui.agent.AgentViewMode
 import io.github.werlang.whistl.ui.agent.ChatAvailability
 import io.github.werlang.whistl.ui.agent.ChatTranscript
 import io.github.werlang.whistl.ui.agent.ChatUiState
@@ -197,6 +212,101 @@ class AgentQuestionCardTest : ScreenHarness() {
         composeRule.onNodeWithText("Replace the API").assertIsDisplayed().assertHasNoClickAction()
         composeRule.onNodeWithText("Cancel").assertDoesNotExist()
     }
+
+    /** Clickable question options expose a localized Compose content description in English. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun clickableOptionExposesContentDescriptionInEnglish() {
+        showRows(runningQuestion(), canAnswerQuestions = true)
+
+        composeRule.onNodeWithContentDescription("Answer: Replace the API")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+    }
+
+    /** Clickable question options expose a localized Compose content description in Brazilian Portuguese. */
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun clickableOptionExposesContentDescriptionInPortuguese() {
+        showRows(runningQuestion(), canAnswerQuestions = true)
+
+        composeRule.onNodeWithContentDescription("Responder: Replace the API")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+    }
+
+    /** Switching terminals with a question card on screen resets local answering state so it never leaks to another agent. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun switchingTerminalsResetsLocalAnsweringState() {
+        val sent = mutableListOf<Pair<String, Int>>()
+        var current by mutableStateOf(agentState(address = "t-first", question = runningQuestion(id = 3)))
+        composeRule.setContent {
+            WhistlTheme {
+                AgentContent(
+                    state = current,
+                    onBack = {},
+                    onKey = {},
+                    onInputChange = {},
+                    onSend = {},
+                    onSendKeys = {},
+                    onOpenMenu = {},
+                    onCloseMenu = {},
+                    onInterrupt = {},
+                    onAskClose = {},
+                    onCancelClose = {},
+                    onConfirmClose = {},
+                    onAnswerQuestion = { _, index -> sent += current.address to index },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Replace the API").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("t-first" to 1), sent)
+        composeRule.onNodeWithText("Answering…").assertIsDisplayed()
+
+        current = agentState(address = "t-second", question = runningQuestion(id = 3))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Waiting for an answer").assertIsDisplayed()
+        composeRule.onNodeWithText("Keep the current API").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("t-first" to 1, "t-second" to 0), sent)
+    }
+
+    /** Minimal AgentUiState in Chat mode with one running question for terminal-switch coverage. */
+    private fun agentState(address: String, question: ChatItem.Question): AgentUiState = AgentUiState(
+        name = "claude",
+        address = address,
+        machineId = "m1",
+        machineName = "m1",
+        user = "demo",
+        spaceName = "api",
+        statusLabel = AgentStatusLabel.NeedsYou,
+        status = AgentStatus.Blocked,
+        live = true,
+        frame = TerminalFrame.empty(cols = 80, rows = 24),
+        reach = TerminalReach.Connected,
+        canReconnect = false,
+        input = TextFieldValue(""),
+        ctrlArmed = false,
+        keyBar = ShortcutBar.DEFAULT,
+        lastKey = null,
+        notice = null,
+        canType = true,
+        canSend = false,
+        blockedAgent = true,
+        menuOpen = false,
+        confirmingClose = false,
+        closed = false,
+        pinned = false,
+        fontSize = FontSize.Medium,
+        mode = AgentViewMode.Chat,
+        chat = ChatUiState(availability = ChatAvailability.Ready, items = listOf(question)),
+        chatEnabled = true,
+    )
 
     /** Renders the production chat surface with an injected transcript using the shared Robolectric screen harness. */
     private fun showRows(

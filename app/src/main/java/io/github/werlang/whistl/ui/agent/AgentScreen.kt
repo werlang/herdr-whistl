@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
@@ -88,6 +89,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
@@ -272,16 +274,18 @@ fun AgentContent(
                 modifier = Modifier.weight(1f),
             )
 
-            AgentViewMode.Chat -> ChatTranscript(
-                state = state.chat,
-                onLoadEarlier = onLoadEarlierChat,
-                onRetry = onRetryChat,
-                onJumpToLatest = onJumpToLatestChat,
-                canAnswerQuestions = state.canType,
-                onAnswerQuestion = onAnswerQuestion,
-                onCancelQuestion = onCancelQuestion,
-                modifier = Modifier.weight(1f),
-            )
+            AgentViewMode.Chat -> key(state.machineId, state.address) {
+                ChatTranscript(
+                    state = state.chat,
+                    onLoadEarlier = onLoadEarlierChat,
+                    onRetry = onRetryChat,
+                    onJumpToLatest = onJumpToLatestChat,
+                    canAnswerQuestions = state.canType,
+                    onAnswerQuestion = onAnswerQuestion,
+                    onCancelQuestion = onCancelQuestion,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
         StatusBar(state = state)
         Column(
@@ -1092,13 +1096,13 @@ internal fun ChatTranscript(
                             interactive = interactive,
                             answering = answering,
                             onSelectOption = { index ->
-                                if (interactive) {
+                                if (interactive && item.id !in localAnswering) {
                                     localAnswering = localAnswering + item.id
                                     onAnswerQuestion(item.id, index)
                                 }
                             },
                             onCancel = {
-                                if (interactive) {
+                                if (interactive && item.id !in localAnswering) {
                                     localAnswering = localAnswering + item.id
                                     onCancelQuestion(item.id)
                                 }
@@ -1284,6 +1288,7 @@ private fun QuestionRow(
                 selected || interactive || runningAnswering -> MaterialTheme.colorScheme.surface
                 else -> Color.Transparent
             }
+            val optionDescription = stringResource(R.string.agent_chat_question_option_answer, option.label)
             val optionModifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
@@ -1292,11 +1297,13 @@ private fun QuestionRow(
                     when {
                         interactive -> base
                             .heightIn(min = MinTouchTarget)
-                            .clickable(onClick = { onSelectOption(index) })
+                            .semantics { contentDescription = optionDescription }
+                            .clickable(role = Role.Button, onClick = { onSelectOption(index) })
                         runningAnswering -> base
                             .heightIn(min = MinTouchTarget)
                             .alpha(0.6f)
-                            .clickable(enabled = false, onClick = {})
+                            .semantics { contentDescription = optionDescription }
+                            .clickable(enabled = false, role = Role.Button, onClick = {})
                         else -> base
                     }
                 }

@@ -1097,4 +1097,106 @@ class AgentChatViewModelTest {
         assertTrue("question followed by User must not send keys", sentKeys.isEmpty())
         assertTrue(vm.state.value.chat.answeringQuestionIds.isEmpty())
     }
+
+    @Test
+    fun questionAnswerAndCancelDoNotFireInTerminalMode() = chatTest {
+        val question = ChatItem.Question(
+            id = 46,
+            prompt = "Pick one",
+            options = listOf(ChatItem.Question.Option("First"), ChatItem.Question.Option("Second")),
+            status = ChatQuestionStatus.Running,
+        )
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question)) } }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onMode(AgentViewMode.Terminal)
+        runCurrent()
+
+        vm.onAnswerQuestion(46, 0)
+        vm.onCancelQuestion(46)
+        runCurrent()
+
+        assertTrue("keys must not be sent while in Terminal mode", sentKeys.isEmpty())
+        assertTrue(vm.state.value.chat.answeringQuestionIds.isEmpty())
+    }
+
+    @Test
+    fun outOfRangeOptionIndexDoesNotSendOrLockCard() = chatTest {
+        val question = ChatItem.Question(
+            id = 47,
+            prompt = "Pick one",
+            options = listOf(ChatItem.Question.Option("First"), ChatItem.Question.Option("Second")),
+            status = ChatQuestionStatus.Running,
+        )
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question)) } }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onAnswerQuestion(47, -1)
+        vm.onAnswerQuestion(47, 2)
+        runCurrent()
+        assertTrue(sentKeys.isEmpty())
+        assertTrue(vm.state.value.chat.answeringQuestionIds.isEmpty())
+
+        vm.onAnswerQuestion(47, 1)
+        runCurrent()
+        assertEquals(listOf(listOf("down", "enter")), sentKeys)
+    }
+
+    @Test
+    fun sessionChangeClearsAnsweringGuardForNewSession() = chatTest {
+        val question = ChatItem.Question(
+            id = 48,
+            prompt = "Pick one",
+            options = listOf(ChatItem.Question.Option("First"), ChatItem.Question.Option("Second")),
+            status = ChatQuestionStatus.Running,
+        )
+        var changed = false
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(question), sessionChanged = changed) }
+        }
+        val (h, vm) = openAgent(fake)
+        val sentKeys = mutableListOf<List<String>>()
+        h.connector.commandReply = { request ->
+            if (request.getValue("method").jsonPrimitive.content == "terminal.keys") {
+                sentKeys += request.getValue("params").jsonObject.getValue("keys").jsonArray
+                    .map { it.jsonPrimitive.content }
+            }
+            h.core.handle(request) ?: error("unexpected ${request.getValue("method")}")
+        }
+        vm.startChat()
+        runCurrent()
+
+        vm.onAnswerQuestion(48, 0)
+        runCurrent()
+        assertTrue(48L in vm.state.value.chat.answeringQuestionIds)
+
+        changed = true
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertFalse("new session must clear answering guard", 48L in vm.state.value.chat.answeringQuestionIds)
+
+        vm.onAnswerQuestion(48, 1)
+        runCurrent()
+        assertEquals(listOf(listOf("enter"), listOf("down", "enter")), sentKeys)
+    }
 }

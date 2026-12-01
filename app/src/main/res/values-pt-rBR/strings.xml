@@ -91,6 +91,7 @@
     <string name="agent_chat_question_cancelled">Cancelada</string>
     <string name="agent_chat_question_selected">Selecionada</string>
     <string name="agent_chat_question_cancel">Cancelar</string>
+    <string name="agent_chat_question_option_answer">Responder: %1$s</string>
     <string name="agent_chat_compacted">A conversa foi compactada.</string>
     <string name="agent_chat_interrupted">Interrompido.</string>
     <string name="agent_chat_turn_failed">O turno falhou.</string>

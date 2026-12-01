@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
@@ -605,7 +606,10 @@ class AgentViewModel(
                 chatState.update { it.copy(loadingEarlier = false, earlierFailed = true) }
                 return@launch
             }
-            if (read.sessionChanged) showSessionNotice()
+            if (read.sessionChanged) {
+            clearAnsweringQuestions()
+            showSessionNotice()
+        }
             chatPollDelayMs = CHAT_POLL_MS
             chatState.update {
                 it.copy(
@@ -989,13 +993,15 @@ class AgentViewModel(
     fun onAnswerQuestion(questionId: Long, optionIndex: Int) {
         clearSessionNotice()
         val current = state.value
-        if (!current.canType) return
+        if (current.mode != AgentViewMode.Chat || !current.canType) return
         if (activeQuestionId(current.chat.items) != questionId) return
         val question = current.chat.items.firstOrNull { it.id == questionId } as? ChatItem.Question ?: return
         if (optionIndex !in question.options.indices) return
-        val own = interaction.value
-        if (questionId in own.answeringQuestions) return
-        interaction.value = own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        val previous = interaction.getAndUpdate { own ->
+            if (questionId in own.answeringQuestions) own
+            else own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        }
+        if (questionId in previous.answeringQuestions) return
         sendKeys(questionOptionKeys(optionIndex))
     }
 
@@ -1008,11 +1014,13 @@ class AgentViewModel(
     fun onCancelQuestion(questionId: Long) {
         clearSessionNotice()
         val current = state.value
-        if (!current.canType) return
+        if (current.mode != AgentViewMode.Chat || !current.canType) return
         if (activeQuestionId(current.chat.items) != questionId) return
-        val own = interaction.value
-        if (questionId in own.answeringQuestions) return
-        interaction.value = own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        val previous = interaction.getAndUpdate { own ->
+            if (questionId in own.answeringQuestions) own
+            else own.copy(answeringQuestions = own.answeringQuestions + questionId)
+        }
+        if (questionId in previous.answeringQuestions) return
         sendKeys(QUESTION_CANCEL_KEYS)
     }
 
@@ -1070,16 +1078,25 @@ class AgentViewModel(
     private fun clearOpenCodeWindow() {
         chatWindowGeneration++
         clearSessionNotice()
+        clearAnsweringQuestions()
         chatState.update { it.copy(items = emptyList(), hasEarlier = false, loadingEarlier = false, earlierFailed = false, detached = false) }
     }
 
     /** Drops the open reader so the next read opens one for the current harness. In-flight results land nowhere. */
     private fun discardChatReader() {
         chatReader = null
+        clearAnsweringQuestions()
         chatState.update { it.copy(loadingEarlier = false) }
         chatReaderPid = null
         openCodeTitleSignal = null
         chatSignature = null
+    }
+
+    /** Clears per-card tap locks when switching sessions or readers so reused offsets never stay stuck. */
+    private fun clearAnsweringQuestions() {
+        interaction.update { own ->
+            if (own.answeringQuestions.isEmpty()) own else own.copy(answeringQuestions = emptySet())
+        }
     }
 
     /** Whether a chat adapter recognises the terminal as it is now (V7), using the last one seen while offline. */
@@ -1243,7 +1260,10 @@ class AgentViewModel(
         if (read.reason == ChatReadReason.MissingPython) {
             return unsupportedChat(ChatUnsupportedReason.MissingPython)
         }
-        if (read.sessionChanged) showSessionNotice()
+        if (read.sessionChanged) {
+            clearAnsweringQuestions()
+            showSessionNotice()
+        }
         val current = chatState.value
         return current.copy(
             availability = availabilityOf(read),

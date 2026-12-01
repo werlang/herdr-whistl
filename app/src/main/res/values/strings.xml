@@ -88,6 +88,7 @@
     <string name="agent_chat_question_cancelled">Cancelled</string>
     <string name="agent_chat_question_selected">Selected</string>
     <string name="agent_chat_question_cancel">Cancel</string>
+    <string name="agent_chat_question_option_answer">Answer: %1$s</string>
     <string name="agent_chat_compacted">The conversation was compacted.</string>
     <string name="agent_chat_interrupted">Interrupted.</string>
     <string name="agent_chat_turn_failed">The turn failed.</string>

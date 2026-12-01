@@ -112,7 +112,9 @@ internal class OpenCodeTranscriptMapper {
                     state?.questionFailed() == true -> question.finish(failed = true)
                     status == ChatToolStatus.Done -> question.finish(
                         failed = false,
-                        payload = state?.get("metadata") ?: state?.get("content") ?: state?.get("output"),
+                        payload = (state?.get("metadata") as? JsonObject)?.takeIf { "answers" in it || "answer" in it }
+                            ?: state?.get("content")
+                            ?: state?.get("output"),
                     )
                     else -> question
                 }

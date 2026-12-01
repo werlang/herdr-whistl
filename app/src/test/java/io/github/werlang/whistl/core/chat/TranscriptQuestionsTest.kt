@@ -59,6 +59,17 @@ class TranscriptQuestionsTest {
     }
 
     @Test
+    fun openCodeFallsBackToOutputWhenMetadataIsEmpty() {
+        val mapper = OpenCodeTranscriptMapper()
+        val data = """{"content":[{"type":"tool","name":"question","state":{"status":"completed","input":$input,"metadata":{},"output":${JsonPrimitive("""{"answers":[["Beta"]]}""")}}}]}"""
+        val row = OpenCodeMessage(12, "assistant", 1, Json.parseToJsonElement(data), data.length.toLong(), "completed")
+
+        val mapped = question(mapper.map(listOf(row)))
+        assertEquals(ChatQuestionStatus.Answered, mapped.status)
+        assertEquals(listOf("Beta"), mapped.selectedLabels)
+    }
+
+    @Test
     fun titlesUseThePromptOrFirstSentenceAndRemainAvailableWithMissingQuestionArguments() {
         assertEquals(prompt, transcriptToolTitle("AskUserQuestion", Json.parseToJsonElement(input) as JsonObject))
         val args = JsonObject(mapOf("detail" to JsonPrimitive("First sentence. Second sentence.")))

@@ -459,4 +459,40 @@ class SpaceFolderResolutionTest {
         assertEquals(StartResult.FolderUnavailable(UnresolvableReason.NotFound), h.agents.start(machine, "sp_gone", claude))
         assertTrue("non-existent live folder must not launch an agent", launches.isEmpty())
     }
+
+    /** Probing a live terminal's cwd never writes to the device ResolvedFolderCache and re-probes on a new connection. */
+    @Test
+    fun liveFolderProbeDoesNotPersistToFolderCacheAndReprobesAfterReconnect() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_live", "live", "")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/home/workspaces/x",
+                            labels = mapOf("whistl.space" to "sp_live"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_live", claude))
+        assertNull("live cwd must not be written to ResolvedFolderCache", h.folderCache.get(machine, "/home/workspaces/x"))
+        assertEquals(1, h.core.probeFolders.count { it == "/home/workspaces/x" })
+
+        h.machines.reconnect(machine)
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_live", claude))
+        assertEquals(2, h.core.probeFolders.count { it == "/home/workspaces/x" })
+        assertNull("live cwd must still not be written to ResolvedFolderCache", h.folderCache.get(machine, "/home/workspaces/x"))
+        assertEquals(2, launches.size)
+    }
 }
