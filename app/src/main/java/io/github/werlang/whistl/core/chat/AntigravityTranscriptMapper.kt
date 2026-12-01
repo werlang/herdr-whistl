@@ -135,8 +135,9 @@ internal class AntigravityTranscriptMapper {
             val arguments = call["args"] ?: call["arguments"] ?: call["input"] ?: function?.get("arguments")
             val input = parseArguments(arguments)
             val callId = call.string("id")?.takeIf { it.isNotBlank() }
-            val tool = ChatItem.Tool(
-                id = id(offset, partIndex++),
+            val itemId = id(offset, partIndex++)
+            val tool = transcriptQuestion(itemId, name, input) ?: ChatItem.Tool(
+                id = itemId,
                 toolId = callId,
                 name = name,
                 title = toolTitle(name, input),
@@ -160,16 +161,22 @@ internal class AntigravityTranscriptMapper {
                 // Installed transcripts write one GENERIC per announced call, in call order.
                 pending.removeFirstOrNull() ?: return
             }
-            val tool = items.getOrNull(index) as? ChatItem.Tool ?: return
             val content = entry.valueText("content") ?: entry.valueText("output") ?: ""
-            val failed = entry.boolean("is_error") == true ||
-                entry.string("status")?.equals("ERROR", ignoreCase = true) == true
+            val failed = entry.questionFailed()
             val error = entry.valueText("error").orEmpty()
             val output = stripGenericTimestamps(if (content.isNotBlank()) content else error)
-            items[index] = tool.copy(
-                output = clip(output),
-                status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Done,
-            )
+            items[index] = when (val item = items[index]) {
+                is ChatItem.Question -> {
+                    val result = entry["result"] ?: entry["content"] ?: entry["output"]
+                    item.finish(failed || error.isNotBlank(), if (result is JsonPrimitive) JsonPrimitive(output) else result)
+                }
+                is ChatItem.Tool -> item.copy(
+                    output = clip(output),
+                    status = if (entry.boolean("is_error") == true || entry.string("status").equals("ERROR", true))
+                        ChatToolStatus.Failed else ChatToolStatus.Done,
+                )
+                else -> return
+            }
         }
 
         private fun ingestError(entry: JsonObject, offset: Long) {
@@ -280,11 +287,9 @@ internal class AntigravityTranscriptMapper {
                 ?: input.string("Pattern")
                 ?: input.string("query")
                 ?: input.string("url")
-                ?: input.string("prompt")
                 ?: input.string("skill")
-                ?: input.values.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { part -> part.isString }?.content }
             val short = pick?.split('\n')?.firstOrNull()?.replace(Regex("\\s+"), " ")?.trim()
-            return short?.takeIf { it.isNotEmpty() }?.let { clip(it, MAX_TITLE_CHARS) }
+            return short?.takeIf { it.isNotEmpty() }?.let { clip(it, MAX_TITLE_CHARS) } ?: transcriptToolTitle(name, input)
         }
 
         fun JsonObject.valueText(key: String): String? = when (val value = this[key]) {

@@ -202,7 +202,10 @@ and the label **New agent**.
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
    assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
    monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
-   output stays monospace and collapsed until opened. Those four adapters are the whole read matrix: every other
+   output stays monospace and collapsed until opened. A structured question from any of the four harnesses is a
+   read-only card in transcript order, with the first prompt in the call, its choices and their descriptions. Its
+   result updates the same card to answered or cancelled. Selected choices appear when the transcript identifies
+   them. Replies still use the shared composer or Terminal. Those four adapters are the whole read matrix: every other
    `KnownAgents` entry enters Chat with `NoAdapter` and its canonical display name, and an unknown program enters with
    its own defensive program identity; the terminal's Whistl name and dynamic title are never a harness name. The
    surface says why in both cases ("The Chat does not read <name> sessions yet; use Terminal."), and no reader is opened

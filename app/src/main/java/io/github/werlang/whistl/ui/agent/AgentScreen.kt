@@ -119,6 +119,7 @@ import io.github.werlang.whistl.R
 import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatNoticeKind
 import io.github.werlang.whistl.core.chat.ChatNoticeLevel
+import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.data.FontSize
 import io.github.werlang.whistl.domain.CellColor
@@ -983,7 +984,7 @@ private val CHAT_CARD_RADIUS: Dp = 12.dp
  * @param modifier the modifier for the surface.
  */
 @Composable
-private fun ChatTranscript(
+internal fun ChatTranscript(
     state: ChatUiState,
     onLoadEarlier: () -> Unit,
     onRetry: () -> Unit,
@@ -1174,7 +1175,7 @@ private fun EarlierRow(state: ChatUiState, onClick: () -> Unit) {
 
 /** One normalized conversation item, in plain text and with a light markdown subset for the assistant (V13). */
 @Composable
-private fun ChatItemRow(item: ChatItem) {
+internal fun ChatItemRow(item: ChatItem) {
     when (item) {
         is ChatItem.User -> ChatBubble(
             label = stringResource(R.string.agent_chat_user),
@@ -1192,7 +1193,76 @@ private fun ChatItemRow(item: ChatItem) {
 
         is ChatItem.Thought -> ThoughtRow(item)
         is ChatItem.Tool -> ToolRow(item)
+        is ChatItem.Question -> QuestionRow(item)
         is ChatItem.Notice -> NoticeRow(item)
+    }
+}
+
+/** A read-only question in its transcript position; descriptions stay compact and completed answers are explicit. */
+@Composable
+private fun QuestionRow(item: ChatItem.Question) {
+    val tokens = LocalWhistlTokens.current
+    val cancelled = item.status == ChatQuestionStatus.Cancelled
+    val status = when (item.status) {
+        ChatQuestionStatus.Running -> stringResource(R.string.agent_chat_question_waiting)
+        ChatQuestionStatus.Answered -> stringResource(R.string.agent_chat_question_answered)
+        ChatQuestionStatus.Cancelled -> stringResource(R.string.agent_chat_question_cancelled)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (cancelled) 0.55f else 1f)
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (cancelled) tokens.muted else MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = item.prompt,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tokens.dim,
+        )
+        item.options.forEach { option ->
+            val selected = item.status == ChatQuestionStatus.Answered && option.label in item.selectedLabels
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.dim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Text(
+                            text = stringResource(R.string.agent_chat_question_selected),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                option.description?.let { description ->
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

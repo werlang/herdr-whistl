@@ -66,6 +66,23 @@ sealed interface ChatItem {
     ) : ChatItem
 
     /**
+     * A tool asking the person for input. The result updates this item in place, preserving its call-site id.
+     *
+     * @property selectedLabels the offered choices explicitly identified in the result, if any.
+     */
+    data class Question(
+        override val id: Long,
+        val prompt: String,
+        val options: List<Option>,
+        val status: ChatQuestionStatus,
+        val selectedLabels: List<String> = emptyList(),
+        internal val answerKey: String? = null,
+    ) : ChatItem {
+        /** One choice as written by the harness. */
+        data class Option(val label: String, val description: String? = null)
+    }
+
+    /**
      * A notice the transcript itself carries, such as an interruption, a compaction or a harness error.
      *
      * @property level how much attention it deserves.
@@ -79,6 +96,9 @@ sealed interface ChatItem {
         val detail: String? = null,
     ) : ChatItem
 }
+
+/** Whether the transcript is still waiting for input, has an answer, or ended the request. */
+enum class ChatQuestionStatus { Running, Answered, Cancelled }
 
 /** How a tool call ended, as far as the transcript says. */
 enum class ChatToolStatus {

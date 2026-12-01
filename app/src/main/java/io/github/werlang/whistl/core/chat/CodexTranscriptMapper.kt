@@ -91,7 +91,10 @@ internal class CodexTranscriptMapper {
             when (payload.string("type")) {
                 "item_completed" -> (payload["item"] as? JsonObject)?.let { ingestItem(it, offset) }
                 "context_compacted" -> addNotice(offset, ChatNoticeLevel.Info, ChatNoticeKind.Compacted)
-                "turn_aborted" -> addNotice(offset, ChatNoticeLevel.Info, ChatNoticeKind.Interrupted)
+                "turn_aborted" -> {
+                    items.cancelPendingQuestions()
+                    addNotice(offset, ChatNoticeLevel.Info, ChatNoticeKind.Interrupted)
+                }
                 "warning" -> {
                     val text = payload.valueText("message") ?: payload.valueText("text") ?: return
                     if (text.isNotBlank()) addNotice(offset, ChatNoticeLevel.Warning, ChatNoticeKind.Harness, text)
@@ -129,7 +132,23 @@ internal class CodexTranscriptMapper {
 
                 "CommandExecution" -> addEventTool(offset, commandTool(item))
                 "FileChange" -> addEventTool(offset, fileChangeTool(item))
-                "McpToolCall" -> addEventTool(offset, mcpTool(item))
+                "McpToolCall" -> {
+                    val tool = mcpTool(item)
+                    val question = transcriptQuestion(id(offset, 0), tool.name, item["arguments"] as? JsonObject)
+                    if (question == null) {
+                        addEventTool(offset, tool)
+                    } else {
+                        val index = tools[tool.toolId]
+                        val failed = tool.status == ChatToolStatus.Failed
+                        val result = item["result"]
+                        if (index == null && add(question.finish(failed, result))) {
+                            tool.toolId?.let { tools[it] = items.lastIndex }
+                        } else if (index != null) {
+                            val pending = items[index] as? ChatItem.Question ?: return
+                            items[index] = pending.finish(failed, result)
+                        }
+                    }
+                }
                 "ImageView" -> addEventTool(offset, imageTool(item))
                 "CollabAgentToolCall", "SubAgentActivity" -> {
                     // These events mirror a response_item call when their id is the call id; the call stream owns that
@@ -177,16 +196,21 @@ internal class CodexTranscriptMapper {
             // Installed rollouts do not share a CommandExecution id with the response call_id; the tool family is the
             // verified mirror key, so no cross-id assumption is made.
             if (name.lowercase() in EVENT_MIRROR_TOOLS) return
-            val arguments = payload.string("arguments") ?: payload.string("input")
-            val input = parseObject(arguments)
-            val failed = payload.string("status")?.lowercase() in FAILED_STATUSES
-            val tool = ChatItem.Tool(
-                id = id(offset, 0),
+            val arguments = payload["arguments"] ?: payload["input"]
+            val raw = (arguments as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val input = (arguments as? JsonObject) ?: parseObject(raw)
+            val failed = payload.questionFailed()
+            val itemId = id(offset, 0)
+            val question = transcriptQuestion(itemId, name, input)
+            val tool = if (question != null) {
+                if (failed) question.finish(failed = true) else question
+            } else ChatItem.Tool(
+                id = itemId,
                 toolId = callId,
                 name = name,
-                title = toolTitle(name, input, arguments),
+                title = toolTitle(name, input, raw),
                 output = "",
-                status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Running,
+                status = if (payload.string("status")?.lowercase() in FAILED_STATUSES) ChatToolStatus.Failed else ChatToolStatus.Running,
             )
             if (add(tool)) tools[callId] = items.lastIndex
         }
@@ -194,12 +218,19 @@ internal class CodexTranscriptMapper {
         private fun ingestResult(payload: JsonObject) {
             val callId = payload.string("call_id") ?: return
             val index = tools[callId] ?: return
-            val tool = items.getOrNull(index) as? ChatItem.Tool ?: return
+            val output = payload["output"]
             val failed = payload.string("status")?.lowercase() in FAILED_STATUSES || payload.boolean("is_error") == true
-            items[index] = tool.copy(
-                output = clip(outputText(payload["output"])),
-                status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Done,
-            )
+            items[index] = when (val item = items[index]) {
+                is ChatItem.Question -> item.finish(
+                    payload.questionFailed() || outputText(output) == REQUEST_CANCELLED,
+                    output ?: payload["result"],
+                )
+                is ChatItem.Tool -> item.copy(
+                    output = clip(outputText(output)),
+                    status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Done,
+                )
+                else -> return
+            }
         }
 
         private fun commandTool(item: JsonObject): ChatItem.Tool {
@@ -322,6 +353,7 @@ internal class CodexTranscriptMapper {
         /** response_item names whose tool is already represented by an event_msg item. */
         val EVENT_MIRROR_TOOLS: Set<String> = setOf("exec", "exec_command")
         val FAILED_STATUSES: Set<String> = setOf("failed", "error", "errored", "cancelled", "canceled")
+        const val REQUEST_CANCELLED: String = "request_user_input was cancelled before receiving a response"
         val IMAGE_TYPES: Set<String> = setOf("image", "local_image", "input_image")
 
         /** A user entry that is entirely harness context, never something the person typed. */
@@ -400,11 +432,11 @@ internal class CodexTranscriptMapper {
         }
 
         fun toolTitle(name: String, input: JsonObject?, raw: String?): String? {
-            val candidates = listOf("command", "cmd", "file_path", "path", "pattern", "url", "query", "description")
+            val candidates = listOf("command", "cmd", "file_path", "path", "pattern", "url", "query")
             val value = input?.let { objectValue ->
                 candidates.firstNotNullOfOrNull { key -> objectValue.string(key)?.trim()?.takeIf { it.isNotEmpty() } }
-            } ?: raw?.takeIf { it.isNotBlank() }
-            return value?.let { clip(it, 240) }.takeIf { !it.isNullOrEmpty() } ?: name.takeIf { it.isNotBlank() }
+            }
+            return value?.let { clip(it, 240) } ?: transcriptToolTitle(name, input, raw) ?: name.takeIf { it.isNotBlank() }
         }
 
         fun stripHarnessXml(raw: String): String {

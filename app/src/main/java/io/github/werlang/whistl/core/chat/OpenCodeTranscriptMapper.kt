@@ -93,7 +93,7 @@ internal class OpenCodeTranscriptMapper {
             addError(seq, data)
         }
 
-        private fun tool(seq: Long, partIndex: Int, part: JsonObject): ChatItem.Tool {
+        private fun tool(seq: Long, partIndex: Int, part: JsonObject): ChatItem {
             val state = part["state"] as? JsonObject
             val status = when (state?.string("status")) {
                 "completed" -> ChatToolStatus.Done
@@ -106,8 +106,19 @@ internal class OpenCodeTranscriptMapper {
                 .ifBlank { state?.string("error").orEmpty() }
             val name = part.string("name") ?: "tool"
             val input = state?.get("input") as? JsonObject
+            val itemId = id(seq, partIndex)
+            transcriptQuestion(itemId, name, input)?.let { question ->
+                return when {
+                    state?.questionFailed() == true -> question.finish(failed = true)
+                    status == ChatToolStatus.Done -> question.finish(
+                        failed = false,
+                        payload = state?.get("metadata") ?: state?.get("content") ?: state?.get("output"),
+                    )
+                    else -> question
+                }
+            }
             return ChatItem.Tool(
-                id = id(seq, partIndex),
+                id = itemId,
                 toolId = part.string("id") ?: state?.string("itemId"),
                 name = name,
                 title = toolTitle(name, input),
@@ -121,9 +132,10 @@ internal class OpenCodeTranscriptMapper {
             if (addError(seq, data)) return
             when (type) {
                 "idle" -> when (data.string("outcome")) {
-                    "interrupted" -> add(
-                        ChatItem.Notice(id(seq, 0), ChatNoticeLevel.Info, ChatNoticeKind.Interrupted),
-                    )
+                    "interrupted" -> {
+                        items.cancelPendingQuestions()
+                        add(ChatItem.Notice(id(seq, 0), ChatNoticeLevel.Info, ChatNoticeKind.Interrupted))
+                    }
 
                     "failed" -> add(
                         ChatItem.Notice(id(seq, 0), ChatNoticeLevel.Error, ChatNoticeKind.TurnFailed),
@@ -194,8 +206,8 @@ internal class OpenCodeTranscriptMapper {
             val candidates = listOf("command", "path", "filePath", "pattern", "url", "query", "description", "name")
             val value = candidates.firstNotNullOfOrNull { key ->
                 input?.string(key)?.trim()?.takeIf { it.isNotEmpty() }
-            } ?: return null
-            return clip(value, 240)
+            }
+            return value?.let { clip(it, 240) } ?: transcriptToolTitle(name, input)
         }
 
         /** Flattens a tool result: text parts, a string, or an object with a text/content field. */

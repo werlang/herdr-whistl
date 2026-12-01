@@ -145,7 +145,7 @@ internal class ClaudeTranscriptMapper {
                 origin in HIDDEN_ORIGINS
             if (plumbing) {
                 // A meta entry can still carry the tool results that belong to an earlier call.
-                if (content is JsonArray) content.forEach(::ingestToolResult)
+                if (content is JsonArray) content.forEach { ingestToolResult(it, entry["toolUseResult"]) }
                 return
             }
             val raw = when (content) {
@@ -159,6 +159,7 @@ internal class ClaudeTranscriptMapper {
                     return
                 }
                 if (raw.startsWith("[Request interrupted")) {
+                    items.cancelPendingQuestions()
                     add(ChatItem.Notice(id(offset, 0), ChatNoticeLevel.Info, ChatNoticeKind.Interrupted))
                     return
                 }
@@ -183,7 +184,7 @@ internal class ClaudeTranscriptMapper {
                 if (partIndex >= ITEMS_PER_LINE) return@forEachIndexed
                 val obj = part as? JsonObject ?: return@forEachIndexed
                 when (obj.string("type")) {
-                    "tool_result" -> ingestToolResult(obj)
+                    "tool_result" -> ingestToolResult(obj, entry["toolUseResult"])
                     "text" -> {
                         val partText = claudeUserText(obj.string("text")) ?: return@forEachIndexed
                         if (firstPart == null) firstPart = partIndex
@@ -229,8 +230,9 @@ internal class ClaudeTranscriptMapper {
                         val toolId = obj.string("id")
                         val name = obj.string("name") ?: return@forEachIndexed
                         val input = obj["input"] as? JsonObject
-                        val tool = ChatItem.Tool(
-                            id = id(offset, partIndex),
+                        val itemId = id(offset, partIndex)
+                        val tool = transcriptQuestion(itemId, name, input) ?: ChatItem.Tool(
+                            id = itemId,
                             toolId = toolId,
                             name = name,
                             title = toolTitle(name, input),
@@ -243,16 +245,22 @@ internal class ClaudeTranscriptMapper {
             }
         }
 
-        private fun ingestToolResult(part: JsonElement) {
+        /** Updates the item at its call site, using Claude's structured answer metadata when present. */
+        private fun ingestToolResult(part: JsonElement, metadata: JsonElement?) {
             val obj = part as? JsonObject ?: return
             if (obj.string("type") != "tool_result") return
             val toolId = obj.string("tool_use_id") ?: return
             val index = toolItems[toolId] ?: return
-            val tool = items.getOrNull(index) as? ChatItem.Tool ?: return
-            items[index] = tool.copy(
-                output = clip(textOf(obj["content"])),
-                status = if (obj.boolean("is_error") == true) ChatToolStatus.Failed else ChatToolStatus.Done,
-            )
+            val failed = obj.questionFailed()
+            val content = obj["content"]
+            items[index] = when (val item = items[index]) {
+                is ChatItem.Question -> item.finish(failed, (metadata as? JsonObject)?.takeIf { "answers" in it } ?: content)
+                is ChatItem.Tool -> item.copy(
+                    output = clip(textOf(content)),
+                    status = if (obj.boolean("is_error") == true) ChatToolStatus.Failed else ChatToolStatus.Done,
+                )
+                else -> return
+            }
         }
 
         private fun addUser(text: String, images: Int, offset: Long, partIndex: Int) {
@@ -359,10 +367,9 @@ internal class ClaudeTranscriptMapper {
 
         /** The short subject the tool card shows: a command, a path, a pattern, or the harness description. */
         fun toolTitle(name: String, input: JsonObject?): String? {
-            if (input == null) return null
-            val candidates = listOf("command", "file_path", "path", "pattern", "url", "query", "description")
-            val value = candidates.firstNotNullOfOrNull { key -> input.string(key)?.trim()?.takeIf { it.isNotEmpty() } }
-            return value?.let { clip(it, 240) }
+            val candidates = listOf("command", "file_path", "path", "pattern", "url", "query")
+            val value = candidates.firstNotNullOfOrNull { key -> input?.string(key)?.trim()?.takeIf { it.isNotEmpty() } }
+            return value?.let { clip(it, 240) } ?: transcriptToolTitle(name, input)
         }
 
         /** Clips text for one block, keeping the start. */

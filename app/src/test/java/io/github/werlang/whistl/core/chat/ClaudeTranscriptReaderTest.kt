@@ -104,6 +104,7 @@ class ClaudeTranscriptReaderTest {
             is ChatItem.Assistant -> it.text
             is ChatItem.Thought -> it.text
             is ChatItem.Tool -> it.output
+            is ChatItem.Question -> it.prompt
             is ChatItem.Notice -> it.kind.name
         }
     }

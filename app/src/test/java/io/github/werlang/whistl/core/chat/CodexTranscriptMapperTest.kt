@@ -121,6 +121,7 @@ class CodexTranscriptMapperTest {
         is ChatItem.Assistant -> "Assistant"
         is ChatItem.Thought -> "Thought"
         is ChatItem.Tool -> item.name
+        is ChatItem.Question -> item.prompt
         is ChatItem.Notice -> when (item.kind) {
             ChatNoticeKind.Compacted -> "Compacted"
             ChatNoticeKind.Interrupted -> "Interrupted"
