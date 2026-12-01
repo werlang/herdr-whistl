@@ -5,6 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-01
+
+### Fixed
+
+- **The New agent button is back for a space that has no folder recorded.** The list only looked at the space's stored
+  folder, so a space created with the default `~` — or one of the desktop's spaces that carries no folder at all — hid
+  the `+` instead of offering it, even though launching already knew how to use the folder its terminals are working in.
+  One placement rule now decides both the button and the launch: a pinned space keeps its locked folder, otherwise the
+  deepest live terminal `cwd` of the space is used, and the stored folder is the last resort. The button follows the
+  live state without reopening the screen, and an offline machine still blocks it.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added
