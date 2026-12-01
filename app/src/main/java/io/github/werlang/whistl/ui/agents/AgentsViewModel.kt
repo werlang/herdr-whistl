@@ -13,12 +13,11 @@ import io.github.werlang.whistl.data.LimitsResult
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
-import io.github.werlang.whistl.ui.spaces.FolderState
-import io.github.werlang.whistl.ui.spaces.folderStateOf
-import io.github.werlang.whistl.ui.space.NewAgentBlock
+import io.github.werlang.whistl.data.spaceLaunchFolder
 import io.github.werlang.whistl.ui.space.NewAgentUi
 import io.github.werlang.whistl.ui.space.PickerUi
 import io.github.werlang.whistl.ui.space.StartProblem
+import io.github.werlang.whistl.ui.space.toNewAgentUi
 import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.isWaitingForUser
 import io.github.werlang.whistl.data.sortWithPinned
@@ -232,17 +231,11 @@ class AgentsViewModel(
         } else {
             live.filter { it.machineId == only.machineId && it.space?.id == only.spaceId }
         }
-        // New agent belongs to a space: it is offered only while the list shows one, and only when its folder resolves
-        // here on a connected machine (0.6.5).
+        // New agent belongs to a space: it is offered only while the list shows one, using the same launch-folder rule
+        // as Space detail and AgentsRepository.start (SPEC §2.3).
         val group = only?.let { filter -> groups.firstOrNull { it.machineId == filter.machineId } }
         val space = only?.let { filter -> group?.spaces?.firstOrNull { it.id == filter.spaceId } }
-        val folderState = if (space == null || group == null) null else folderStateOf(group.resolutionOf(space), space.folder)
-        val block = when {
-            only == null -> null
-            group == null || group.offline -> NewAgentBlock.MachineOffline
-            folderState != FolderState.Resolved -> NewAgentBlock.Folder(folderState ?: FolderState.NotChecked)
-            else -> null
-        }
+        val newAgent = space?.let { spaceLaunchFolder(group, it, live).toNewAgentUi() }
         val machineName = machineList.firstOrNull { it.id == only?.machineId }?.name.orEmpty()
         AgentsUiState(
             chips = AgentsFilter.entries.map { chip ->
@@ -253,7 +246,7 @@ class AgentsViewModel(
             menu = menu,
             notice = lastNotice,
             filterName = only?.let { space?.name ?: list.firstOrNull()?.space?.name },
-            newAgent = space?.let { NewAgentUi(enabled = block == null, block = block) },
+            newAgent = newAgent,
             picker = pickerSheet?.let { sheet ->
                 PickerUi(
                     choices = installedMap[only?.machineId].orEmpty().map { StartChoice.Known(it) } + StartChoice.Terminal,

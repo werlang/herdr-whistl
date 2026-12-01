@@ -1,6 +1,8 @@
 package io.github.werlang.whistl.ui.agents
 
+import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.FakePins
 import io.github.werlang.whistl.support.StaticInstalled
 import io.github.werlang.whistl.support.MainDispatcherRule
@@ -8,11 +10,14 @@ import io.github.werlang.whistl.support.RepoStack
 import io.github.werlang.whistl.support.desktopDocJson
 import io.github.werlang.whistl.support.desktopSpaceJson
 import io.github.werlang.whistl.support.desktopTabJson
+import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
 import io.github.werlang.whistl.support.snapshotPipe
 import io.github.werlang.whistl.support.spaceJson
 import io.github.werlang.whistl.support.spacesDocJson
 import io.github.werlang.whistl.support.terminalJson
+import io.github.werlang.whistl.ui.space.NewAgentBlock
+import io.github.werlang.whistl.ui.spaces.FolderState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -20,6 +25,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -312,5 +319,133 @@ class AgentsViewModelTest {
         val (_, vm) = listingWithDesktop(gladcodeDesktop(tabName = null), terminal)
 
         assertEquals("codex", vm.state.value.rows.single().name)
+    }
+
+    /**
+     * A space with a blank stored folder enables New agent as soon as a live terminal in the space reports a `cwd`,
+     * and blocks again with [FolderState.None] when no live terminal remains — reactively without recreating the model.
+     */
+    @Test
+    fun blankFolderSpaceEnablesNewAgentWithLiveTerminalAndBlocksWithoutOne() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_glad", "gladcode2", "")))
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val vm = AgentsViewModel(
+            h.agents,
+            h.machines,
+            FakePins(),
+            h.spaces,
+            StaticInstalled(),
+            MutableStateFlow<SpaceFilter?>(SpaceFilter(machineId, "sp_glad")),
+        )
+        runCurrent()
+
+        assertFalse(vm.state.value.newAgent!!.enabled)
+        assertEquals(NewAgentBlock.Folder(FolderState.None), vm.state.value.newAgent?.block)
+        vm.openPicker()
+        assertNull(vm.state.value.picker)
+
+        val live = terminalJson("t-live", cwd = "/home/workspaces/x", labels = mapOf("whistl.space" to "sp_glad"))
+        h.pushEvent(eventLine("created", "t-live", 2, live))
+        runCurrent()
+
+        assertTrue(vm.state.value.newAgent!!.enabled)
+        assertNull(vm.state.value.newAgent?.block)
+        vm.openPicker()
+        assertNotNull(vm.state.value.picker)
+        vm.closePicker()
+
+        h.pushEvent(eventLine("removed", "t-live", 3, JsonObject(emptyMap())))
+        runCurrent()
+
+        assertFalse(vm.state.value.newAgent!!.enabled)
+        assertEquals(NewAgentBlock.Folder(FolderState.None), vm.state.value.newAgent?.block)
+    }
+
+    /**
+     * A pinned space with a locked folder uses its locked folder even when a live terminal is elsewhere: enabled when
+     * the locked folder resolves, and blocked when the locked folder is unavailable rather than falling back to the live cwd.
+     */
+    @Test
+    fun pinnedSpaceWithLockedFolderUsesLockedFolderDespiteLiveTerminalElsewhere() = runTest {
+        val h = RepoStack(this)
+        h.core.missingFolders += "/srv/missing"
+        h.core.value = spacesDocJson(
+            listOf(
+                spaceJson("sp_pin_ok", "pinned-ok", "/srv/locked", pinned = true),
+                spaceJson("sp_pin_bad", "pinned-bad", "/srv/missing", pinned = true),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson("t-1", cwd = "/home/workspaces/other", labels = mapOf("whistl.space" to "sp_pin_ok")),
+                        terminalJson("t-2", cwd = "/home/workspaces/other", labels = mapOf("whistl.space" to "sp_pin_bad")),
+                    ),
+                ),
+            )
+        }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val filter = MutableStateFlow<SpaceFilter?>(SpaceFilter(machineId, "sp_pin_ok"))
+        val vm = AgentsViewModel(h.agents, h.machines, FakePins(), h.spaces, StaticInstalled(), filter)
+        runCurrent()
+
+        assertTrue(vm.state.value.newAgent!!.enabled)
+        assertNull(vm.state.value.newAgent?.block)
+
+        filter.value = SpaceFilter(machineId, "sp_pin_bad")
+        runCurrent()
+
+        assertFalse(vm.state.value.newAgent!!.enabled)
+        assertEquals(
+            NewAgentBlock.Folder(FolderState.Unavailable(UnresolvableReason.NotFound)),
+            vm.state.value.newAgent?.block,
+        )
+    }
+
+    /** An offline machine disables New agent with [NewAgentBlock.MachineOffline], beating live terminals and resolved folders. */
+    @Test
+    fun offlineMachineDisablesNewAgentAndBeatsLiveTerminal() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_glad", "gladcode2", "")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson("t-live", cwd = "/home/workspaces/x", labels = mapOf("whistl.space" to "sp_glad")),
+                    ),
+                ),
+            )
+        }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val vm = AgentsViewModel(
+            h.agents,
+            h.machines,
+            FakePins(),
+            h.spaces,
+            StaticInstalled(),
+            MutableStateFlow<SpaceFilter?>(SpaceFilter(machineId, "sp_glad")),
+        )
+        runCurrent()
+        assertTrue(vm.state.value.newAgent!!.enabled)
+
+        h.connector.script(FakeMachineConnector.Attempt.Unreachable)
+        h.machines.reconnect(machineId)
+        runCurrent()
+
+        assertFalse(vm.state.value.newAgent!!.enabled)
+        assertEquals(NewAgentBlock.MachineOffline, vm.state.value.newAgent?.block)
+        vm.openPicker()
+        assertNull(vm.state.value.picker)
     }
 }

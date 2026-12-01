@@ -245,25 +245,15 @@ class DefaultAgentsRepository(
     override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
         val group = spaces.groups().value.firstOrNull { it.machineId == machineId }
         val space = group?.spaces?.firstOrNull { it.id == spaceId } ?: return StartResult.UnknownSpace
-        if (group.offline) return StartResult.Offline
-        // Desktop launch precedence: (1) pinned space with locked folder, (2) deepest live terminal cwd in the space,
-        // (3) stored space folder. Every chosen path is verified by FolderResolver on the live connection.
-        val liveFolder = if (space.pinned && space.folder.isNotBlank()) {
-            null
-        } else {
-            liveSpaceFolder(agents.value, machineId, spaceId)
-        }
-        val storedResolution = group.resolutionOf(space)
-        val preResolvedCwd = if (liveFolder != null) {
-            (storedResolution as? FolderResolution.Resolved)
-                ?.path
-                ?.takeIf { normalizeFolder(it) == liveFolder }
-        } else {
-            when (storedResolution) {
-                is FolderResolution.Resolved -> storedResolution.path
-                is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(storedResolution.reason)
-                null -> return StartResult.FolderUnavailable(null)
-            }
+        // Single source of truth shared with the UI gates: pinned locked folder → deepest live terminal cwd → stored
+        // folder. Unverified live paths are probed on the current connection before terminal.run.
+        val launch = when (val decision = spaceLaunchFolder(group, space, agents.value)) {
+            is SpaceLaunchFolder.Ready -> decision
+            SpaceLaunchFolder.MachineOffline -> return StartResult.Offline
+            SpaceLaunchFolder.NoFolder,
+            SpaceLaunchFolder.NotChecked,
+            -> return StartResult.FolderUnavailable(null)
+            is SpaceLaunchFolder.Unavailable -> return StartResult.FolderUnavailable(decision.reason)
         }
         val lease = try {
             machines.acquire(machineId)
@@ -272,9 +262,13 @@ class DefaultAgentsRepository(
         }
         try {
             val client = lease.client() ?: return StartResult.Offline
-            val cwd = preResolvedCwd ?: when (val resolution = liveResolverFor(machineId, client).resolve(liveFolder!!)) {
-                is FolderResolution.Resolved -> resolution.path
-                is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(resolution.reason)
+            val cwd = if (launch.verified) {
+                launch.path
+            } else {
+                when (val resolution = liveResolverFor(machineId, client).resolve(launch.path)) {
+                    is FolderResolution.Resolved -> resolution.path
+                    is FolderResolution.Unresolvable -> return StartResult.FolderUnavailable(resolution.reason)
+                }
             }
             val argv = when (choice) {
                 is StartChoice.Known -> choice.agent.argv

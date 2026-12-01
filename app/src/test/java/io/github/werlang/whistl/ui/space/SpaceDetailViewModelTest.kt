@@ -58,7 +58,8 @@ class SpaceDetailViewModelTest {
         agents: List<MachineAgent>,
         var answer: StartResult = StartResult.Offline,
     ) : AgentsRepository {
-        override val agents: StateFlow<List<MachineAgent>> = MutableStateFlow(agents)
+        val agentsFlow = MutableStateFlow(agents)
+        override val agents: StateFlow<List<MachineAgent>> = agentsFlow
 
         override val blockedCount: StateFlow<Int> = MutableStateFlow(0)
 
@@ -368,7 +369,7 @@ class SpaceDetailViewModelTest {
         assertNull("there is no folder to start in", vm.state.value.picker)
     }
 
-    /** A space with no stored folder enables New agent when a live terminal in the space reports a cwd. */
+    /** A space with no stored folder enables New agent when a live terminal in the space reports a cwd, and reacts when it leaves. */
     @Test
     fun aSpaceWithoutAFolderEnablesNewAgentWhenALiveTerminalHasACwd() {
         val blank = SpaceRecord(id = SPACE, name = "gladcode2", folder = "", pinned = false, order = 0)
@@ -377,15 +378,73 @@ class SpaceDetailViewModelTest {
             agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/x")),
             space = blank,
         )
+        val scriptedAgents = ScriptedAgents(listOf(liveAgent))
         val vm = model(
             groups = listOf(group(records = listOf(blank), resolution = null)),
-            agents = ScriptedAgents(listOf(liveAgent)),
+            agents = scriptedAgents,
         )
 
         assertTrue(vm.state.value.newAgent.enabled)
         assertNull(vm.state.value.newAgent.block)
         vm.openPicker()
         assertNotNull(vm.state.value.picker)
+
+        scriptedAgents.agentsFlow.value = emptyList()
+        assertFalse(vm.state.value.newAgent.enabled)
+        assertEquals(NewAgentBlock.Folder(FolderState.None), vm.state.value.newAgent.block)
+    }
+
+    /** A pinned space with a locked folder stays enabled with a live terminal elsewhere, and does not fall back if the locked folder is unavailable. */
+    @Test
+    fun aPinnedSpaceWithLockedFolderUsesOnlyItsLockedFolder() {
+        val pinned = SpaceRecord(id = SPACE, name = "pinned", folder = "/srv/locked", pinned = true, order = 0)
+        val liveElsewhere = MachineAgent(
+            machineId = MACHINE,
+            agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/other")),
+            space = pinned,
+        )
+        val okVm = model(
+            groups = listOf(group(records = listOf(pinned), resolution = FolderResolution.Resolved("/srv/locked"))),
+            agents = ScriptedAgents(listOf(liveElsewhere)),
+        )
+        assertTrue(okVm.state.value.newAgent.enabled)
+        assertNull(okVm.state.value.newAgent.block)
+
+        val brokenVm = model(
+            groups = listOf(
+                group(
+                    records = listOf(pinned),
+                    resolution = FolderResolution.Unresolvable(UnresolvableReason.NotFound),
+                ),
+            ),
+            agents = ScriptedAgents(listOf(liveElsewhere)),
+        )
+        assertFalse(brokenVm.state.value.newAgent.enabled)
+        assertEquals(
+            NewAgentBlock.Folder(FolderState.Unavailable(UnresolvableReason.NotFound)),
+            brokenVm.state.value.newAgent.block,
+        )
+    }
+
+    /** An offline machine blocks New agent with [NewAgentBlock.MachineOffline] even when a live terminal has a cwd. */
+    @Test
+    fun offlineMachineBeatsLiveTerminalOnSpaceDetail() {
+        val blank = SpaceRecord(id = SPACE, name = "gladcode2", folder = "", pinned = false, order = 0)
+        val liveAgent = MachineAgent(
+            machineId = MACHINE,
+            agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/x")),
+            space = blank,
+        )
+        val vm = model(
+            groups = listOf(group(records = listOf(blank), resolution = null, offline = true)),
+            agents = ScriptedAgents(listOf(liveAgent)),
+            machineRepo = offlineMachines(),
+        )
+
+        assertFalse(vm.state.value.newAgent.enabled)
+        assertEquals(NewAgentBlock.MachineOffline, vm.state.value.newAgent.block)
+        vm.openPicker()
+        assertNull(vm.state.value.picker)
     }
 
     /** New agent is off on an unresolved folder, and says why. */

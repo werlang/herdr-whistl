@@ -106,6 +106,84 @@ private fun folderDepth(path: String): Int =
     if (path == "/") 0 else path.count { it == '/' }
 
 /**
+ * Whether a space can launch a new agent right now, and which folder it will use (SPEC §2.3).
+ *
+ * Single source of truth shared by [AgentsRepository.start], `AgentsViewModel`, and `SpaceDetailViewModel`.
+ */
+sealed interface SpaceLaunchFolder {
+    /**
+     * The space can launch an agent in [path].
+     *
+     * @property path the folder path to launch in.
+     * @property verified whether [path] is already verified on the current connection; when `false` (a live terminal's
+     *   `cwd` that differs from the space's resolved stored folder), `start()` must probe it before `terminal.run`.
+     */
+    data class Ready(val path: String, val verified: Boolean) : SpaceLaunchFolder
+
+    /** The machine is offline; takes precedence over every folder rule. */
+    data object MachineOffline : SpaceLaunchFolder
+
+    /** The space has a blank stored folder and no live terminal with a usable `cwd`. */
+    data object NoFolder : SpaceLaunchFolder
+
+    /** The space's stored folder has not been checked on this device yet (and no live terminal fallback applies). */
+    data object NotChecked : SpaceLaunchFolder
+
+    /**
+     * The space's stored folder failed resolution on this connection (and no live terminal fallback applies).
+     *
+     * @property reason why the check failed.
+     */
+    data class Unavailable(val reason: UnresolvableReason) : SpaceLaunchFolder
+}
+
+/**
+ * Resolves whether [space] on [group] can launch a new agent and which folder it should use (SPEC §2.3).
+ *
+ * Precedence:
+ * 1. Offline machine → [SpaceLaunchFolder.MachineOffline] (offline beats every folder state);
+ * 2. Pinned space with a non-blank locked folder → uses only the stored folder's resolution (never falls back to a
+ *    live terminal elsewhere);
+ * 3. Live terminal in the space with a usable `cwd` (via [liveSpaceFolder]) → [SpaceLaunchFolder.Ready] with that
+ *    `cwd`, marked `verified = true` only when it matches the space's already-resolved stored path;
+ * 4. Stored folder resolution → [SpaceLaunchFolder.Ready] when resolved, else [SpaceLaunchFolder.NoFolder],
+ *    [SpaceLaunchFolder.NotChecked], or [SpaceLaunchFolder.Unavailable].
+ *
+ * @param group the machine's spaces and current connection/resolution state, or `null` when unavailable.
+ * @param space the space to check.
+ * @param agents the known agents (live or mixed; [liveSpaceFolder] filters to live terminals).
+ * @return the launch folder decision.
+ */
+fun spaceLaunchFolder(
+    group: MachineSpaces?,
+    space: SpaceRecord,
+    agents: List<MachineAgent>,
+): SpaceLaunchFolder {
+    if (group == null || group.offline) return SpaceLaunchFolder.MachineOffline
+    val storedResolution = group.resolutionOf(space)
+    val locked = space.pinned && space.folder.isNotBlank()
+    if (!locked) {
+        val liveFolder = liveSpaceFolder(agents, group.machineId, space.id)
+        if (liveFolder != null) {
+            val preResolved = (storedResolution as? FolderResolution.Resolved)
+                ?.path
+                ?.takeIf { normalizeFolder(it) == liveFolder }
+            return if (preResolved != null) {
+                SpaceLaunchFolder.Ready(path = preResolved, verified = true)
+            } else {
+                SpaceLaunchFolder.Ready(path = liveFolder, verified = false)
+            }
+        }
+    }
+    if (space.folder.isBlank()) return SpaceLaunchFolder.NoFolder
+    return when (storedResolution) {
+        is FolderResolution.Resolved -> SpaceLaunchFolder.Ready(path = storedResolution.path, verified = true)
+        is FolderResolution.Unresolvable -> SpaceLaunchFolder.Unavailable(storedResolution.reason)
+        null -> SpaceLaunchFolder.NotChecked
+    }
+}
+
+/**
  * The name a new space gets when none is typed: the last segment of its folder, so `~/code/web-app` is `web-app`.
  *
  * @param folder the space's folder.

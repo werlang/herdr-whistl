@@ -13,14 +13,15 @@ import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.MachinesRepository
 import io.github.werlang.whistl.data.PinnedAgents
+import io.github.werlang.whistl.data.SpaceLaunchFolder
 import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.data.isWaitingForUser
-import io.github.werlang.whistl.data.liveSpaceFolder
 import io.github.werlang.whistl.data.sortWithPinned
+import io.github.werlang.whistl.data.spaceLaunchFolder
 import io.github.werlang.whistl.data.withLiveTerminal
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.domain.Machine
@@ -81,10 +82,19 @@ sealed interface NewAgentBlock {
 /**
  * The New agent button.
  *
- * @property enabled whether it can be tapped: the machine is connected and the folder is resolved.
+ * @property enabled whether it can be tapped: the machine is connected and the space has a launchable folder.
  * @property block why it is off, or `null` when it is on.
  */
 data class NewAgentUi(val enabled: Boolean, val block: NewAgentBlock?)
+
+/** Maps a [SpaceLaunchFolder] decision from the data layer to the New agent button's UI state. */
+internal fun SpaceLaunchFolder.toNewAgentUi(): NewAgentUi = when (this) {
+    is SpaceLaunchFolder.Ready -> NewAgentUi(enabled = true, block = null)
+    SpaceLaunchFolder.MachineOffline -> NewAgentUi(enabled = false, block = NewAgentBlock.MachineOffline)
+    SpaceLaunchFolder.NoFolder -> NewAgentUi(enabled = false, block = NewAgentBlock.Folder(FolderState.None))
+    SpaceLaunchFolder.NotChecked -> NewAgentUi(enabled = false, block = NewAgentBlock.Folder(FolderState.NotChecked))
+    is SpaceLaunchFolder.Unavailable -> NewAgentUi(enabled = false, block = NewAgentBlock.Folder(FolderState.Unavailable(reason)))
+}
 
 /** Why a start did not happen, for the picker to show in words. */
 sealed interface StartProblem {
@@ -301,14 +311,7 @@ class SpaceDetailViewModel(
         )
         val (status, issue) = connections[machineId]?.let(::classify)
             ?: (if (group.offline) MachineStatus.Offline else MachineStatus.Connected) to null
-        val hasLiveFolder = !(space.pinned && space.folder.isNotBlank()) &&
-            liveSpaceFolder(agentList, machineId, spaceId) != null
-        val block = when {
-            group.offline -> NewAgentBlock.MachineOffline
-            hasLiveFolder -> null
-            folderState != FolderState.Resolved -> NewAgentBlock.Folder(folderState)
-            else -> null
-        }
+        val newAgent = spaceLaunchFolder(group, space, agentList).toNewAgentUi()
         val installedHere = installedMap[machineId].orEmpty()
         val mine = agentList.filter { it.machineId == machineId && it.spaceId == spaceId }
         val live = mine.count { it.agent.terminal.state == TerminalState.Live }
@@ -332,7 +335,7 @@ class SpaceDetailViewModel(
                     pinned = PinnedAgents.key(machineId, terminal.address) in pinnedKeys,
                 )
             },
-            newAgent = NewAgentUi(enabled = block == null, block = block),
+            newAgent = newAgent,
             picker = open.picker?.let { sheet ->
                 PickerUi(
                     choices = installedHere.map { StartChoice.Known(it) } + StartChoice.Terminal,
