@@ -1,5 +1,6 @@
 package io.github.werlang.whistl.ui.agents
 
+import io.github.werlang.whistl.data.FolderResolver
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.support.FakeMachineConnector
@@ -21,6 +22,7 @@ import io.github.werlang.whistl.ui.spaces.FolderState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -447,5 +449,35 @@ class AgentsViewModelTest {
         assertEquals(NewAgentBlock.MachineOffline, vm.state.value.newAgent?.block)
         vm.openPicker()
         assertNull(vm.state.value.picker)
+    }
+
+    /** New agent stays off while a stored folder probe is in flight, then enables reactively when the probe finishes. */
+    @Test
+    fun probeCompletionEnablesNewAgentWithoutRecreatingViewModel() = runTest {
+        val h = RepoStack(this)
+        h.core.value = spacesDocJson(listOf(spaceJson("sp_app", "app", "/srv/app")))
+        h.core.probeFinishesAfterPolls = 2
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val vm = AgentsViewModel(
+            h.agents,
+            h.machines,
+            FakePins(),
+            h.spaces,
+            StaticInstalled(),
+            MutableStateFlow<SpaceFilter?>(SpaceFilter(machineId, "sp_app")),
+        )
+        runCurrent()
+
+        assertFalse(vm.state.value.newAgent!!.enabled)
+        assertEquals(NewAgentBlock.Folder(FolderState.NotChecked), vm.state.value.newAgent?.block)
+
+        advanceTimeBy(FolderResolver.POLL_INTERVAL_MS)
+        runCurrent()
+
+        assertTrue(vm.state.value.newAgent!!.enabled)
+        assertNull(vm.state.value.newAgent?.block)
     }
 }

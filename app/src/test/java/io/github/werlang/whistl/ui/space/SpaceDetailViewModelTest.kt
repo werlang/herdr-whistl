@@ -83,7 +83,7 @@ class SpaceDetailViewModelTest {
      * @param initial the groups.
      */
     private class RecordingSpaces(initial: List<MachineSpaces>) : SpacesRepository {
-        private val groupsFlow = MutableStateFlow(initial)
+        val groupsFlow = MutableStateFlow(initial)
 
         /** Each pin, as machine, space and the value asked for. */
         val pinned = mutableListOf<Triple<String, String, Boolean>>()
@@ -445,6 +445,39 @@ class SpaceDetailViewModelTest {
         assertEquals(NewAgentBlock.MachineOffline, vm.state.value.newAgent.block)
         vm.openPicker()
         assertNull(vm.state.value.picker)
+    }
+
+    /** New agent reacts on the same ViewModel instance when a stored folder finishes probing and when the machine drops. */
+    @Test
+    fun newAgentReactsToProbeCompletionAndMachineDropWithoutRecreatingViewModel() {
+        val spacesRepo = RecordingSpaces(listOf(group(resolution = null)))
+        val liveAgent = MachineAgent(
+            machineId = MACHINE,
+            agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/x")),
+            space = web,
+        )
+        val agentsRepo = ScriptedAgents(emptyList())
+        val vm = SpaceDetailViewModel(
+            machineId = MACHINE,
+            spaceId = SPACE,
+            spaces = spacesRepo,
+            agents = agentsRepo,
+            machines = machines(),
+            installed = StaticInstalled(),
+            pins = FakePins(),
+        )
+
+        assertFalse(vm.state.value.newAgent.enabled)
+        assertEquals(NewAgentBlock.Folder(FolderState.NotChecked), vm.state.value.newAgent.block)
+
+        spacesRepo.groupsFlow.value = listOf(group(resolution = FolderResolution.Resolved("/home/u/code/web")))
+        assertTrue(vm.state.value.newAgent.enabled)
+        assertNull(vm.state.value.newAgent.block)
+
+        agentsRepo.agentsFlow.value = listOf(liveAgent)
+        spacesRepo.groupsFlow.value = listOf(group(resolution = FolderResolution.Resolved("/home/u/code/web"), offline = true))
+        assertFalse(vm.state.value.newAgent.enabled)
+        assertEquals(NewAgentBlock.MachineOffline, vm.state.value.newAgent.block)
     }
 
     /** New agent is off on an unresolved folder, and says why. */
