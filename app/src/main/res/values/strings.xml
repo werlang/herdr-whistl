@@ -371,6 +371,7 @@
     <string name="agents_notice_pinned">Pinned.</string>
     <string name="agents_notice_unpinned">Unpinned.</string>
     <string name="agent_paste">Paste</string>
+    <string name="agent_selection_copy">Copy</string>
     <string name="agents_pinned">Pinned</string>
     <string name="agents_close_title">Close %1$s?</string>
     <string name="agents_close_text">It will be stopped and removed from the list. This cannot be undone.</string>

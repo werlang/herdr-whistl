@@ -35,7 +35,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -52,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -83,6 +84,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -127,14 +129,20 @@ import io.github.werlang.whistl.data.FontSize
 import io.github.werlang.whistl.domain.CellColor
 import io.github.werlang.whistl.domain.CellRun
 import io.github.werlang.whistl.domain.CellStyle
+import io.github.werlang.whistl.domain.MouseTrackingMode
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.ShortcutKey
+import io.github.werlang.whistl.domain.TerminalGrid
+import io.github.werlang.whistl.domain.TerminalGridMetrics
+import io.github.werlang.whistl.domain.TerminalSelection
+import io.github.werlang.whistl.platform.AndroidClipboardWriter
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.keyNameRes
 import io.github.werlang.whistl.ui.agents.AgentMenu
 import io.github.werlang.whistl.ui.agents.AgentMenuSheet
 import io.github.werlang.whistl.ui.agents.AgentModeMenuAction
 import io.github.werlang.whistl.ui.agents.AgentRow
+import io.github.werlang.whistl.ui.machines.ClipboardWriter
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlMono
@@ -150,6 +158,15 @@ const val AGENT_SCREEN_TAG: String = "agent-screen"
 /** The test tag of the terminal output: its lines are separate semantics nodes inside it (phase 7 r6, row 13). */
 const val AGENT_OUTPUT_TAG: String = "agent-output"
 
+/** The test tag of the floating selection action bar shown after a long press on the terminal. */
+const val AGENT_SELECTION_BAR_TAG: String = "agent-selection-bar"
+
+/** The test tag of the Copy action in the terminal selection bar. */
+const val AGENT_SELECTION_COPY_TAG: String = "agent-selection-copy"
+
+/** The test tag of the Cancel action in the terminal selection bar. */
+const val AGENT_SELECTION_CANCEL_TAG: String = "agent-selection-cancel"
+
 /**
  * The Agent screen (SPEC §2.5): a full-height terminal, the status bar, the shortcut keys in Settings order, the text field and
  * Send. Its overflow opens the same action sheet as the Agents list and the Space detail; Close & Remove asks in the sheet,
@@ -157,15 +174,19 @@ const val AGENT_OUTPUT_TAG: String = "agent-output"
  *
  * @param viewModel the screen's state and events.
  * @param onBack called when the screen closes: the back arrow, or the agent was closed and removed.
+ * @param clipboard copies selected terminal text to the system clipboard.
  * @param modifier the modifier for the screen.
  */
 @Composable
 fun AgentScreen(
     viewModel: AgentViewModel,
     onBack: () -> Unit,
+    clipboard: ClipboardWriter? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+    val writer = clipboard ?: remember(context) { AndroidClipboardWriter(context) }
     LaunchedEffect(state.closed) {
         if (state.closed) onBack()
     }
@@ -189,6 +210,8 @@ fun AgentScreen(
         onShowLimits = viewModel::onShowLimits,
         onReconnect = viewModel::onReconnect,
         onPaneSize = viewModel::onPaneSize,
+        onTerminalClick = viewModel::onTerminalClick,
+        onCopySelection = writer::copy,
         onMode = viewModel::onMode,
         onScreenVisible = viewModel::onScreenVisible,
         onLifecycleStarted = viewModel::onLifecycleStarted,
@@ -223,6 +246,9 @@ fun AgentContent(
     onShowLimits: () -> Unit = {},
     onReconnect: () -> Unit = {},
     onPaneSize: (Int, Int) -> Unit = { _, _ -> },
+    onTerminalClick: (Int, Int) -> Unit = { _, _ -> },
+    onTerminalTap: () -> Unit = {},
+    onCopySelection: (String) -> Unit = {},
     onMode: (AgentViewMode) -> Unit = {},
     onScreenVisible: (Boolean) -> Unit = {},
     onLifecycleStarted: (Boolean) -> Unit = {},
@@ -267,7 +293,12 @@ fun AgentContent(
                 state = state,
                 onPaneSize = onPaneSize,
                 onPage = { forward -> onKey(if (forward) ShortcutKey.PG_DN else ShortcutKey.PG_UP) },
-                onTap = { keyboardRequest++ },
+                onTap = {
+                    keyboardRequest++
+                    onTerminalTap()
+                },
+                onTerminalClick = onTerminalClick,
+                onCopySelection = onCopySelection,
                 scroll = terminalScroll,
                 followsBottom = terminalFollowsBottom,
                 onFollowsBottomChange = { terminalFollowsBottom = it },
@@ -603,6 +634,8 @@ private fun TerminalOutput(
     onPaneSize: (Int, Int) -> Unit,
     onPage: (forward: Boolean) -> Unit,
     onTap: () -> Unit = {},
+    onTerminalClick: (Int, Int) -> Unit = { _, _ -> },
+    onCopySelection: (String) -> Unit = {},
     scroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
     followsBottom: Boolean = true,
     onFollowsBottomChange: (Boolean) -> Unit = {},
@@ -627,6 +660,13 @@ private fun TerminalOutput(
     val padding = with(density) { TERMINAL_PADDING.toPx() }
     var pane by remember { mutableStateOf(IntSize.Zero) }
     val frame = state.frame
+    var selection by remember { mutableStateOf<TerminalSelection?>(null) }
+    val currentFrame by rememberUpdatedState(frame)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnTerminalClick by rememberUpdatedState(onTerminalClick)
+    val currentOnPage by rememberUpdatedState(onPage)
+    val selectionColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
     // Follow the output only while the user is at the bottom: a TUI emits frames constantly (cursor, spinner), and
     // scrolling up used to be undone by the next one (0.5.5). The flag is hoisted, so a trip through Chat comes back to
     // the same reading position instead of jumping to the bottom.
@@ -657,57 +697,226 @@ private fun TerminalOutput(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(tokens.terminal)
-            .onSizeChanged { pane = it }
-            // The tag and the description sit on the viewport, before the scroll and the inner padding, so the
-            // semantics bounds are the same rectangle onSizeChanged reports to the core. The lines keep their own
-            // nodes inside the scroll container; only this outer node is the pane.
-            .testTag(AGENT_OUTPUT_TAG)
-            .semantics { contentDescription = description }
-            .verticalScroll(scroll)
-            // A frame with no history is a full-screen program: nothing is kept above its screen, so a drag pages the
-            // program itself instead of a pane that has nothing to move (0.5.7). The signal is [TerminalFrame.screenStart],
-            // not the scroll range: a pane whose size lags the program's rows can have a range while the program repaints
-            // over it, and Claude Code showed exactly that — the drag scrolled nothing and looked dead (0.7.2).
-            .pointerInput(frame.hasHistory, frame.lines.size) {
-                if (frame.hasHistory) return@pointerInput
-                var carried = 0f
-                val step = SCROLL_PAGE_STEP.toPx()
-                detectVerticalDragGestures { change, delta ->
-                    // The pane consumes the drag, so the scroll that has nothing to move never fights it.
-                    change.consume()
-                    carried += delta
-                    while (carried <= -step) {
-                        carried += step
-                        onPage(true)
+            .background(tokens.terminal),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { pane = it }
+                // The tag and the description sit on the viewport, before the scroll and the inner padding, so the
+                // semantics bounds are the same rectangle onSizeChanged reports to the core and each line stays a direct
+                // semantics child of this container (phase 7 r6, row 13).
+                .testTag(AGENT_OUTPUT_TAG)
+                .semantics { contentDescription = description }
+                .verticalScroll(scroll)
+                // Unified terminal gesture handler:
+                // - Short tap: if selection is open, cancels selection without clicking the program; otherwise asks for
+                //   the keyboard and, when mouse tracking is active, sends a 1-based primary click.
+                // - Vertical drag before long press: pages full-screen programs (no history), or lets verticalScroll run.
+                // - Long press: anchors cell selection without clicking, extends on drag, keeps selection until Copy/Cancel.
+                .pointerInput(metrics, padding) {
+                    val step = SCROLL_PAGE_STEP.toPx()
+                    val slop = viewConfiguration.touchSlop
+                    val longPressMs = viewConfiguration.longPressTimeoutMillis
+                    val gridMetrics = TerminalGridMetrics(
+                        cellWidth = metrics.cellWidth,
+                        lineHeight = metrics.lineHeight,
+                        paddingPx = padding,
+                    )
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = down.position
+                        var movedPastSlop = false
+                        var released = false
+                        var dragChange = down
+                        val outcome = withTimeoutOrNull(longPressMs) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    released = true
+                                    break
+                                }
+                                if ((change.position - downPos).getDistance() > slop) {
+                                    movedPastSlop = true
+                                    dragChange = change
+                                    break
+                                }
+                            }
+                            Unit
+                        }
+                        val frameNow = currentFrame
+                        val selectionNow = currentSelection
+                        if (released) {
+                            if (selectionNow != null) {
+                                // A tap while selection is active clears selection and never clicks the program.
+                                selection = null
+                            } else {
+                                currentOnTap()
+                                if (frameNow.mouseTrackingMode != MouseTrackingMode.None) {
+                                    // Inside verticalScroll, downPos.y already includes scroll.value.
+                                    val point = TerminalGrid.hitTestProgramGrid(
+                                        x = downPos.x,
+                                        y = downPos.y,
+                                        scrollOffsetY = 0f,
+                                        metrics = gridMetrics,
+                                        frame = frameNow,
+                                    )
+                                    if (point != null) {
+                                        currentOnTerminalClick(point.col, point.row)
+                                    }
+                                }
+                            }
+                        } else if (movedPastSlop) {
+                            // A frame with no history is a full-screen program: drag pages it instead of scrolling nothing (0.7.2).
+                            if (!frameNow.hasHistory && selectionNow == null) {
+                                val initialDy = dragChange.position.y - downPos.y
+                                var carried = when {
+                                    initialDy > slop -> initialDy - slop
+                                    initialDy < -slop -> initialDy + slop
+                                    else -> 0f
+                                }
+                                dragChange.consume()
+                                while (carried <= -step) {
+                                    carried += step
+                                    currentOnPage(true)
+                                }
+                                while (carried >= step) {
+                                    carried -= step
+                                    currentOnPage(false)
+                                }
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    val dy = change.positionChange().y
+                                    change.consume()
+                                    carried += dy
+                                    while (carried <= -step) {
+                                        carried += step
+                                        currentOnPage(true)
+                                    }
+                                    while (carried >= step) {
+                                        carried -= step
+                                        currentOnPage(false)
+                                    }
+                                }
+                            }
+                        } else if (outcome == null) {
+                            val anchor = TerminalGrid.hitTestCell(
+                                x = downPos.x,
+                                y = downPos.y,
+                                scrollOffsetY = 0f,
+                                metrics = gridMetrics,
+                                frame = frameNow,
+                            )
+                            if (anchor != null) {
+                                selection = TerminalSelection(anchor, anchor)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    val focus = TerminalGrid.clampCell(
+                                        x = change.position.x,
+                                        y = change.position.y,
+                                        scrollOffsetY = 0f,
+                                        metrics = gridMetrics,
+                                        frame = currentFrame,
+                                    )
+                                    if (focus != null) {
+                                        selection = TerminalSelection(anchor, focus)
+                                    }
+                                    if (!change.pressed) break
+                                }
+                            }
+                        }
                     }
-                    while (carried >= step) {
-                        carried -= step
-                        onPage(false)
+                }
+                .padding(TERMINAL_PADDING),
+        ) {
+            Canvas(Modifier.fillMaxWidth().height(contentHeightDp)) {
+                val top = scroll.value.toFloat() - padding
+                val bottom = top + pane.height
+                val activeSelection = selection
+                frame.lines.forEachIndexed { index, line ->
+                    val y = index * metrics.lineHeight
+                    if (y + metrics.lineHeight < top || y > bottom) return@forEachIndexed
+                    line.forEach { run ->
+                        drawRun(run, y, metrics, layouts, charLayouts, measurer, style, tokens.terminal)
+                    }
+                    activeSelection?.columnsOn(index, frame.cols)?.let { range ->
+                        drawRect(
+                            color = selectionColor,
+                            topLeft = Offset(range.first * metrics.cellWidth, y),
+                            size = Size((range.last - range.first + 1) * metrics.cellWidth, metrics.lineHeight),
+                        )
                     }
                 }
             }
-            .padding(TERMINAL_PADDING),
-    ) {
-        Canvas(Modifier.fillMaxWidth().height(contentHeightDp)) {
-            val top = scroll.value.toFloat() - padding
-            val bottom = top + pane.height
-            frame.lines.forEachIndexed { index, line ->
-                val y = index * metrics.lineHeight
-                if (y + metrics.lineHeight < top || y > bottom) return@forEachIndexed
-                line.forEach { run ->
-                    drawRun(run, y, metrics, layouts, charLayouts, measurer, style, tokens.terminal)
+            Column(Modifier.fillMaxWidth()) {
+                frame.lines.forEach { line ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(lineHeightDp)
+                            .semantics { text = AnnotatedString(line.joinToString("") { it.text }) },
+                    )
                 }
             }
         }
-        Column(Modifier.fillMaxWidth()) {
-            frame.lines.forEach { line ->
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(lineHeightDp)
-                        .semantics { text = AnnotatedString(line.joinToString("") { it.text }) },
-                )
+        val activeSelection = selection
+        if (activeSelection != null) {
+            TerminalSelectionBar(
+                onCopy = {
+                    val text = activeSelection.extractText(frame)
+                    onCopySelection(text)
+                    selection = null
+                },
+                onCancel = { selection = null },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Floating Copy / Cancel bar shown over the terminal viewport while a long-press selection is active (SPEC §2.5).
+ */
+@Composable
+private fun TerminalSelectionBar(
+    onCopy: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.testTag(AGENT_SELECTION_BAR_TAG),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onCopy,
+                modifier = Modifier
+                    .heightIn(min = MinTouchTarget)
+                    .testTag(AGENT_SELECTION_COPY_TAG),
+            ) {
+                Text(stringResource(R.string.agent_selection_copy))
+            }
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .heightIn(min = MinTouchTarget)
+                    .testTag(AGENT_SELECTION_CANCEL_TAG),
+            ) {
+                Text(stringResource(R.string.common_cancel))
             }
         }
     }

@@ -199,7 +199,15 @@ and the label **New agent**.
    text, or a paste or IME commit of more than one character, inserts and keeps Ctrl armed (phase 7 r9, user
    decision). Send never applies Ctrl: the text goes out plainly and clears the latch (phase 7 r5 amendment U3).
    The key bar and the terminal-only gestures belong to Terminal; the composer is shared, and both surfaces show it
-   (Send goes through `terminal.send`; a long press presses the text as keys).
+   (Send goes through `terminal.send`; a long press presses the text as keys). Tapping the terminal viewport asks for
+   the keyboard and, when the program enabled mouse tracking (`mouseTrackingMode != None`), maps the touch with the
+   canvas cell metrics to 1-based program grid coordinates and writes a primary press+release over the attached stream's
+   DATA channel (SGR `CSI < 0 ; col ; row M`/`m` when DECSET 1006 is on, otherwise classic `CSI M` with coordinates
+   clamped at 223); with `None`, or outside the active grid, no bytes are sent. Holding (~500 ms) on the terminal never
+   clicks: it anchors a cell selection (including when mouse tracking is `None`), extends on drag, draws a highlight on
+   the grid, and shows a floating Copy / Cancel bar that copies exact line text (trimming trailing padding and keeping
+   wide glyphs once) via `AndroidClipboardWriter`. While selection is active, a tap clears it without clicking the
+   program.
    **Chat** shows the harness's own transcript, never a parse of the terminal screen, when a registered harness
    adapter recognises the agent (Claude Code, Codex, OpenCode and Antigravity). It shows the user turns,
    the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the

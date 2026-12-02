@@ -500,6 +500,8 @@ private fun AgentsRoute(
 @Composable
 private fun AgentRoute(machineId: String, address: String, onBack: () -> Unit) {
     val container = LocalAppContainer.current
+    val context = LocalContext.current
+    val clipboard = remember(context) { AndroidClipboardWriter(context) }
     val model: AgentViewModel = viewModel(
         key = Routes.agent(machineId, address),
         factory = viewModelFactory {
@@ -518,7 +520,7 @@ private fun AgentRoute(machineId: String, address: String, onBack: () -> Unit) {
             }
         },
     )
-    AgentScreen(viewModel = model, onBack = onBack, modifier = Modifier.fillMaxSize())
+    AgentScreen(viewModel = model, onBack = onBack, clipboard = clipboard, modifier = Modifier.fillMaxSize())
 }
 
 /**

@@ -34,6 +34,7 @@ import io.github.werlang.whistl.domain.Keystrokes
 import io.github.werlang.whistl.domain.KeyAction
 import io.github.werlang.whistl.domain.ShortcutKey
 import io.github.werlang.whistl.domain.TerminalFrame
+import io.github.werlang.whistl.domain.TerminalMouse
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.domain.action
 import io.github.werlang.whistl.domain.ctrlCombination
@@ -513,6 +514,26 @@ class AgentViewModel(
     fun onPaneSize(cols: Int, rows: Int) {
         paneSize = cols to rows
         handle.value?.resize(cols, rows)
+    }
+
+    /**
+     * Sends a primary mouse click at 1-based ([col], [row]) when the program enabled mouse tracking and input is allowed
+     * (SPEC §2.5). Writes nothing when [io.github.werlang.whistl.domain.MouseTrackingMode.None] is active.
+     */
+    fun onTerminalClick(col: Int, row: Int) {
+        val current = state.value
+        if (!current.canType) return
+        val bytes = TerminalMouse.encodePrimaryClick(
+            col = col,
+            row = row,
+            mode = current.frame.mouseTrackingMode,
+            sgr = current.frame.sgrMouseModeEnabled,
+        )
+        if (bytes.isEmpty()) return
+        clearSessionNotice()
+        viewModelScope.launch {
+            handle.value?.write(bytes)
+        }
     }
 
     /**
