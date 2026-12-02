@@ -204,10 +204,10 @@ and the label **New agent**.
    canvas cell metrics to 1-based program grid coordinates and writes a primary press+release over the attached stream's
    DATA channel (SGR `CSI < 0 ; col ; row M`/`m` when DECSET 1006 is on, otherwise classic `CSI M` with coordinates
    clamped at 223); with `None`, or outside the active grid, no bytes are sent. Holding (~500 ms) on the terminal never
-   clicks: it anchors a cell selection (including when mouse tracking is `None`), extends on drag, draws a highlight on
-   the grid, and shows a floating Copy / Cancel bar that copies exact line text (trimming trailing padding and keeping
-   wide glyphs once) via `AndroidClipboardWriter`. While selection is active, a tap clears it without clicking the
-   program.
+   clicks: it anchors a cell selection on a frozen snapshot of the current frame (including when mouse tracking is
+   `None`), extends on drag, draws a highlight on the grid, and shows a floating Copy / Cancel bar that copies exact
+   line text (trimming trailing padding and keeping wide glyphs once) via `AndroidClipboardWriter` before resuming live
+   output. While selection is active, a tap clears it without clicking the program.
    **Chat** shows the harness's own transcript, never a parse of the terminal screen, when a registered harness
    adapter recognises the agent (Claude Code, Codex, OpenCode and Antigravity). It shows the user turns,
    the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the

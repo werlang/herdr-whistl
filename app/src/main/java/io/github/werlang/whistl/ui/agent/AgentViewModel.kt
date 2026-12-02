@@ -517,12 +517,14 @@ class AgentViewModel(
     }
 
     /**
-     * Sends a primary mouse click at 1-based ([col], [row]) when the program enabled mouse tracking and input is allowed
-     * (SPEC §2.5). Writes nothing when [io.github.werlang.whistl.domain.MouseTrackingMode.None] is active.
+     * Sends a primary mouse click at 1-based ([col], [row]) when the Terminal surface is active, the program enabled
+     * mouse tracking, coordinates are inside the active grid, and input is allowed (SPEC §2.5). Writes nothing when
+     * [io.github.werlang.whistl.domain.MouseTrackingMode.None] is active or while in Chat mode.
      */
     fun onTerminalClick(col: Int, row: Int) {
         val current = state.value
-        if (!current.canType) return
+        if (!current.canType || current.mode != AgentViewMode.Terminal) return
+        if (col !in 1..current.frame.cols || row !in 1..current.frame.rows) return
         val bytes = TerminalMouse.encodePrimaryClick(
             col = col,
             row = row,

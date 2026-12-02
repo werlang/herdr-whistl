@@ -193,4 +193,33 @@ class TerminalInteractionTest {
         )
         assertEquals("中😀", wideEdge.extractText(frame))
     }
+
+    @Test
+    fun selectionExtractTextHandlesEmptyLinesInvertedDragAndSurrogatePairRuns() {
+        val frame = TerminalFrame(
+            lines = listOf(
+                listOf(CellRun("first", col = 0, cells = 5)),
+                emptyList(),
+                listOf(CellRun("a\uD835\uDC4Eb", col = 0, cells = 3)),
+            ),
+            screenStart = 0,
+            cursorLine = -1,
+            cols = 10,
+            rows = 3,
+        )
+
+        // Inverted selection (dragging up and left) crossing an empty line.
+        val inverted = TerminalSelection(
+            anchor = TerminalCellPos(line = 2, col = 1),
+            focus = TerminalCellPos(line = 0, col = 2),
+        )
+        assertEquals("rst\n\na\uD835\uDC4E", inverted.extractText(frame))
+
+        // Single-cell selection inside a multi-cell run containing a 1-cell surrogate pair must slice only that cell.
+        val singleCell = TerminalSelection(
+            anchor = TerminalCellPos(line = 2, col = 0),
+            focus = TerminalCellPos(line = 2, col = 0),
+        )
+        assertEquals("a", singleCell.extractText(frame))
+    }
 }

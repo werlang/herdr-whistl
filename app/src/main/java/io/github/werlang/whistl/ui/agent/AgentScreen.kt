@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -132,6 +133,7 @@ import io.github.werlang.whistl.domain.CellStyle
 import io.github.werlang.whistl.domain.MouseTrackingMode
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.ShortcutKey
+import io.github.werlang.whistl.domain.TerminalFrame
 import io.github.werlang.whistl.domain.TerminalGrid
 import io.github.werlang.whistl.domain.TerminalGridMetrics
 import io.github.werlang.whistl.domain.TerminalSelection
@@ -618,6 +620,12 @@ private const val RESIZE_SETTLE_MS: Long = 150L
 /** The size of one terminal cell in pixels, and the height of a line. */
 private class CellMetrics(val cellWidth: Float, val lineHeight: Float)
 
+/** An active cell selection paired with the frozen frame snapshot it was anchored on, so live output cannot change copied text. */
+private data class ActiveSelection(
+    val selection: TerminalSelection,
+    val frame: TerminalFrame,
+)
+
 /**
  * The terminal (SPEC §2.5): the emulator's cells drawn on a Canvas, in monospace, on the always-dark terminal colour, scrolled to the
  * last line. Each line also carries its text as a node of its own, so a screen reader moves line by line (phase 7 r6, row 13). The
@@ -660,9 +668,10 @@ private fun TerminalOutput(
     val padding = with(density) { TERMINAL_PADDING.toPx() }
     var pane by remember { mutableStateOf(IntSize.Zero) }
     val frame = state.frame
-    var selection by remember { mutableStateOf<TerminalSelection?>(null) }
-    val currentFrame by rememberUpdatedState(frame)
-    val currentSelection by rememberUpdatedState(selection)
+    var activeSelection by remember { mutableStateOf<ActiveSelection?>(null) }
+    val displayFrame = activeSelection?.frame ?: frame
+    val currentDisplayFrame by rememberUpdatedState(displayFrame)
+    val currentSelection by rememberUpdatedState(activeSelection)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnTerminalClick by rememberUpdatedState(onTerminalClick)
     val currentOnPage by rememberUpdatedState(onPage)
@@ -674,8 +683,8 @@ private fun TerminalOutput(
         val slop = with(density) { 8.dp.toPx() }
         onFollowsBottomChange(scroll.value >= scroll.maxValue - slop)
     }
-    LaunchedEffect(frame) {
-        if (followsBottom) scroll.scrollTo(scroll.maxValue)
+    LaunchedEffect(frame, activeSelection) {
+        if (followsBottom && activeSelection == null) scroll.scrollTo(scroll.maxValue)
     }
     val cols = ((pane.width - 2 * padding) / metrics.cellWidth).toInt().coerceAtLeast(1)
     val rows = ((pane.height - 2 * padding) / metrics.lineHeight).toInt().coerceAtLeast(1)
@@ -689,11 +698,11 @@ private fun TerminalOutput(
     }
     // The layouts of the runs: a run is measured once while it is on the screen or in the history (its object is kept by the emulator).
     if (layouts.size > LAYOUT_CACHE_LIMIT) layouts.clear()
-    frame.lines.forEach { line ->
+    displayFrame.lines.forEach { line ->
         line.forEach { run -> layouts.getOrPut(run) { measurer.measure(AnnotatedString(run.text), runStyle(run.style, style), softWrap = false) } }
     }
     val lineHeightDp = with(density) { metrics.lineHeight.toDp() }
-    val contentHeightDp = lineHeightDp * frame.lines.size
+    val contentHeightDp = lineHeightDp * displayFrame.lines.size
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -733,8 +742,14 @@ private fun TerminalOutput(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) {
+                                if (change == null || change.isConsumed) {
+                                    break
+                                }
+                                if (change.changedToUp()) {
                                     released = true
+                                    break
+                                }
+                                if (!change.pressed) {
                                     break
                                 }
                                 if ((change.position - downPos).getDistance() > slop) {
@@ -745,12 +760,12 @@ private fun TerminalOutput(
                             }
                             Unit
                         }
-                        val frameNow = currentFrame
+                        val frameNow = currentDisplayFrame
                         val selectionNow = currentSelection
                         if (released) {
                             if (selectionNow != null) {
                                 // A tap while selection is active clears selection and never clicks the program.
-                                selection = null
+                                activeSelection = null
                             } else {
                                 currentOnTap()
                                 if (frameNow.mouseTrackingMode != MouseTrackingMode.None) {
@@ -811,7 +826,8 @@ private fun TerminalOutput(
                                 frame = frameNow,
                             )
                             if (anchor != null) {
-                                selection = TerminalSelection(anchor, anchor)
+                                var lastFocus = anchor
+                                activeSelection = ActiveSelection(TerminalSelection(anchor, anchor), frameNow)
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -821,10 +837,11 @@ private fun TerminalOutput(
                                         y = change.position.y,
                                         scrollOffsetY = 0f,
                                         metrics = gridMetrics,
-                                        frame = currentFrame,
+                                        frame = frameNow,
                                     )
-                                    if (focus != null) {
-                                        selection = TerminalSelection(anchor, focus)
+                                    if (focus != null && focus != lastFocus) {
+                                        lastFocus = focus
+                                        activeSelection = ActiveSelection(TerminalSelection(anchor, focus), frameNow)
                                     }
                                     if (!change.pressed) break
                                 }
@@ -837,14 +854,14 @@ private fun TerminalOutput(
             Canvas(Modifier.fillMaxWidth().height(contentHeightDp)) {
                 val top = scroll.value.toFloat() - padding
                 val bottom = top + pane.height
-                val activeSelection = selection
-                frame.lines.forEachIndexed { index, line ->
+                val currentSelectionRange = activeSelection?.selection
+                displayFrame.lines.forEachIndexed { index, line ->
                     val y = index * metrics.lineHeight
                     if (y + metrics.lineHeight < top || y > bottom) return@forEachIndexed
                     line.forEach { run ->
                         drawRun(run, y, metrics, layouts, charLayouts, measurer, style, tokens.terminal)
                     }
-                    activeSelection?.columnsOn(index, frame.cols)?.let { range ->
+                    currentSelectionRange?.columnsOn(index, displayFrame.cols)?.let { range ->
                         drawRect(
                             color = selectionColor,
                             topLeft = Offset(range.first * metrics.cellWidth, y),
@@ -854,7 +871,7 @@ private fun TerminalOutput(
                 }
             }
             Column(Modifier.fillMaxWidth()) {
-                frame.lines.forEach { line ->
+                displayFrame.lines.forEach { line ->
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -864,15 +881,15 @@ private fun TerminalOutput(
                 }
             }
         }
-        val activeSelection = selection
-        if (activeSelection != null) {
+        val currentActiveSelection = activeSelection
+        if (currentActiveSelection != null) {
             TerminalSelectionBar(
                 onCopy = {
-                    val text = activeSelection.extractText(frame)
+                    val text = currentActiveSelection.selection.extractText(currentActiveSelection.frame)
                     onCopySelection(text)
-                    selection = null
+                    activeSelection = null
                 },
-                onCancel = { selection = null },
+                onCancel = { activeSelection = null },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp),

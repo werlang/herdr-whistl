@@ -162,4 +162,24 @@ class AgentViewModelMouseTest {
         runCurrent()
         assertTrue("Expected no bytes written while offline", handle.writes.isEmpty())
     }
+
+    @Test
+    fun clickInChatModeWritesZeroBytes() = runTest {
+        val (vm, handle) = openWithFrame(frame(MouseTrackingMode.Click, sgr = true))
+        vm.onMode(AgentViewMode.Chat)
+        runCurrent()
+        vm.onTerminalClick(5, 3)
+        runCurrent()
+        assertTrue("Expected no bytes written while in Chat mode", handle.writes.isEmpty())
+    }
+
+    @Test
+    fun clickOutsideFrameGridWritesZeroBytes() = runTest {
+        val (vm, handle) = openWithFrame(frame(MouseTrackingMode.Click, sgr = true))
+        vm.onTerminalClick(81, 3)
+        vm.onTerminalClick(5, 11)
+        vm.onTerminalClick(0, 1)
+        runCurrent()
+        assertTrue("Expected no bytes written for out-of-grid coordinates", handle.writes.isEmpty())
+    }
 }

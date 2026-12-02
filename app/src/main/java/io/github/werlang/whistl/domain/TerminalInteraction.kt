@@ -233,9 +233,14 @@ data class TerminalSelection(
             }
             val clipStart = maxOf(runStart, range.first)
             val clipEnd = minOf(runEnd, range.last)
-            val isSingleWideGlyph = run.cells > 1 && run.text.codePointCount(0, run.text.length) == 1
+            val codePoints = run.text.codePointCount(0, run.text.length)
+            val isSingleWideGlyph = run.cells > 1 && codePoints == 1
             if (!isSingleWideGlyph && run.text.length == run.cells) {
                 sb.append(run.text, clipStart - runStart, clipEnd - runStart + 1)
+            } else if (!isSingleWideGlyph && codePoints == run.cells) {
+                val startOffset = run.text.offsetByCodePoints(0, clipStart - runStart)
+                val endOffset = run.text.offsetByCodePoints(0, clipEnd - runStart + 1)
+                sb.append(run.text, startOffset, endOffset)
             } else {
                 // Wide character (cells == 2, single glyph including surrogate pairs) or multi-code-unit cell: emit once.
                 sb.append(run.text)

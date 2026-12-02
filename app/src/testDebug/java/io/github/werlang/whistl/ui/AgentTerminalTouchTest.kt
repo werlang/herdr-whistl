@@ -4,6 +4,9 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
@@ -296,5 +299,112 @@ class AgentTerminalTouchTest {
         val clipboard = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
         assertEquals("shell", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         assertTrue(clicks.isEmpty())
+    }
+
+    @Test
+    fun cancelledTouchDoesNotFireClickOrTap() {
+        var taps = 0
+        val clicks = mutableListOf<Pair<Int, Int>>()
+        val frame = TerminalFrame(
+            lines = listOf(listOf(CellRun("0123456789", col = 0, cells = 10))),
+            screenStart = 0,
+            cursorLine = -1,
+            cols = 10,
+            rows = 1,
+            mouseTrackingMode = MouseTrackingMode.Click,
+            sgrMouseModeEnabled = true,
+        )
+        val (cw, lh, pad) = setTerminalContent(frame, onTap = { taps++ }, onClick = { c, r -> clicks += c to r })
+
+        val tapOffset = Offset(pad.get() + 2.5f * cw.get(), pad.get() + 0.5f * lh.get())
+        composeRule.onNodeWithTag(AGENT_OUTPUT_TAG, useUnmergedTree = true).performTouchInput {
+            down(tapOffset)
+            advanceEventTime(50)
+            cancel()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals("Cancelled touch must not fire onTap", 0, taps)
+        assertTrue("Cancelled touch must not send mouse click", clicks.isEmpty())
+    }
+
+    @Test
+    fun frameUpdateDuringActiveSelectionDoesNotChangeCopiedText() {
+        val cellWidth = AtomicReference(0f)
+        val lineHeight = AtomicReference(0f)
+        val paddingPx = AtomicReference(0f)
+        val context = RuntimeEnvironment.getApplication()
+        val clipboard = AndroidClipboardWriter(context)
+        var liveFrame by mutableStateOf(
+            TerminalFrame(
+                lines = listOf(listOf(CellRun("original text", col = 0, cells = 13))),
+                screenStart = 0,
+                cursorLine = -1,
+                cols = 20,
+                rows = 1,
+                mouseTrackingMode = MouseTrackingMode.None,
+            ),
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(density = 3f, fontScale = 1f)) {
+                WhistlTheme(darkTheme = true) {
+                    val density = LocalDensity.current
+                    val measurer = rememberTextMeasurer()
+                    val style = TextStyle(fontFamily = WhistlMono, fontSize = 13.sp)
+                    SideEffect {
+                        val probe = measurer.measure(AnnotatedString("M".repeat(10)), style, softWrap = false).size
+                        cellWidth.set(probe.width / 10f)
+                        lineHeight.set(probe.height.toFloat())
+                        paddingPx.set(with(density) { 12.dp.toPx() })
+                    }
+                    AgentContent(
+                        state = uiState(liveFrame),
+                        onBack = {},
+                        onKey = {},
+                        onInputChange = {},
+                        onSend = {},
+                        onSendKeys = {},
+                        onOpenMenu = {},
+                        onCloseMenu = {},
+                        onInterrupt = {},
+                        onAskClose = {},
+                        onCancelClose = {},
+                        onConfirmClose = {},
+                        onCopySelection = clipboard::copy,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val start = Offset(paddingPx.get() + 0.5f * cellWidth.get(), paddingPx.get() + 0.5f * lineHeight.get())
+        val end = Offset(paddingPx.get() + 7.5f * cellWidth.get(), paddingPx.get() + 0.5f * lineHeight.get())
+        composeRule.onNodeWithTag(AGENT_OUTPUT_TAG, useUnmergedTree = true).performTouchInput {
+            down(start)
+            advanceEventTime(700)
+            moveTo(end)
+            advanceEventTime(50)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        // Program overwrites the terminal line while selection is still open.
+        liveFrame = TerminalFrame(
+            lines = listOf(listOf(CellRun("mutated! text", col = 0, cells = 13))),
+            screenStart = 0,
+            cursorLine = -1,
+            cols = 20,
+            rows = 1,
+            mouseTrackingMode = MouseTrackingMode.None,
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(AGENT_SELECTION_COPY_TAG).performClick()
+        composeRule.waitForIdle()
+
+        val manager = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
+        assertEquals("original", manager.primaryClip?.getItemAt(0)?.text?.toString())
     }
 }
