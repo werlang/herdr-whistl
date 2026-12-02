@@ -895,6 +895,11 @@ private class FakeTerminalHandle(
         return TerminalAction.Done
     }
 
+    override suspend fun write(bytes: ByteArray): TerminalAction {
+        gate()?.let { return it }
+        return TerminalAction.Done
+    }
+
     override suspend fun interrupt(): TerminalAction {
         gate()?.let { return it }
         state.append(address, "^C")

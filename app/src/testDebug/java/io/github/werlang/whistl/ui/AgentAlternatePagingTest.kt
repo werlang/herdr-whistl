@@ -79,6 +79,8 @@ class AgentAlternatePagingTest : ScreenHarness() {
             return TerminalAction.Done
         }
 
+        override suspend fun write(bytes: ByteArray): TerminalAction = TerminalAction.Done
+
         override suspend fun interrupt(): TerminalAction = TerminalAction.Done
 
         override suspend fun stopAndRemove(): TerminalAction = TerminalAction.Done

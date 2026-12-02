@@ -1,5 +1,7 @@
 package io.github.werlang.whistl.core.vt
 
+import io.github.werlang.whistl.domain.MouseTrackingMode
+
 /**
  * The colour of one engine cell, as the engine reports it. Palette colours keep their index, so the screen resolves them from one
  * table ([Xterm256]); a 24-bit colour is already RGB.
@@ -65,6 +67,8 @@ class VtRow(val cells: List<VtCell>)
  * @property alternateScreen whether the program is drawing on the alternate screen (htop, vim, Claude Code). Its main screen
  *   and its scrollback are kept by the engine but are not part of what the program shows: the screen hides them until the
  *   program leaves the alternate screen.
+ * @property mouseTrackingMode the mouse tracking mode the program enabled, or [MouseTrackingMode.None].
+ * @property sgrMouseModeEnabled whether the program enabled SGR extended mouse coordinates (DECSET 1006).
  */
 class VtSnapshot(
     val history: List<VtRow>,
@@ -73,6 +77,8 @@ class VtSnapshot(
     val cursorCol: Int,
     val cursorVisible: Boolean,
     val alternateScreen: Boolean = false,
+    val mouseTrackingMode: MouseTrackingMode = MouseTrackingMode.None,
+    val sgrMouseModeEnabled: Boolean = false,
 )
 
 /**

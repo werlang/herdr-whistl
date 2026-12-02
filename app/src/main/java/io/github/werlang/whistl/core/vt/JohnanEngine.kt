@@ -1,11 +1,13 @@
 package io.github.werlang.whistl.core.vt
 
+import com.johnan.terminal.core.MouseTrackingMode as EmulatorMouseTrackingMode
 import com.johnan.terminal.core.Osc52Policy
 import com.johnan.terminal.core.TerminalCell
 import com.johnan.terminal.core.TerminalColor
 import com.johnan.terminal.core.TerminalConfig
 import com.johnan.terminal.core.TerminalEmulator
 import com.johnan.terminal.core.UnderlineStyle
+import io.github.werlang.whistl.domain.MouseTrackingMode
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -64,7 +66,16 @@ class JohnanEngine(cols: Int, rows: Int, maxScrollback: Int) : VtEngine {
             cursorCol = state.cursorCol,
             cursorVisible = state.cursorVisible,
             alternateScreen = emulator.getScreenBuffer().isUsingAlternateScreen(),
+            mouseTrackingMode = mouseTracking(state.mouseTrackingMode),
+            sgrMouseModeEnabled = state.sgrMouseModeEnabled,
         )
+    }
+
+    private fun mouseTracking(mode: EmulatorMouseTrackingMode): MouseTrackingMode = when (mode) {
+        EmulatorMouseTrackingMode.None -> MouseTrackingMode.None
+        EmulatorMouseTrackingMode.Click -> MouseTrackingMode.Click
+        EmulatorMouseTrackingMode.CellMotion -> MouseTrackingMode.CellMotion
+        EmulatorMouseTrackingMode.AllMotion -> MouseTrackingMode.AllMotion
     }
 
     private fun cell(cell: TerminalCell): VtCell = VtCell(

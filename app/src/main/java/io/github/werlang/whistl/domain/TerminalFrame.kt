@@ -49,6 +49,24 @@ data class CellRun(
 )
 
 /**
+ * Whether the program inside the terminal has requested mouse tracking (DECSET 1000/1002/1003), mirrored from the VT
+ * emulator so the domain and JVM tests stay free of the device-only emulator library.
+ */
+enum class MouseTrackingMode {
+    /** The program did not request mouse events; taps must never inject mouse escape sequences. */
+    None,
+
+    /** Normal tracking (DECSET 1000): button press and release. */
+    Click,
+
+    /** Button-event tracking (DECSET 1002): press, release and motion while pressed. */
+    CellMotion,
+
+    /** Any-event tracking (DECSET 1003): all button and motion events. */
+    AllMotion,
+}
+
+/**
  * The part of a terminal the Agent screen shows (SPEC §2.5): the history kept, then the screen rows. A frame is immutable and
  * is one consistent state of the emulator, so the screen never draws half an update.
  *
@@ -57,6 +75,8 @@ data class CellRun(
  * @property cursorLine the index in [lines] of the cursor's row, or `-1` when the cursor is hidden.
  * @property cols the screen width in cells.
  * @property rows the screen height in cells.
+ * @property mouseTrackingMode the mouse tracking mode the program currently enabled.
+ * @property sgrMouseModeEnabled whether the program enabled SGR extended mouse coordinates (DECSET 1006).
  */
 class TerminalFrame(
     val lines: List<List<CellRun>>,
@@ -64,6 +84,8 @@ class TerminalFrame(
     val cursorLine: Int,
     val cols: Int,
     val rows: Int,
+    val mouseTrackingMode: MouseTrackingMode = MouseTrackingMode.None,
+    val sgrMouseModeEnabled: Boolean = false,
 ) {
     /**
      * Whether the frame holds lines above the screen. A frame without them is a full-screen program drawing over the same
@@ -80,9 +102,17 @@ class TerminalFrame(
             other.screenStart == screenStart &&
             other.cursorLine == cursorLine &&
             other.cols == cols &&
-            other.rows == rows
+            other.rows == rows &&
+            other.mouseTrackingMode == mouseTrackingMode &&
+            other.sgrMouseModeEnabled == sgrMouseModeEnabled
 
-    override fun hashCode(): Int = lines.hashCode() * 31 + screenStart
+    override fun hashCode(): Int {
+        var result = lines.hashCode()
+        result = 31 * result + screenStart
+        result = 31 * result + mouseTrackingMode.hashCode()
+        result = 31 * result + sgrMouseModeEnabled.hashCode()
+        return result
+    }
 
     /** Shows the frame's size and line count, never its text: terminal content is data and stays out of logs. */
     override fun toString(): String = "TerminalFrame(cols=$cols, rows=$rows, lines=${lines.size})"

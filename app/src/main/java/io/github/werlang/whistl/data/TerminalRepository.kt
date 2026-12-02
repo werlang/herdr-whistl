@@ -96,6 +96,15 @@ interface TerminalHandle {
     suspend fun keys(names: List<String>): TerminalAction
 
     /**
+     * Writes raw bytes directly to the attached terminal stream as a DATA frame (SPEC §5.1), for example xterm mouse
+     * sequences. Does not append Enter and does not add a new RPC method.
+     *
+     * @param bytes the raw bytes to write.
+     * @return the outcome.
+     */
+    suspend fun write(bytes: ByteArray): TerminalAction
+
+    /**
      * Sends Ctrl+C (`terminal.interrupt`).
      *
      * @return the outcome.
@@ -197,6 +206,19 @@ class DefaultTerminalRepository(
         override suspend fun keys(names: List<String>): TerminalAction = withClient { client ->
             client.terminalKeys(address, names)
             TerminalAction.Done
+        }
+
+        override suspend fun write(bytes: ByteArray): TerminalAction {
+            if (bytes.isEmpty()) return TerminalAction.Done
+            val live = channel ?: return TerminalAction.Offline
+            return try {
+                live.write(bytes)
+                TerminalAction.Done
+            } catch (e: TransportLost) {
+                TerminalAction.Offline
+            } catch (e: HcException) {
+                TerminalAction.Refused
+            }
         }
 
         override suspend fun interrupt(): TerminalAction = withClient { client ->

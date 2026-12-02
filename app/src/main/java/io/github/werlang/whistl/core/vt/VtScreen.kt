@@ -93,6 +93,8 @@ class VtScreen(cols: Int, rows: Int, private val engine: VtEngine) {
             cursorLine = if (cursorOnScreen) screenStart + snapshot.cursorRow else -1,
             cols = cols,
             rows = rows,
+            mouseTrackingMode = snapshot.mouseTrackingMode,
+            sgrMouseModeEnabled = snapshot.sgrMouseModeEnabled,
         )
     }
 
