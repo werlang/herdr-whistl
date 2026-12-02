@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
+### Added
+
+- **A tap on the terminal is a click at that cell.** A full-screen program that asked for the mouse (`mouseTrackingMode`
+  other than `None`) now receives a press and a release at the tapped column and row, in SGR form when the program
+  enabled it and in the classic `CSI M` encoding otherwise, clamped so the coordinate bytes stay inside a single byte.
+  The cell comes from the same metrics that draw the screen — padding, scroll offset and the alternate screen included —
+  and a program that did not ask for the mouse receives no bytes at all, keeping the tap as a keyboard request.
+- **Hold the terminal to select and copy.** A long press anchors a selection on the cell under the finger, dragging
+  extends it, and a floating bar offers Copy and Cancel; Copy writes the exact text of the screen to the clipboard, with
+  no trailing padding and no duplicated continuation of a wide glyph. The frame is frozen while a selection is open so
+  what is highlighted is what is copied, auto-scroll pauses, and a plain tap closes the selection instead of clicking the
+  program. Selection works even where the program never asked for the mouse.
+
 ## [0.11.1] - 2026-12-01
 
 ### Fixed
