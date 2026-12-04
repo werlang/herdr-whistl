@@ -114,11 +114,25 @@ object AgentEventReducer {
         val updated = when (event.kind) {
             TerminalEventKind.Keep -> current.copy(keep = data.boolean("keep") ?: current.keep)
             TerminalEventKind.Title -> current.copy(title = data.string("title") ?: current.title)
-            TerminalEventKind.Status -> current.copy(
-                status = AgentStatus.fromWire(statusOf(data["status"])),
-                // A status event can carry the object form for the first time; a string/state-only event keeps the app known.
-                agentApp = appOf(data["status"]) ?: current.agentApp,
-            )
+            TerminalEventKind.Status -> {
+                // Accept both nested `{"status": ...}` and flat `{"app": ..., "state": ...}` status event payloads.
+                // An empty event payload leaves the existing status untouched instead of wiping it to null.
+                val hasStatusKey = data.containsKey("status")
+                val raw = when {
+                    hasStatusKey -> data["status"]
+                    data.containsKey("state") -> data
+                    else -> null
+                }
+                if (!hasStatusKey && raw == null) {
+                    current
+                } else {
+                    current.copy(
+                        status = AgentStatus.fromWire(statusOf(raw)),
+                        // A status event can carry the object form for the first time; a string/state-only event keeps the app known.
+                        agentApp = appOf(raw) ?: current.agentApp,
+                    )
+                }
+            }
             TerminalEventKind.Turn -> current.copy(turn = data.long("turn") ?: current.turn)
             TerminalEventKind.Foreground -> current.copy(foreground = foregroundAfter(data, current.foreground))
             TerminalEventKind.Finished -> current.copy(

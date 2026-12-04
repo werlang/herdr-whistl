@@ -33,6 +33,9 @@ enum class AgentStatus(val wire: String) {
          * @param value the status string from hc, or `null` for a plain program.
          * @return the matching status, or `null` for `null` and for unknown values.
          */
-        fun fromWire(value: String?): AgentStatus? = entries.firstOrNull { it.wire == value }
+        fun fromWire(value: String?): AgentStatus? {
+            val normalized = value?.trim()?.lowercase() ?: return null
+            return entries.firstOrNull { it.wire == normalized }
+        }
     }
 }

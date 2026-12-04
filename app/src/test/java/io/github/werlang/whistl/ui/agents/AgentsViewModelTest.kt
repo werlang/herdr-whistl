@@ -5,6 +5,7 @@ import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.FakePins
+import io.github.werlang.whistl.support.Fixtures
 import io.github.werlang.whistl.support.StaticInstalled
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.RepoStack
@@ -26,6 +27,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -479,5 +484,98 @@ class AgentsViewModelTest {
 
         assertTrue(vm.state.value.newAgent!!.enabled)
         assertNull(vm.state.value.newAgent?.block)
+    }
+
+    /**
+     * Builds the list from the recorded `events_snapshot_agent_status.json` fixture plus live `created` and `status`
+     * events (both nested and flat object payloads) covering `working`, `idle`, `blocked`, and an unbound terminal, and
+     * asserts that every chip's count equals the exact number of rows shown when that chip is selected.
+     */
+    @Test
+    fun everyStatusChipCountMatchesItsFilteredRowsFromRealFixtureAndEvents() = runTest {
+        val fixture = Fixtures.load("events_snapshot_agent_status.json")
+        val snapshotTerminals = fixture.response
+            .getValue("result").jsonObject
+            .getValue("terminals").jsonArray
+            .map { it.jsonObject }
+
+        val h = RepoStack(this)
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(350, snapshotTerminals)) }
+        h.addMachine()
+        runCurrent()
+
+        // Fixture already contains `t3s` (live, bound to `sp_306e2132ff10df33`, status = {"app":"claude-code","state":"idle"}).
+        // Add live working, blocked, and unbound terminals via real created + status events.
+        h.pushEvent(
+            eventLine(
+                "created",
+                "t-work",
+                351,
+                terminalJson("t-work", status = null, labels = mapOf("whistl.space" to "sp_306e2132ff10df33")),
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "status",
+                "t-work",
+                352,
+                buildJsonObject {
+                    put("app", "codex")
+                    put("state", "working")
+                },
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "created",
+                "t-block",
+                353,
+                terminalJson("t-block", status = null, labels = mapOf("whistl.space" to "sp_306e2132ff10df33")),
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "status",
+                "t-block",
+                354,
+                buildJsonObject {
+                    put(
+                        "status",
+                        buildJsonObject {
+                            put("app", "claude-code")
+                            put("state", "blocked")
+                        },
+                    )
+                },
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "created",
+                "t-unbound",
+                355,
+                terminalJson("t-unbound", status = "working", labels = emptyMap()),
+            ),
+        )
+        runCurrent()
+
+        val vm = AgentsViewModel(h.agents, h.machines, FakePins(), h.spaces, StaticInstalled())
+        runCurrent()
+
+        val expectedByFilter = mapOf(
+            AgentsFilter.All to 3,
+            AgentsFilter.NeedsYou to 1,
+            AgentsFilter.Working to 1,
+            AgentsFilter.Idle to 1,
+            AgentsFilter.NoSpace to 1,
+        )
+        for (chip in AgentsFilter.entries) {
+            vm.select(chip)
+            runCurrent()
+            val state = vm.state.value
+            val chipCount = state.chips.first { it.filter == chip }.count
+            assertEquals("chip $chip expected count", expectedByFilter.getValue(chip), chipCount)
+            assertEquals("chip $chip count must match visible rows", chipCount, state.rows.size)
+        }
     }
 }

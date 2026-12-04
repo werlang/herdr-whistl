@@ -53,4 +53,32 @@ class AgentStatusEventTest {
         val after = AgentEventReducer.apply(mapOf("t1" to terminal("t1")), statusEvent(data))
         assertEquals(AgentStatus.Done, after.getValue("t1").status)
     }
+
+    /** A flat status event (`{"app": ..., "state": ...}` without a nested `status` key) updates status and app. */
+    @Test
+    fun aFlatStatusObjectUpdatesStatusAndApp() {
+        val data = buildJsonObject {
+            put("app", "codex")
+            put("state", "working")
+        }
+        val after = AgentEventReducer.apply(mapOf("t1" to terminal("t1")), statusEvent(data))
+        assertEquals(AgentStatus.Working, after.getValue("t1").status)
+        assertEquals("codex", after.getValue("t1").agentApp)
+    }
+
+    /** An empty status event does not wipe the existing status. */
+    @Test
+    fun anEmptyStatusEventKeepsExistingStatus() {
+        val existing = terminal("t1").copy(status = AgentStatus.Idle, agentApp = "claude-code")
+        val after = AgentEventReducer.apply(mapOf("t1" to existing), statusEvent(JsonObject(emptyMap())))
+        assertEquals(AgentStatus.Idle, after.getValue("t1").status)
+        assertEquals("claude-code", after.getValue("t1").agentApp)
+    }
+
+    /** Mixed-case or whitespace-padded wire status values normalize cleanly. */
+    @Test
+    fun statusParsingNormalizesCaseAndWhitespace() {
+        assertEquals(AgentStatus.Working, AgentStatus.fromWire(" Working "))
+        assertEquals(AgentStatus.Blocked, AgentStatus.fromWire("BLOCKED"))
+    }
 }
