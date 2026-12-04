@@ -62,7 +62,7 @@ data class ChatMarkdownSpan(
 private val ORDERED_MARKER: Regex = Regex("^(\\d{1,3}\\.)\\s+")
 
 /** ATX heading prefix: 1 to 6 `#` characters followed by whitespace. */
-private val HEADING_PREFIX: Regex = Regex("^(#{1,6})\\s+(.*)$")
+private val HEADING_PREFIX: Regex = Regex("^(#{1,6})\\s+(.*)$") // i18n-ok: markdown heading regex, not user-visible text
 
 /** Maximum list nesting depth applied in layout. */
 private const val MAX_INDENT_LEVEL: Int = 4
