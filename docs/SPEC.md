@@ -451,8 +451,8 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   resume, so a terminal that itself runs `codex exec` is still read. Any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On
   Linux, locate checks `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it
   `@open 1` (the path must still be under the sessions directory); where `/proc/<pid>/fd` is absent (macOS) and `lsof`
-  is installed, it reads the same descriptors from `lsof -a -p <pid> -Fn` with the same rules, and `lsof` never runs
-  when `/proc` answers. Without either, several same-cwd rollouts stay ambiguous. Codex's TUI may write its rollout through a shared
+  is installed, it reads the same descriptors from `lsof -a -n -P -p <pid> -Fn` (no host or port name lookups) with the same rules;
+  `lsof` runs once per locate and never when `/proc` answers. Without either, several same-cwd rollouts stay ambiguous. Codex's TUI may write its rollout through a shared
   app-server daemon, so the foreground process can hold no descriptor of its own and the time/cwd fallback is the only
   path; that fallback must exclude `codex exec` runs to stay unambiguous. Kotlin parses the first line's
   `session_meta.payload` and rejects rollouts with `parent_thread_id` or an object `source` (spawned agents), plus any

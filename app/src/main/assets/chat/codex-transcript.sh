@@ -173,7 +173,8 @@ $rel
 
     # The PID's open descriptors are the strongest hint: the process itself names the rollout it is writing. Linux
     # reads /proc/<pid>/fd; where /proc is absent (macOS) `lsof` names the same descriptors when it is installed.
-    # Elsewhere the exact-cwd/created-time path below is used.
+    # Elsewhere the exact-cwd/created-time path below is used. `-n -P` keep lsof from resolving the agent's many
+    # sockets to host and service names, which costs a DNS round trip each and can stall offline.
     if [ -n "$pid" ] && [ -d "/proc/$pid/fd" ]; then
         for fd in "/proc/$pid/fd/"*; do
             [ "$count" -ge "$limit" ] && break
@@ -187,7 +188,7 @@ $rel
                 n*) open_candidate "${line#n}" ;;
             esac
         done <<EOF
-$(lsof -a -p "$pid" -Fn 2>/dev/null)
+$(lsof -a -n -P -p "$pid" -Fn 2>/dev/null)
 EOF
     fi
 

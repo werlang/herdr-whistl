@@ -419,6 +419,11 @@ class CodexTranscriptScriptTest {
         val frame = locate(pid = NO_PROC_PID, environment = fakeLsof(listOf(childFile, foreign, wanted), marker))
 
         assertTrue("lsof must run when /proc/<pid>/fd is absent", marker.exists())
+        val runs = marker.readLines()
+        assertEquals("lsof runs once per locate", 1, runs.size)
+        val argv = runs.single().split(' ')
+        assertTrue("lsof must not resolve socket host names: $argv", "-n" in argv)
+        assertTrue("lsof must not resolve socket port names: $argv", "-P" in argv)
         val open = frame.candidates.filter { it.openByPid }
         assertEquals(1, open.size)
         assertEquals(uuid, open.single().meta?.sessionId)
@@ -444,7 +449,7 @@ class CodexTranscriptScriptTest {
 
     /**
      * A `PATH` whose first `lsof` prints [paths] in `-Fn` field form for any PID, as macOS lsof does, and touches
-     * [marker] so a test can tell whether the script ran it.
+     * [marker] with one line of arguments per run, so a test can tell whether, how often and how the script ran it.
      */
     private fun fakeLsof(paths: List<File>, marker: File): Map<String, String> {
         val bin = temp.newFolder("fake-lsof-${System.nanoTime()}")
@@ -456,7 +461,7 @@ class CodexTranscriptScriptTest {
         val data = File(bin, "lsof.out")
         data.writeText(lines)
         val tool = File(bin, "lsof")
-        tool.writeText("#!/bin/sh\n: > '${marker.absolutePath}'\ncat '${data.absolutePath}'\n")
+        tool.writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" >> '${marker.absolutePath}'\ncat '${data.absolutePath}'\n")
         tool.setExecutable(true)
         return mapOf("PATH" to bin.absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty())
     }
