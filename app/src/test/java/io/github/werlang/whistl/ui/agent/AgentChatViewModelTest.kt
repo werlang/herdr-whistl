@@ -1199,4 +1199,76 @@ class AgentChatViewModelTest {
         runCurrent()
         assertEquals(listOf(listOf("enter"), listOf("down", "enter")), sentKeys)
     }
+
+    /**
+     * Switching to Chat persists in [io.github.werlang.whistl.data.SettingsStore] so the next opened supported agent
+     * starts in Chat even across ViewModel/repository recreation; an unsupported agent falls back to Terminal without
+     * overwriting the persisted Chat preference.
+     */
+    @Test
+    fun lastChosenModePersistsAcrossAgentsAndUnsupportedFallsBackToTerminal() = chatTest {
+        val store = InMemorySettingsStore()
+        val fake = FakeChat().apply {
+            identity = { terminal ->
+                if (terminal.address == "t-unsupported") {
+                    ChatHarnessIdentity.Unsupported(null)
+                } else {
+                    ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+                }
+            }
+        }
+        val termA = terminalJson("t-a", status = "working", app = "claude-code")
+        val termB = terminalJson("t-b", status = "idle", app = "claude-code")
+        val termUnsupported = terminalJson("t-unsupported", status = null, argv = listOf("zsh"))
+        val h = RepoStack(this)
+        h.core.terminals += listOf(termA, termB, termUnsupported)
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(eventsSnapshot(1, listOf(termA, termB, termUnsupported)))
+        }
+        h.addMachine()
+        runCurrent()
+
+        fun openWithFreshSettings(address: String): AgentViewModel {
+            val freshSettings = io.github.werlang.whistl.data.DefaultSettingsRepository(store)
+            val vm = AgentViewModel(
+                h.terminals,
+                h.agents,
+                h.machines,
+                freshSettings,
+                "m1",
+                address,
+                FakePins(),
+                chat = fake,
+            )
+            agents += vm
+            return vm
+        }
+
+        // Agent A starts in Terminal (default) and switches to Chat.
+        val vmA = openWithFreshSettings("t-a")
+        runCurrent()
+        assertEquals(AgentViewMode.Terminal, vmA.state.value.mode)
+        vmA.onMode(AgentViewMode.Chat)
+        runCurrent()
+        assertEquals(AgentViewMode.Chat, vmA.state.value.mode)
+
+        // Agent B (recreated ViewModel + repository over the same store) opens in Chat.
+        val vmB = openWithFreshSettings("t-b")
+        runCurrent()
+        assertEquals(AgentViewMode.Chat, vmB.state.value.mode)
+
+        // Unsupported agent falls back to Terminal so the shell is never hidden, while keeping Chat saved in the store.
+        val vmUnsupported = openWithFreshSettings("t-unsupported")
+        runCurrent()
+        assertEquals(AgentViewMode.Terminal, vmUnsupported.state.value.mode)
+        assertEquals(
+            AgentViewMode.Chat,
+            io.github.werlang.whistl.data.DefaultSettingsRepository(store).settings.value.agentViewMode,
+        )
+
+        // Opening another supported agent still honours the persisted Chat preference.
+        val vmBAgain = openWithFreshSettings("t-b")
+        runCurrent()
+        assertEquals(AgentViewMode.Chat, vmBAgain.state.value.mode)
+    }
 }

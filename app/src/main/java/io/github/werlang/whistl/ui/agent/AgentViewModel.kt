@@ -250,7 +250,7 @@ class AgentViewModel(
     private val terminals: TerminalRepository,
     agents: AgentsRepository,
     private val machines: MachinesRepository,
-    settings: SettingsRepository,
+    private val settings: SettingsRepository,
     private val machineId: String,
     private val address: String,
     private val pins: PinnedAgents,
@@ -259,8 +259,15 @@ class AgentViewModel(
     private val chat: ChatTranscriptService? = null,
 ) : ViewModel() {
     private val handle = MutableStateFlow<TerminalHandle?>(null)
-    private val interaction = MutableStateFlow(Interaction())
+    private val interaction = MutableStateFlow(
+        Interaction(
+            mode = if (chat == null) AgentViewMode.Terminal else settings.settings.value.agentViewMode,
+        ),
+    )
     private val chatState = MutableStateFlow(ChatUiState())
+
+    /** Whether the user explicitly toggled the mode on this screen (prevents automatic Unsupported fallback). */
+    private var userChoseMode: Boolean = false
 
     /** The open transcript reader, and the foreground PID it was opened for. */
     private var chatReader: ChatTranscriptReader? = null
@@ -489,6 +496,12 @@ class AgentViewModel(
                     is ChatHarnessIdentity.Unsupported -> {
                         if (chatActive) stopChatLoop()
                         showUnsupportedChat(identity.displayName)
+                        // When the saved preference is Chat but this terminal has no transcript, open in Terminal so
+                        // the terminal is never hidden from the user, while keeping the saved Chat preference for the
+                        // next supported agent.
+                        if (!userChoseMode && interaction.value.mode == AgentViewMode.Chat) {
+                            interaction.update { it.copy(mode = AgentViewMode.Terminal) }
+                        }
                     }
                 }
             }
@@ -547,6 +560,8 @@ class AgentViewModel(
      * @param mode the surface to show.
      */
     fun onMode(mode: AgentViewMode) {
+        userChoseMode = true
+        settings.setAgentViewMode(mode)
         if (interaction.value.mode == mode) return
         clearSessionNotice()
         interaction.update { it.copy(mode = mode) }

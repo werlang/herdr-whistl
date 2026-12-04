@@ -43,6 +43,15 @@ enum class ThemeChoice {
     Light,
 }
 
+/** Which surface of the Agent screen opens by default (SPEC §2.5). */
+enum class AgentViewMode(val wire: String) {
+    /** The terminal stream, key bar and gestures. */
+    Terminal("terminal"),
+
+    /** The normalized transcript of a supported harness. */
+    Chat("chat"),
+}
+
 /**
  * Every setting the app persists (SPEC §2).
  *
@@ -58,6 +67,8 @@ data class AppSettings(
     val shortcutBar: List<ShortcutKey>,
     /** Whether an agent that finishes is announced with a notification (0.7.0). */
     val notifyFinished: Boolean = true,
+    /** Last surface chosen on the Agent screen; opens future supported agents in the same mode. */
+    val agentViewMode: AgentViewMode = AgentViewMode.Terminal,
 ) {
     companion object {
         /** The defaults: system language, medium font, dark theme, and the SPEC default shortcut bar. */
@@ -67,6 +78,7 @@ data class AppSettings(
             theme = ThemeChoice.Dark,
             shortcutBar = ShortcutBar.DEFAULT,
             notifyFinished = true,
+            agentViewMode = AgentViewMode.Terminal,
         )
     }
 }
@@ -111,6 +123,9 @@ interface SettingsRepository {
 
     /** @param on whether a finished agent is announced with a notification. */
     fun setNotifyFinished(on: Boolean)
+
+    /** @param mode the last surface chosen on the Agent screen (Terminal or Chat). */
+    fun setAgentViewMode(mode: AgentViewMode)
 
     /**
      * Moves a key one place earlier in the bar.
@@ -179,6 +194,8 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
 
     override fun setNotifyFinished(on: Boolean) = update { it.copy(notifyFinished = on) }
 
+    override fun setAgentViewMode(mode: AgentViewMode) = update { it.copy(agentViewMode = mode) }
+
     override fun moveShortcutUp(key: ShortcutKey): ShortcutResult = applyBar(ShortcutBar.moveUp(bar(), key))
 
     override fun moveShortcutDown(key: ShortcutKey): ShortcutResult = applyBar(ShortcutBar.moveDown(bar(), key))
@@ -211,12 +228,14 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         val theme = store.get(KEY_THEME)?.let { name -> ThemeChoice.entries.firstOrNull { it.name == name } }
         val bar = store.get(KEY_SHORTCUT_BAR)?.let { encoded -> ShortcutBar.parse(decodeBar(encoded)) }
         val notify = store.get(KEY_NOTIFY_FINISHED)?.toBooleanStrictOrNull()
+        val viewMode = store.get(KEY_AGENT_VIEW_MODE)?.let { wire -> AgentViewMode.entries.firstOrNull { it.wire == wire } }
         return AppSettings(
             language = language ?: defaults.language,
             fontSize = font ?: defaults.fontSize,
             theme = theme ?: defaults.theme,
             shortcutBar = bar ?: defaults.shortcutBar,
             notifyFinished = notify ?: defaults.notifyFinished,
+            agentViewMode = viewMode ?: defaults.agentViewMode,
         )
     }
 
@@ -226,6 +245,7 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         store.put(KEY_THEME, settings.theme.name)
         store.put(KEY_SHORTCUT_BAR, settings.shortcutBar.joinToString(",") { it.name })
         store.put(KEY_NOTIFY_FINISHED, settings.notifyFinished.toString())
+        store.put(KEY_AGENT_VIEW_MODE, settings.agentViewMode.wire)
     }
 
     private fun decodeBar(encoded: String): List<String> = encoded.split(',').filter { it.isNotEmpty() }
@@ -236,5 +256,6 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         const val KEY_THEME = "theme"
         const val KEY_SHORTCUT_BAR = "shortcut_bar"
         const val KEY_NOTIFY_FINISHED = "notify_finished"
+        const val KEY_AGENT_VIEW_MODE = "agent_view_mode"
     }
 }

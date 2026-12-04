@@ -4,13 +4,7 @@ import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 
 /** Which surface of the Agent screen is showing. Terminal is the default (SPEC §2.5). */
-enum class AgentViewMode {
-    /** The terminal stream, key bar and gestures. */
-    Terminal,
-
-    /** The normalized transcript of a supported harness. */
-    Chat,
-}
+typealias AgentViewMode = io.github.werlang.whistl.data.AgentViewMode
 
 /**
  * Why the chat cannot show a conversation, or that it can. The values are deliberately distinct: "waiting for metadata"

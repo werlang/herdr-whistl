@@ -23,6 +23,7 @@ class SettingsRepositoryTest {
         assertEquals(FontSize.Medium, s.fontSize)
         assertEquals(ThemeChoice.Dark, s.theme)
         assertEquals(ShortcutBar.DEFAULT, s.shortcutBar)
+        assertEquals(AgentViewMode.Terminal, s.agentViewMode)
     }
 
     /** Each setting is written to the store and read back by a fresh repository over the same store. */
@@ -34,6 +35,7 @@ class SettingsRepositoryTest {
         first.setLanguage(AppLanguage.Portuguese)
         first.setFontSize(FontSize.Large)
         first.setTheme(ThemeChoice.Light)
+        first.setAgentViewMode(AgentViewMode.Chat)
         first.moveShortcutUp(ShortcutKey.ENTER)
         first.removeShortcut(ShortcutKey.TAB)
 
@@ -41,6 +43,7 @@ class SettingsRepositoryTest {
         assertEquals(AppLanguage.Portuguese, reloaded.language)
         assertEquals(FontSize.Large, reloaded.fontSize)
         assertEquals(ThemeChoice.Light, reloaded.theme)
+        assertEquals(AgentViewMode.Chat, reloaded.agentViewMode)
         assertEquals(first.settings.value.shortcutBar, reloaded.shortcutBar)
         assertEquals("pt-BR", AppLanguage.Portuguese.tag)
     }
