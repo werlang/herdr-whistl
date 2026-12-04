@@ -5,6 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-04
+
+### Fixed
+
+- **The Codex chat now finds its own session on macOS.** The session locator only knew `/proc/<pid>/fd`, which does not
+  exist there, so several Codex agents sharing one folder all looked alike and the Chat stayed on "waiting for the agent
+  process to report the session" forever. It now falls back to `lsof -a -n -P -p <pid> -Fn` with the same rules as the
+  `/proc` branch (rollout under the sessions root, spawned children skipped), and `lsof` never runs where `/proc`
+  answers. `-n -P` also keeps it from reverse-resolving each of the agent's sockets, which cost a DNS round trip per
+  locate.
+
 ## [0.12.0] - 2026-12-02
 
 ### Added
