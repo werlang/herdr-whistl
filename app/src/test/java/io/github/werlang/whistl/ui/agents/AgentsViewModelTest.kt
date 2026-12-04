@@ -562,12 +562,13 @@ class AgentsViewModelTest {
         val vm = AgentsViewModel(h.agents, h.machines, FakePins(), h.spaces, StaticInstalled())
         runCurrent()
 
+        // Fixture contains `t3s` (live, bound, idle) and `t40` (live, unbound, plain); plus our 3 created terminals.
         val expectedByFilter = mapOf(
             AgentsFilter.All to 3,
             AgentsFilter.NeedsYou to 1,
             AgentsFilter.Working to 1,
             AgentsFilter.Idle to 1,
-            AgentsFilter.NoSpace to 1,
+            AgentsFilter.NoSpace to 2,
         )
         for (chip in AgentsFilter.entries) {
             vm.select(chip)

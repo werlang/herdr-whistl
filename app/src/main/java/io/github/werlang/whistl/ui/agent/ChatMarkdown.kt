@@ -89,7 +89,7 @@ fun parseChatMarkdown(text: String): List<ChatMarkdownBlock> {
         if (fenceLength > 0) {
             val closingTicks = countLeadingBackticks(trimmedStart)
             if (closingTicks >= fenceLength && trimmedStart.substring(closingTicks).isBlank()) {
-                blocks += ChatMarkdownBlock.Code(codeLines.joinToString("\n"), fenceLanguage)
+                blocks += ChatMarkdownBlock.Code(codeLines.joinToString("\n"), fenceLanguage) // i18n-ok: newline separator for verbatim code block
                 codeLines.clear()
                 fenceLength = 0
                 fenceLanguage = null
@@ -135,7 +135,7 @@ fun parseChatMarkdown(text: String): List<ChatMarkdownBlock> {
     }
 
     if (fenceLength > 0) {
-        blocks += ChatMarkdownBlock.Code(codeLines.joinToString("\n"), fenceLanguage)
+        blocks += ChatMarkdownBlock.Code(codeLines.joinToString("\n"), fenceLanguage) // i18n-ok: newline separator for verbatim code block
     }
     return blocks
 }
