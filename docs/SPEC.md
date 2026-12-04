@@ -387,7 +387,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `docs/event-shapes.md`). `terminal.list`, the events snapshot, a `created` event and the `foreground` event all
   decode it tolerantly; a partial `foreground` event keeps the fields it omits and an explicit `null` clears one.
   `restarted`, `finished` and `lost` clear it, so a stale PID after a restart cannot start a transcript read.
-  The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its Linux descriptor hint,
+  The chat reads the foreground PID, cwd and argv from this object (Codex uses the PID for its descriptor hint,
   the cwd for exact matching and argv for an announced resume; OpenCode uses the exact cwd to constrain matches while
   the dynamic `OC | <title>` names the session; Antigravity uses the PID for its descriptor hint, a process-start resume
   flag in argv and the workspace URI in `conversation_summaries.db` when neither is available); it never polls a separate
@@ -450,7 +450,9 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   when more than 256 potentially recent paths remain; it never guesses past that limit. Exec rollouts stay listed through the PID's own descriptor and an explicit
   resume, so a terminal that itself runs `codex exec` is still read. Any other `cwd`-bearing rollout is kept as a fallback after the exact-cwd ones. On
   Linux, locate checks `/proc/<pid>/fd` for a rollout the terminal's foreground process holds open and marks it
-  `@open 1` (the path must still be under the sessions directory). Codex's TUI may write its rollout through a shared
+  `@open 1` (the path must still be under the sessions directory); where `/proc/<pid>/fd` is absent (macOS) and `lsof`
+  is installed, it reads the same descriptors from `lsof -a -p <pid> -Fn` with the same rules, and `lsof` never runs
+  when `/proc` answers. Without either, several same-cwd rollouts stay ambiguous. Codex's TUI may write its rollout through a shared
   app-server daemon, so the foreground process can hold no descriptor of its own and the time/cwd fallback is the only
   path; that fallback must exclude `codex exec` runs to stay unambiguous. Kotlin parses the first line's
   `session_meta.payload` and rejects rollouts with `parent_thread_id` or an object `source` (spawned agents), plus any

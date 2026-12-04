@@ -100,6 +100,7 @@ class CodexTranscriptScriptTest {
         resume: String? = null,
         pid: String? = null,
         maxCandidates: Int = CodexTranscriptCommand.DEFAULT_MAX_CANDIDATES,
+        environment: Map<String, String> = emptyMap(),
     ): CodexLocateFrame {
         execute(
             CodexTranscriptCommand.locateArgv(
@@ -112,6 +113,7 @@ class CodexTranscriptScriptTest {
                     maxCandidates = maxCandidates,
                 ),
             ),
+            environment,
         )
         return CodexTranscriptCommand.parseLocate(lastStdout).getOrThrow()
     }
@@ -377,11 +379,13 @@ class CodexTranscriptScriptTest {
             val holderPid = pid ?: return
             assumeTrue("/proc/<pid>/fd is needed for the descriptor hint", File("/proc/$holderPid/fd").isDirectory)
             assertTrue("the holder process did not open the rollout", waitForOpenRollout(holderPid, file))
-            val frame = locate(pid = holderPid.toString())
+            val marker = File(temp.root, "lsof-called")
+            val frame = locate(pid = holderPid.toString(), environment = fakeLsof(listOf(file), marker))
 
             assertEquals(1, frame.candidates.size)
             assertTrue(frame.candidates.single().openByPid)
             assertEquals(uuid, frame.candidates.single().meta?.sessionId)
+            assertFalse("lsof must not run when /proc/<pid>/fd exists", marker.exists())
         } finally {
             holder.destroyForcibly()
         }
@@ -399,6 +403,62 @@ class CodexTranscriptScriptTest {
             Thread.sleep(10L)
         }
         return null
+    }
+
+    @Test
+    fun withoutProcLsofMarksThePidRolloutOpenAndSkipsItsChildAndForeignFiles() {
+        val other = "01a2b3c4-0000-7000-8000-000000000002"
+        val child = "01a2b3c4-0000-7000-8000-000000000003"
+        val wanted = rollout()
+        rollout(other)
+        val childFile = rolloutWithFirstLine(child, childMeta(child))
+        val foreign = File(temp.newFolder("elsewhere"), "rollout-2026-11-29T10-00-00-$other.jsonl")
+        foreign.writeText(meta(other) + "\n")
+        val marker = File(temp.root, "lsof-called")
+
+        val frame = locate(pid = NO_PROC_PID, environment = fakeLsof(listOf(childFile, foreign, wanted), marker))
+
+        assertTrue("lsof must run when /proc/<pid>/fd is absent", marker.exists())
+        val open = frame.candidates.filter { it.openByPid }
+        assertEquals(1, open.size)
+        assertEquals(uuid, open.single().meta?.sessionId)
+        assertEquals(uuid, frame.candidates.first().meta?.sessionId)
+        assertEquals(setOf(uuid, other), frame.candidates.mapNotNull { it.meta?.sessionId }.toSet())
+    }
+
+    @Test
+    fun withoutProcAndWithoutLsofTwoSameCwdRolloutsStayUnmarked() {
+        rollout()
+        rollout("01a2b3c4-0000-7000-8000-000000000002")
+        val tools = temp.newFolder("no-lsof-path")
+        for (tool in listOf("sh", "base64", "head", "tail", "find", "sort", "grep", "sed", "date", "wc", "cat", "tr")) {
+            val found = listOf("/bin", "/usr/bin").map { File(it, tool) }.firstOrNull { it.canExecute() } ?: continue
+            java.nio.file.Files.createSymbolicLink(File(tools, tool).toPath(), found.toPath())
+        }
+
+        val frame = locate(pid = NO_PROC_PID, environment = mapOf("PATH" to tools.absolutePath))
+
+        assertEquals(2, frame.candidates.size)
+        assertTrue(frame.candidates.none { it.openByPid })
+    }
+
+    /**
+     * A `PATH` whose first `lsof` prints [paths] in `-Fn` field form for any PID, as macOS lsof does, and touches
+     * [marker] so a test can tell whether the script ran it.
+     */
+    private fun fakeLsof(paths: List<File>, marker: File): Map<String, String> {
+        val bin = temp.newFolder("fake-lsof-${System.nanoTime()}")
+        val lines = buildString {
+            append("p1\n")
+            append("fcwd\nn/\n")
+            paths.forEachIndexed { index, file -> append("f${index + 3}\nn${file.absolutePath}\n") }
+        }
+        val data = File(bin, "lsof.out")
+        data.writeText(lines)
+        val tool = File(bin, "lsof")
+        tool.writeText("#!/bin/sh\n: > '${marker.absolutePath}'\ncat '${data.absolutePath}'\n")
+        tool.setExecutable(true)
+        return mapOf("PATH" to bin.absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty())
     }
 
     @Test
@@ -525,6 +585,9 @@ class CodexTranscriptScriptTest {
     }
 
     private companion object {
+        /** A PID above Linux's `pid_max`, so `/proc/<pid>/fd` is absent on every host, as on macOS. */
+        const val NO_PROC_PID = "999999999"
+
         fun available(): Boolean = try {
             val process = ProcessBuilder(
                 "sh",

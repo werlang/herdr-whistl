@@ -31,7 +31,8 @@
 #   @error nohome | @error nobase64 | @error badpath | @error badmode
 #
 # The command never writes on the machine and starts no daemon. It needs only sh builtins plus find, sort, head, tail,
-# wc, grep, sed, date, base64 and, on Linux, readlink for the optional /proc descriptor hint.
+# wc, grep, sed, date, base64 and, for the optional descriptor hint, readlink on Linux (/proc) or lsof where /proc is
+# absent.
 
 mode=$1
 
@@ -157,23 +158,37 @@ $rel
         return 1
     }
 
+    # Lists one path the PID holds open when it is a rollout under the sessions directory. A child rollout is skipped
+    # so a fan-out cannot fill the window before the parent.
+    open_candidate() {
+        case $1 in
+            "$root"/*/rollout-*.jsonl) ;;
+            *) return 0 ;;
+        esac
+        already_seen "$1" && return 0
+        first=$(first_line "$1")
+        is_child "$(collapse "$first")" && return 0
+        write_candidate "$1" 1 "$first"
+    }
+
     # The PID's open descriptors are the strongest hint: the process itself names the rollout it is writing. Linux
-    # only; elsewhere the exact-cwd/created-time path below is used. A child rollout is skipped so a fan-out cannot
-    # fill the window before the parent.
+    # reads /proc/<pid>/fd; where /proc is absent (macOS) `lsof` names the same descriptors when it is installed.
+    # Elsewhere the exact-cwd/created-time path below is used.
     if [ -n "$pid" ] && [ -d "/proc/$pid/fd" ]; then
         for fd in "/proc/$pid/fd/"*; do
             [ "$count" -ge "$limit" ] && break
             target=$(readlink "$fd" 2>/dev/null) || continue
-            case $target in
-                "$root"/*/rollout-*.jsonl) ;;
-                *) continue ;;
-            esac
-            already_seen "$target" && continue
-            first=$(first_line "$target")
-            collapsed=$(collapse "$first")
-            is_child "$collapsed" && continue
-            write_candidate "$target" 1 "$first"
+            open_candidate "$target"
         done
+    elif [ -n "$pid" ] && command -v lsof >/dev/null 2>&1; then
+        while IFS= read -r line; do
+            [ "$count" -ge "$limit" ] && break
+            case $line in
+                n*) open_candidate "${line#n}" ;;
+            esac
+        done <<EOF
+$(lsof -a -p "$pid" -Fn 2>/dev/null)
+EOF
     fi
 
     # An explicit `codex resume <id>` is authoritative, including for an old rollout and any JSON whitespace style.

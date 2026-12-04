@@ -13,8 +13,12 @@ import java.util.concurrent.TimeUnit
  * failure, a timeout, a truncation, an exception or a malformed stdout without touching the script.
  *
  * @param home the fake home holding `.claude/sessions` and `.claude/projects`.
+ * @param extraEnvironment extra variables for every command, for example a `PATH` that puts a simulated tool first.
  */
-class LocalTranscriptExec(private val home: File) : ChatExec {
+class LocalTranscriptExec(
+    private val home: File,
+    private val extraEnvironment: Map<String, String> = emptyMap(),
+) : ChatExec {
 
     /** Every argv the reader asked for, in order. */
     val calls: MutableList<List<String>> = mutableListOf()
@@ -38,7 +42,10 @@ class LocalTranscriptExec(private val home: File) : ChatExec {
         val process = try {
             ProcessBuilder(argv)
                 .redirectErrorStream(true)
-                .apply { environment()["HOME"] = home.absolutePath }
+                .apply {
+                    environment()["HOME"] = home.absolutePath
+                    environment().putAll(extraEnvironment)
+                }
                 .start()
         } catch (e: Exception) {
             return ExecResult(code = 127, stdout = "", stderr = "", timedOut = false, truncated = false)

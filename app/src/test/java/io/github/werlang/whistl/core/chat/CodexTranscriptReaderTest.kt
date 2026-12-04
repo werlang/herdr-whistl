@@ -38,6 +38,9 @@ class CodexTranscriptReaderTest {
     private val uuid = "01a2b3c4-0000-7000-8000-000000000001"
     private val other = "01a2b3c4-0000-7000-8000-000000000002"
 
+    /** A PID above Linux's `pid_max`, so `/proc/<pid>/fd` is absent on every host, as on macOS. */
+    private val noProcPid = 999_999_999L
+
     @Before
     fun setUp() {
         assumeTrue("POSIX base64/head/tail are needed for the filesystem tests", LocalTranscriptExec.available())
@@ -241,6 +244,42 @@ class CodexTranscriptReaderTest {
         assertTrue(read.items.isEmpty())
         assertEquals(1, machine.calls.size)
         assertTrue(machine.calls.single().contains("locate"))
+    }
+
+    @Test
+    fun withoutProcTheLsofDescriptorResolvesTwoSameCwdRolloutsToThePidOwn() = runBlocking {
+        val mine = rollout(body = userLine("mine") + "\n", createdMs = 1_000_000L)
+        rollout(other, body = userLine("sibling") + "\n", createdMs = 1_000_000L)
+        machine = LocalTranscriptExec(home, fakeLsof(listOf(mine)))
+
+        val read = reader(terminal(createdMs = 900_000L, pid = noProcPid)).refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(uuid, read.sessionId)
+        assertEquals(listOf("mine"), read.items.mapNotNull { (it as? ChatItem.User)?.text })
+    }
+
+    @Test
+    fun withoutProcAndWithoutADescriptorTwoSameCwdRolloutsStayAmbiguous() = runBlocking {
+        rollout(body = userLine("one") + "\n", createdMs = 1_000_000L)
+        rollout(other, body = userLine("two") + "\n", createdMs = 1_000_000L)
+        machine = LocalTranscriptExec(home, fakeLsof(emptyList()))
+
+        val read = reader(terminal(createdMs = 900_000L, pid = noProcPid)).refresh()
+
+        assertEquals(ChatReadStatus.WaitingMetadata, read.status)
+        assertTrue(read.items.isEmpty())
+    }
+
+    /** A `PATH` whose first `lsof` prints [paths] in `-Fn` field form for any PID, as macOS lsof does. */
+    private fun fakeLsof(paths: List<File>): Map<String, String> {
+        val bin = temp.newFolder("fake-lsof")
+        val data = File(bin, "lsof.out")
+        data.writeText(buildString { paths.forEach { append("p1\nf3\nn${it.absolutePath}\n") } })
+        val tool = File(bin, "lsof")
+        tool.writeText("#!/bin/sh\ncat '${data.absolutePath}'\n")
+        tool.setExecutable(true)
+        return mapOf("PATH" to bin.absolutePath + File.pathSeparator + System.getenv("PATH").orEmpty())
     }
 
     @Test
