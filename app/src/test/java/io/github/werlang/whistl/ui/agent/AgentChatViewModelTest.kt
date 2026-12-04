@@ -1219,7 +1219,7 @@ class AgentChatViewModelTest {
         }
         val termA = terminalJson("t-a", status = "working", app = "claude-code")
         val termB = terminalJson("t-b", status = "idle", app = "claude-code")
-        val termUnsupported = terminalJson("t-unsupported", status = null, argv = listOf("zsh"))
+        val termUnsupported = terminalJson("t-unsupported", status = null)
         val h = RepoStack(this)
         h.core.terminals += listOf(termA, termB, termUnsupported)
         h.connector.eventsPipeFactory = {
