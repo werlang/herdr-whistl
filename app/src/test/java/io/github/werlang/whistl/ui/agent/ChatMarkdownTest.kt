@@ -144,4 +144,55 @@ class ChatMarkdownTest {
             code.text,
         )
     }
+
+    @Test
+    fun pathologicalInputsFinishQuicklyWithoutLosingText() {
+        val cases = listOf(
+            "1mb-open-brackets" to "[".repeat(1_000_000),
+            "1mb-unclosed-links" to "[a](".repeat(250_000),
+            "1mb-backtick-run" to "`".repeat(1_000_000),
+            "1mb-underscores" to " _a".repeat(300_000),
+            "1mb-loose-stars" to "*a ".repeat(300_000),
+            "deep-list-nesting" to ("  ".repeat(500) + "- deeply nested item"),
+            "unclosed-fence" to ("```kotlin\n" + "val x = 1\n".repeat(1_000)),
+            "3000-line-transcript" to (1..3_000).joinToString("\n") { i -> // i18n-ok: test input separator
+                when (i % 4) {
+                    0 -> "## Section $i with `code_$i` and **bold**"
+                    1 -> "- item $i with *italic* and [link](https://example.com/$i)"
+                    2 -> "  - nested $i with foo_bar_baz and ~~strike~~"
+                    else -> "plain line $i with [unclosed and `unclosed"
+                }
+            },
+        )
+        for ((name, input) in cases) {
+            val startedNs = System.nanoTime()
+            val blocks = parseChatMarkdown(input)
+            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+            org.junit.Assert.assertTrue("$name took ${elapsedMs}ms (limit 1500ms)", elapsedMs < 1_500L)
+            org.junit.Assert.assertTrue("$name produced no blocks", blocks.isNotEmpty())
+        }
+        val nested = parseChatMarkdown("  ".repeat(500) + "- deeply nested item").single() as ChatMarkdownBlock.Paragraph
+        assertEquals(4, nested.indentLevel)
+        assertEquals("deeply nested item", nested.spans.joinToString("") { it.text })
+    }
+
+    @Test
+    fun unsupportedSyntaxAndNonHttpLinksStayLiteralWithoutLosingText() {
+        val input = "Keep ~~strike~~, [AgentScreen.kt](app/src/AgentScreen.kt), [bad](javascript:alert(1)), " +
+            "and [outer [Whistl](https://example.com/whistl) intact."
+        val spans = (parseChatMarkdown(input).single() as ChatMarkdownBlock.Paragraph).spans
+        val visible = spans.joinToString("") { it.text }
+        org.junit.Assert.assertTrue("unsupported ~~strike~~ preserved", "~~strike~~" in visible)
+        org.junit.Assert.assertTrue("relative link path preserved", "[AgentScreen.kt](app/src/AgentScreen.kt)" in visible)
+        org.junit.Assert.assertTrue("javascript: URI not turned into clickable link", spans.none { it.linkUrl?.startsWith("javascript:") == true })
+        org.junit.Assert.assertTrue("valid https link extracted cleanly", spans.any { it.text == "Whistl" && it.linkUrl == "https://example.com/whistl" })
+        org.junit.Assert.assertTrue("outer bracket preserved", "[outer " in visible)
+    }
+
+    @Test
+    fun emptyHeadingMarkerStaysLiteralInsteadOfEmptyHeadingBlock() {
+        val blocks = parseChatMarkdown("#   ")
+        val paragraph = blocks.single() as ChatMarkdownBlock.Paragraph
+        assertEquals("#   ", paragraph.spans.joinToString("") { it.text })
+    }
 }

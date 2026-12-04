@@ -122,6 +122,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1717,7 +1718,8 @@ private fun AssistantMarkdown(text: String) {
                                 style = body,
                                 fontFamily = WhistlMono,
                                 color = tokens.muted,
-                                modifier = Modifier.width(LIST_MARKER_WIDTH),
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = LIST_MARKER_WIDTH),
                             )
                             Text(
                                 text = annotated,
@@ -1832,7 +1834,7 @@ private fun ThoughtRow(item: ChatItem.Thought) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
+                .clickable(role = Role.Button) { expanded = !expanded }
                 .heightIn(min = MinTouchTarget)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1863,10 +1865,11 @@ private fun ThoughtRow(item: ChatItem.Thought) {
                         .fillMaxWidth()
                         .padding(start = 8.dp, end = 6.dp, bottom = 6.dp)
                         .drawBehind {
+                            val x = if (layoutDirection == LayoutDirection.Rtl) size.width else 0f
                             drawLine(
                                 color = outline,
-                                start = Offset(0f, 0f),
-                                end = Offset(0f, size.height),
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
                                 strokeWidth = 2.dp.toPx(),
                             )
                         }
@@ -1903,7 +1906,7 @@ private fun ToolRow(item: ChatItem.Tool) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = item.output.isNotEmpty()) { expanded = !expanded }
+                .clickable(enabled = item.output.isNotEmpty(), role = Role.Button) { expanded = !expanded }
                 .heightIn(min = MinTouchTarget)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

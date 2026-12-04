@@ -116,8 +116,10 @@ fun parseChatMarkdown(text: String): List<ChatMarkdownBlock> {
         if (heading != null) {
             val level = heading.groupValues[1].length
             val content = heading.groupValues[2].trimEnd()
-            blocks += ChatMarkdownBlock.Heading(level, parseInline(content))
-            return@forEach
+            if (content.isNotEmpty()) {
+                blocks += ChatMarkdownBlock.Heading(level, parseInline(content))
+                return@forEach
+            }
         }
 
         val indentLevel = indentLevelOf(line)
@@ -170,13 +172,23 @@ private fun listMarkerOf(trimmed: String): ListMarker? = when {
 }
 
 /**
- * Splits one line into plain, bold, italic, inline-code and link runs. Unclosed markers stay literal text, and
- * underscores inside identifiers (`foo_bar_baz`) stay literal.
+ * Splits one line into plain, bold, italic, inline-code and link runs in strict O(n) worst-case time. Unclosed
+ * markers stay literal text, underscores inside identifiers (`foo_bar_baz`) stay literal, and only `http://` /
+ * `https://` URLs become links so relative file paths in `[name](path)` are never hidden or passed to a URI handler.
  */
 private fun parseInline(text: String): List<ChatMarkdownSpan> {
     val spans = mutableListOf<ChatMarkdownSpan>()
     val plain = StringBuilder()
     var index = 0
+
+    // Monotonic search cursors and negative caches keep pathological inputs (e.g. 1 MB of `[` or `` ` ``) linear.
+    var failedBacktickCounts: MutableSet<Int>? = null
+    var nextCloseBracket = -2
+    var nextCloseParen = -2
+    var noMoreTripleStar = false
+    var noMoreDoubleStar = false
+    var noMoreSingleStar = false
+    var noMoreUnderscore = false
 
     fun flush() {
         if (plain.isNotEmpty()) {
@@ -189,24 +201,39 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
         // Inline code: supports one or more backticks so `` `code` `` works cleanly.
         if (text[index] == '`') {
             val tickCount = countBackticksAt(text, index)
-            val delimiter = "`".repeat(tickCount)
-            val end = text.indexOf(delimiter, startIndex = index + tickCount)
+            val alreadyFailed = failedBacktickCounts?.contains(tickCount) == true
+            val end = if (alreadyFailed) -1 else findClosingBackticks(text, index + tickCount, tickCount)
             if (end > index + tickCount) {
                 flush()
                 spans += ChatMarkdownSpan(text.substring(index + tickCount, end), code = true)
                 index = end + tickCount
                 continue
             }
+            if (end < 0) {
+                val failed = failedBacktickCounts ?: HashSet<Int>().also { failedBacktickCounts = it }
+                failed += tickCount
+            }
+            // Emit the entire unclosed backtick run as literal text so we never re-scan its suffixes.
+            plain.append(text, index, index + tickCount)
+            index += tickCount
+            continue
         }
 
-        // Link: [label](url)
-        if (text[index] == '[') {
-            val closeBracket = text.indexOf(']', startIndex = index + 1)
-            if (closeBracket > index + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
-                val closeParen = text.indexOf(')', startIndex = closeBracket + 2)
+        // Link: [label](http://... or https://...)
+        if (text[index] == '[' && nextCloseBracket != -1) {
+            if (nextCloseBracket <= index) {
+                nextCloseBracket = text.indexOf(']', startIndex = index + 1)
+            }
+            val closeBracket = nextCloseBracket
+            if (closeBracket > index + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(' && nextCloseParen != -1) {
+                if (nextCloseParen <= closeBracket + 1) {
+                    nextCloseParen = text.indexOf(')', startIndex = closeBracket + 2)
+                }
+                val closeParen = nextCloseParen
                 if (closeParen > closeBracket + 2) {
                     val url = text.substring(closeBracket + 2, closeParen).trim()
-                    if (url.isNotEmpty() && url.none(Char::isWhitespace)) {
+                    val nestedOpen = text.indexOf('[', startIndex = index + 1)
+                    if (isHttpUrl(url) && (nestedOpen < 0 || nestedOpen >= closeBracket)) {
                         flush()
                         val label = text.substring(index + 1, closeBracket)
                         spans += ChatMarkdownSpan(label, linkUrl = url)
@@ -218,7 +245,7 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
         }
 
         // Bold + italic: ***text***
-        if (text.startsWith("***", index)) {
+        if (!noMoreTripleStar && text.startsWith("***", index)) {
             val end = text.indexOf("***", startIndex = index + 3)
             if (end > index + 3) {
                 flush()
@@ -226,10 +253,11 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
                 index = end + 3
                 continue
             }
+            if (end < 0) noMoreTripleStar = true
         }
 
         // Bold: **text**
-        if (text.startsWith("**", index)) {
+        if (!noMoreDoubleStar && text.startsWith("**", index)) {
             val end = text.indexOf("**", startIndex = index + 2)
             if (end > index + 2) {
                 flush()
@@ -237,10 +265,11 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
                 index = end + 2
                 continue
             }
+            if (end < 0) noMoreDoubleStar = true
         }
 
         // Italic: *text* (not followed by space, not **)
-        if (text[index] == '*' && !text.startsWith("**", index) && index + 1 < text.length && !text[index + 1].isWhitespace()) {
+        if (!noMoreSingleStar && text[index] == '*' && !text.startsWith("**", index) && index + 1 < text.length && !text[index + 1].isWhitespace()) {
             val end = findClosingSingle(text, '*', startIndex = index + 1)
             if (end > index + 1 && !text[end - 1].isWhitespace()) {
                 flush()
@@ -248,10 +277,12 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
                 index = end + 1
                 continue
             }
+            if (end < 0) noMoreSingleStar = true
         }
 
         // Italic: _text_ (word-boundary guarded so snake_case_names stay literal)
-        if (text[index] == '_' &&
+        if (!noMoreUnderscore &&
+            text[index] == '_' &&
             !text.startsWith("__", index) &&
             (index == 0 || !text[index - 1].isLetterOrDigit()) &&
             index + 1 < text.length &&
@@ -264,6 +295,7 @@ private fun parseInline(text: String): List<ChatMarkdownSpan> {
                 index = end + 1
                 continue
             }
+            if (end < 0) noMoreUnderscore = true
         }
 
         plain.append(text[index])
@@ -278,6 +310,25 @@ private fun countBackticksAt(text: String, start: Int): Int {
     while (start + count < text.length && text[start + count] == '`') count++
     return count
 }
+
+private fun findClosingBackticks(text: String, startIndex: Int, tickCount: Int): Int {
+    var i = startIndex
+    while (i < text.length) {
+        if (text[i] == '`') {
+            val run = countBackticksAt(text, i)
+            if (run == tickCount) return i
+            i += run
+            continue
+        }
+        i++
+    }
+    return -1
+}
+
+private fun isHttpUrl(url: String): Boolean =
+    url.none(Char::isWhitespace) &&
+        (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) && // i18n-ok: URL scheme prefixes
+        url.length > url.indexOf("://") + 3 // i18n-ok: URL scheme delimiter
 
 private fun findClosingSingle(text: String, marker: Char, startIndex: Int): Int {
     var i = startIndex

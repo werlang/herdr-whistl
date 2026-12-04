@@ -552,19 +552,40 @@ class AgentsViewModelTest {
         h.pushEvent(
             eventLine(
                 "created",
-                "t-unbound",
+                "t-done",
                 355,
+                terminalJson("t-done", status = null, labels = mapOf("whistl.space" to "sp_306e2132ff10df33")),
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "status",
+                "t-done",
+                356,
+                buildJsonObject {
+                    put("app", "claude-code")
+                    put("state", " DONE ")
+                },
+            ),
+        )
+        h.pushEvent(
+            eventLine(
+                "created",
+                "t-unbound",
+                357,
                 terminalJson("t-unbound", status = "working", labels = emptyMap()),
             ),
         )
         runCurrent()
 
-        val vm = AgentsViewModel(h.agents, h.machines, FakePins(), h.spaces, StaticInstalled())
+        val pins = FakePins()
+        pins.toggle(io.github.werlang.whistl.data.PinnedAgents.key("m1", "t-done"))
+        val vm = AgentsViewModel(h.agents, h.machines, pins, h.spaces, StaticInstalled())
         runCurrent()
 
-        // Fixture contains `t3s` (live, bound, idle) and `t40` (live, unbound, plain); plus our 3 created terminals.
+        // Fixture contains `t3s` (live, bound, idle) and `t40` (live, unbound, plain); plus our 4 created terminals.
         val expectedByFilter = mapOf(
-            AgentsFilter.All to 3,
+            AgentsFilter.All to 4,
             AgentsFilter.NeedsYou to 1,
             AgentsFilter.Working to 1,
             AgentsFilter.Idle to 1,
@@ -578,5 +599,10 @@ class AgentsViewModelTest {
             assertEquals("chip $chip expected count", expectedByFilter.getValue(chip), chipCount)
             assertEquals("chip $chip count must match visible rows", chipCount, state.rows.size)
         }
+
+        // Pin and attention ordering are unaffected by chip counts: pinned `t-done` stays first, followed by blocked `t-block`.
+        vm.select(AgentsFilter.All)
+        runCurrent()
+        assertEquals(listOf("t-done", "t-block"), vm.state.value.rows.take(2).map { it.address })
     }
 }

@@ -1,15 +1,22 @@
 package io.github.werlang.whistl.ui
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import io.github.werlang.whistl.core.chat.AntigravityTranscriptMapper
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptLine
 import io.github.werlang.whistl.core.chat.ClaudeTranscriptMapper
+import io.github.werlang.whistl.core.chat.CodexTranscriptMapper
 import io.github.werlang.whistl.ui.agent.ChatAvailability
 import io.github.werlang.whistl.ui.agent.ChatTranscript
 import io.github.werlang.whistl.ui.agent.ChatUiState
@@ -122,23 +129,95 @@ class ChatFormattingTest : ScreenHarness() {
         )
     }
 
-    /** Surrogate pairs (emoji) at the mapper's clip boundary are never split into a lone high surrogate. */
+    /**
+     * Surrogate pairs (emoji) and CJK wide glyphs at the 8000-char clip boundary are handled identically across
+     * Claude, Codex, and Antigravity mappers: never split a surrogate pair, never drop or duplicate a CJK glyph.
+     */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun clippingAtSurrogateBoundaryNeverSplitsEmoji() {
-        // 7998 'a' chars + 2-char surrogate pair "🚀" + "tail" -> max 8000 cuts right inside "🚀" without the guard.
-        val payload = "a".repeat(7998) + "🚀" + "tail"
-        val line = ClaudeTranscriptLine(
-            0L,
-            """{"type":"assistant","message":{"id":"m-clip","content":[{"type":"text","text":"$payload"}]}}"""
-                .toByteArray(Charsets.UTF_8),
+    fun clippingAtSurrogateAndCjkBoundaryMatchesAcrossAllThreeMappers() {
+        val splitEmoji = "a".repeat(7998) + "🚀" + "tail"
+        val fitEmoji = "a".repeat(7997) + "🚀" + "tail"
+        val fitCjk = "a".repeat(7998) + "日" + "tail"
+
+        fun mapAll(payload: String): List<Pair<String, String>> {
+            val claude = ClaudeTranscriptMapper().map(
+                listOf(
+                    ClaudeTranscriptLine(
+                        0L,
+                        """{"type":"assistant","message":{"id":"m-clip","content":[{"type":"text","text":"$payload"}]}}"""
+                            .toByteArray(Charsets.UTF_8),
+                    ),
+                ),
+            ).single() as ChatItem.Assistant
+            val codex = CodexTranscriptMapper().map(
+                listOf(
+                    ClaudeTranscriptLine(
+                        0L,
+                        """{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","text":"$payload"}}}"""
+                            .toByteArray(Charsets.UTF_8),
+                    ),
+                ),
+            ).single() as ChatItem.Assistant
+            val antigravity = AntigravityTranscriptMapper().map(
+                listOf(
+                    ClaudeTranscriptLine(
+                        0L,
+                        """{"type":"MODEL_RESPONSE","content":"$payload"}""".toByteArray(Charsets.UTF_8),
+                    ),
+                ),
+            ).single() as ChatItem.Assistant
+            return listOf("claude" to claude.text, "codex" to codex.text, "antigravity" to antigravity.text)
+        }
+
+        for ((mapper, text) in mapAll(splitEmoji)) {
+            val body = text.removeSuffix("…")
+            assertTrue("$mapper must end with ellipsis", text.endsWith("…"))
+            assertEquals("$mapper must drop split surrogate pair cleanly", 7998, body.length)
+            assertFalse("$mapper must never end on a lone high surrogate", body.last().isHighSurrogate())
+        }
+        for ((mapper, text) in mapAll(fitEmoji)) {
+            assertEquals("$mapper must preserve intact emoji before ellipsis", 8000, text.length)
+            assertTrue("$mapper must keep emoji intact", text.endsWith("🚀…"))
+        }
+        for ((mapper, text) in mapAll(fitCjk)) {
+            assertEquals("$mapper must preserve CJK glyph once before ellipsis", 8000, text.length)
+            assertTrue("$mapper must keep CJK glyph once", text.endsWith("a日…"))
+        }
+    }
+
+    /** Thought and Tool rows expose Role.Button and localized content descriptions, and numbered markers fit at fs13. */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi", fontScale = 1.3f)
+    fun touchTargetsExposeButtonRoleAndNumberedMarkerDoesNotWrapAtLargeFont() {
+        val items = listOf(
+            ChatItem.Thought(1L, "Checking parser bounds."),
+            ChatItem.Tool(2L, "t1", "Bash", "echo ok", "ok", ChatToolStatus.Done),
+            ChatItem.Assistant(3L, "10. Large font item stays readable"),
         )
-        val item = ClaudeTranscriptMapper().map(listOf(line)).single() as ChatItem.Assistant
-        val withoutEllipsis = item.text.removeSuffix("…")
-        assertFalse(
-            "clipped text must never end on a lone high surrogate",
-            withoutEllipsis.last().isHighSurrogate(),
-        )
-        assertTrue(item.text.endsWith("…"))
+        composeRule.setContent {
+            WhistlTheme(darkTheme = true) {
+                ChatTranscript(
+                    state = ChatUiState(availability = ChatAvailability.Ready, items = items),
+                    onLoadEarlier = {},
+                    onRetry = {},
+                    onJumpToLatest = {},
+                )
+            }
+        }
+
+        val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        composeRule.onNodeWithText("Thought").assert(isButton)
+        composeRule.onNodeWithContentDescription("Show thought").assertIsDisplayed()
+        composeRule.onNodeWithText("Bash").assert(isButton)
+        composeRule.onNodeWithContentDescription("Show output").assertIsDisplayed()
+
+        val markerNode = composeRule.onNodeWithText("10. ")
+        markerNode.assertIsDisplayed()
+        val markerLayouts = mutableListOf<TextLayoutResult>()
+        markerNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
+            assertTrue(getLayout(markerLayouts))
+        }
+        assertEquals("numbered list marker must stay on a single line at fs13", 1, markerLayouts.single().lineCount)
     }
 }

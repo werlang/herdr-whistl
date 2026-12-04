@@ -144,4 +144,53 @@ class SettingsRepositoryTest {
 
         assertEquals(listOf(ShortcutKey.CTRL_C, ShortcutKey.ESC), loaded)
     }
+
+    /** An invalid or missing stored view mode always falls back to [AgentViewMode.Terminal]. */
+    @Test
+    fun invalidOrMissingAgentViewModeFallsBackToTerminal() {
+        val invalid = InMemorySettingsStore()
+        invalid.put("agent_view_mode", "not-a-mode")
+        assertEquals(AgentViewMode.Terminal, DefaultSettingsRepository(invalid).settings.value.agentViewMode)
+
+        val empty = InMemorySettingsStore()
+        assertEquals(AgentViewMode.Terminal, DefaultSettingsRepository(empty).settings.value.agentViewMode)
+    }
+
+    /** Rapid toggles and concurrent writes from two threads never invert or corrupt the persisted view mode. */
+    @Test
+    fun rapidAndConcurrentViewModeWritesStayConsistentWithStore() {
+        val store = InMemorySettingsStore()
+        val repo = DefaultSettingsRepository(store)
+
+        // Rapid flip-flop preserves the final choice.
+        repo.setAgentViewMode(AgentViewMode.Chat)
+        repo.setAgentViewMode(AgentViewMode.Terminal)
+        repo.setAgentViewMode(AgentViewMode.Chat)
+        repo.setAgentViewMode(AgentViewMode.Terminal)
+        assertEquals(AgentViewMode.Terminal, repo.settings.value.agentViewMode)
+        assertEquals(AgentViewMode.Terminal, DefaultSettingsRepository(store).settings.value.agentViewMode)
+
+        // Concurrent writers keep in-memory state and persisted store strictly identical.
+        val barrier = java.util.concurrent.CyclicBarrier(2)
+        val t1 = Thread {
+            barrier.await()
+            repeat(500) { i ->
+                repo.setAgentViewMode(if (i % 2 == 0) AgentViewMode.Chat else AgentViewMode.Terminal)
+            }
+        }
+        val t2 = Thread {
+            barrier.await()
+            repeat(500) { i ->
+                repo.setAgentViewMode(if (i % 2 == 0) AgentViewMode.Terminal else AgentViewMode.Chat)
+            }
+        }
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        val inMemory = repo.settings.value.agentViewMode
+        val persisted = DefaultSettingsRepository(store).settings.value.agentViewMode
+        assertEquals(inMemory, persisted)
+    }
 }

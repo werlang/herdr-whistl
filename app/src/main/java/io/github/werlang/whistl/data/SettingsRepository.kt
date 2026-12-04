@@ -215,7 +215,7 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         return result
     }
 
-    private fun update(transform: (AppSettings) -> AppSettings) {
+    private fun update(transform: (AppSettings) -> AppSettings) = synchronized(this) {
         val next = transform(state.value)
         state.value = next
         save(next)

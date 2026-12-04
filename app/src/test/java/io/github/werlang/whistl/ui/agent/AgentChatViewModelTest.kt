@@ -1270,5 +1270,29 @@ class AgentChatViewModelTest {
         val vmBAgain = openWithFreshSettings("t-b")
         runCurrent()
         assertEquals(AgentViewMode.Chat, vmBAgain.state.value.mode)
+
+        // Manual toggle on an unsupported terminal moves freely to Chat and back to Terminal without getting stuck.
+        vmUnsupported.onMode(AgentViewMode.Chat)
+        runCurrent()
+        assertEquals(AgentViewMode.Chat, vmUnsupported.state.value.mode)
+        assertEquals(ChatAvailability.Unsupported, vmUnsupported.state.value.chat.availability)
+        vmUnsupported.onMode(AgentViewMode.Terminal)
+        runCurrent()
+        assertEquals(AgentViewMode.Terminal, vmUnsupported.state.value.mode)
+
+        // Switching mode on one agent does not retroactively change an already-open agent's active surface.
+        val sharedSettings = io.github.werlang.whistl.data.DefaultSettingsRepository(store)
+        sharedSettings.setAgentViewMode(AgentViewMode.Terminal)
+        val openA = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-a", FakePins(), chat = fake)
+        val openB = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-b", FakePins(), chat = fake)
+        agents += listOf(openA, openB)
+        runCurrent()
+        assertEquals(AgentViewMode.Terminal, openA.state.value.mode)
+        assertEquals(AgentViewMode.Terminal, openB.state.value.mode)
+
+        openB.onMode(AgentViewMode.Chat)
+        runCurrent()
+        assertEquals(AgentViewMode.Chat, openB.state.value.mode)
+        assertEquals(AgentViewMode.Terminal, openA.state.value.mode)
     }
 }

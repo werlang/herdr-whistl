@@ -75,10 +75,26 @@ class AgentStatusEventTest {
         assertEquals("claude-code", after.getValue("t1").agentApp)
     }
 
-    /** Mixed-case or whitespace-padded wire status values normalize cleanly. */
+    /** Mixed-case or whitespace-padded wire status values normalize cleanly, and unknown variants stay null. */
     @Test
     fun statusParsingNormalizesCaseAndWhitespace() {
         assertEquals(AgentStatus.Working, AgentStatus.fromWire(" Working "))
         assertEquals(AgentStatus.Blocked, AgentStatus.fromWire("BLOCKED"))
+        assertEquals(null, AgentStatus.fromWire("unknown_state"))
+        assertEquals(null, AgentStatus.fromWire("   "))
+    }
+
+    /** A status event carrying neither `status` nor `state` (e.g. only `app`) neither wipes nor invents a status. */
+    @Test
+    fun statusEventWithoutStatusOrStateKeepsExistingStatus() {
+        val existing = terminal("t1").copy(status = AgentStatus.Working, agentApp = "claude-code")
+        val data = buildJsonObject { put("app", "codex") }
+        val after = AgentEventReducer.apply(mapOf("t1" to existing), statusEvent(data))
+        assertEquals(AgentStatus.Working, after.getValue("t1").status)
+        assertEquals("claude-code", after.getValue("t1").agentApp)
+
+        val plain = terminal("t1")
+        val afterPlain = AgentEventReducer.apply(mapOf("t1" to plain), statusEvent(data))
+        assertEquals(null, afterPlain.getValue("t1").status)
     }
 }
