@@ -448,8 +448,13 @@ internal class CodexTranscriptMapper {
         val USER_REQUEST: Regex = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>", RegexOption.IGNORE_CASE)
         val SHELL_FLAGS: Set<String> = setOf("-lc", "-c", "-l")
 
-        fun clip(text: String, max: Int = MAX_TEXT_CHARS): String =
-            if (text.length <= max) text else text.take(max - 1) + "…"
+        /** Clips text for one block, keeping the start and never splitting a surrogate pair. */
+        fun clip(text: String, max: Int = MAX_TEXT_CHARS): String {
+            if (text.length <= max) return text
+            var end = max - 1
+            if (end > 0 && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+            return text.take(end) + "…"
+        }
 
         fun JsonObject.string(key: String): String? =
             (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

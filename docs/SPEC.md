@@ -209,14 +209,21 @@ and the label **New agent**.
    line text (trimming trailing padding and keeping wide glyphs once) via `AndroidClipboardWriter` before resuming live
    output. While selection is active, a tap clears it without clicking the program.
    **Chat** shows the harness's own transcript, never a parse of the terminal screen, when a registered harness
-   adapter recognises the agent (Claude Code, Codex, OpenCode and Antigravity). It shows the user turns,
-   the assistant's replies, its thinking collapsed by default, tool calls with their result associated by the
+   adapter recognises the agent (Claude Code, Codex, OpenCode and Antigravity). The last Terminal/Chat choice is
+   persisted in `SettingsRepository` and becomes the initial surface for future agents; when the saved preference is
+   Chat and an opened terminal is `Unsupported`, it opens in Terminal so the shell is never hidden while keeping Chat
+   saved for the next supported agent. It shows the user turns (right-aligned tonal surface),
+   the assistant's replies (full-width prose on the screen background), its thinking collapsed and visually secondary by
+   default, compact tool calls with their result associated by the
    harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
    a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
-   assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `**bold**`, inline
-   monospace code, fenced code in a monospace box, and bullet or numbered list lines with a hanging indent. Tool
-   output stays monospace and collapsed until opened. A structured question from any of the four harnesses is rendered as
+   assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `#`–`######`
+   headings, `**bold**`, `*italic*`/`_italic_`, `***bold italic***`, inline monospace code, `[label](url)` links,
+   fenced code in a horizontally scrollable monospace box with optional language header (preserving spaces, blank lines
+   and long lines without truncation), and bullet or numbered list lines with nested indentation and hanging indent.
+   Tool output stays monospace, horizontally scrollable (no line truncation), and collapsed until opened. A structured
+   question from any of the four harnesses is rendered as
    a card in transcript order, with the first prompt in the call, its choices and their descriptions. When the terminal
    is live and connected and the card is the last `Running` question with no later `User` turn, tapping choice *i* sends
    `down` × *i* then `enter` via `terminal.keys`, and Cancel sends `esc`; each card accepts one tap and disables itself

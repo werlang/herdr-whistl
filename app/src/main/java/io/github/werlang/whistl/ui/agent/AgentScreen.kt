@@ -2,6 +2,7 @@ package io.github.werlang.whistl.ui.agent
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,8 +100,10 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -114,6 +118,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -1576,7 +1581,10 @@ private fun QuestionRow(
     }
 }
 
-/** A user or assistant message: a small label, selectable text, and the image count when a prompt carried images. */
+/**
+ * A user or assistant turn: the user turn sits right-aligned in a light tonal surface without a heavy bubble, while
+ * the assistant turn renders full-width on the screen background so its prose is the visual protagonist.
+ */
 @Composable
 private fun ChatBubble(
     label: String,
@@ -1586,46 +1594,82 @@ private fun ChatBubble(
     markdown: Boolean = false,
 ) {
     val tokens = LocalWhistlTokens.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
-            .background(if (accent) tokens.field else MaterialTheme.colorScheme.surface)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (accent) MaterialTheme.colorScheme.primary else tokens.dim,
-        )
-        SelectionContainer {
-            if (markdown) {
-                AssistantMarkdown(text)
-            } else {
+    if (accent) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(tokens.field)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.muted,
                 )
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (images > 0) {
+                    Text(
+                        text = pluralStringResource(R.plurals.agent_chat_images, images, images),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.muted,
+                    )
+                }
             }
         }
-        if (images > 0) {
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                text = pluralStringResource(R.plurals.agent_chat_images, images, images),
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.muted,
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.dim,
             )
+            SelectionContainer {
+                if (markdown) {
+                    AssistantMarkdown(text)
+                } else {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
         }
     }
 }
 
 /** The width of a list marker's column: wrapped lines align past the marker, a hanging indent. */
-private val LIST_MARKER_WIDTH: Dp = 28.dp
+private val LIST_MARKER_WIDTH: Dp = 24.dp
+
+/** Horizontal step per nested list indentation level. */
+private val LIST_INDENT_STEP: Dp = 16.dp
+
+/** Corner radius for fenced code blocks and compact tool cards. */
+private val CHAT_CODE_RADIUS: Dp = 10.dp
 
 /**
- * The assistant's text in the light markdown subset: paragraphs with `**bold**` and inline monospace code, fenced code in a
- * monospace box, and list lines with a hanging indent. It uses `AnnotatedString` only, so no dependency is added.
+ * The assistant's text in the markdown subset: headings, paragraphs with bold/italic/inline code/links, indented
+ * bullet or numbered list lines with a hanging indent, and fenced code blocks with an optional language header and
+ * horizontal scrolling so long lines are never truncated.
  *
  * @param text the assistant's text.
  */
@@ -1633,35 +1677,46 @@ private val LIST_MARKER_WIDTH: Dp = 28.dp
 private fun AssistantMarkdown(text: String) {
     val blocks = remember(text) { parseChatMarkdown(text) }
     val tokens = LocalWhistlTokens.current
+    val linkColor = MaterialTheme.colorScheme.primary
     val body = MaterialTheme.typography.bodyLarge
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         blocks.forEach { block ->
             when (block) {
-                is ChatMarkdownBlock.Code -> Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(tokens.field)
-                        .padding(8.dp),
-                ) {
+                is ChatMarkdownBlock.Code -> CodeBlockCard(text = block.text, language = block.language)
+
+                is ChatMarkdownBlock.Heading -> {
+                    val headingStyle = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    }
                     Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = WhistlMono,
+                        text = annotatedMarkdown(block.spans, tokens, linkColor),
+                        style = headingStyle.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
                     )
                 }
 
                 is ChatMarkdownBlock.Paragraph -> {
-                    val annotated = annotatedMarkdown(block.spans)
+                    val annotated = annotatedMarkdown(block.spans, tokens, linkColor)
                     val marker = block.listMarker
                     if (marker != null) {
-                        Row(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = LIST_INDENT_STEP * block.indentLevel),
+                        ) {
                             Text(
                                 text = marker,
                                 style = body,
                                 fontFamily = WhistlMono,
-                                color = tokens.dim,
+                                color = tokens.muted,
                                 modifier = Modifier.width(LIST_MARKER_WIDTH),
                             )
                             Text(
@@ -1676,6 +1731,7 @@ private fun AssistantMarkdown(text: String) {
                             text = annotated,
                             style = body,
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -1684,42 +1740,107 @@ private fun AssistantMarkdown(text: String) {
     }
 }
 
-/** Builds the styled text of one paragraph from its parsed spans. */
-private fun annotatedMarkdown(spans: List<ChatMarkdownSpan>): AnnotatedString = buildAnnotatedString {
-    spans.forEach { span ->
-        val style = when {
-            span.bold && span.code -> SpanStyle(fontWeight = FontWeight.Bold, fontFamily = WhistlMono)
-            span.bold -> SpanStyle(fontWeight = FontWeight.Bold)
-            span.code -> SpanStyle(fontFamily = WhistlMono)
-            else -> SpanStyle()
+/**
+ * A fenced code block with its own discreet surface, soft corners, optional language header, and horizontal scroll so
+ * long lines never wrap away or truncate characters.
+ */
+@Composable
+private fun CodeBlockCard(text: String, language: String?) {
+    val tokens = LocalWhistlTokens.current
+    val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(tokens.field)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+    ) {
+        if (!language.isNullOrBlank()) {
+            Text(
+                text = language,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = WhistlMono,
+                color = tokens.muted,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
-        withStyle(style) { append(span.text) }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = WhistlMono,
+                color = MaterialTheme.colorScheme.onSurface,
+                softWrap = false,
+            )
+        }
     }
 }
 
-/** Thinking is in the public transcript but collapsed by default; expanding it shows selectable plain text. */
+/** Builds the styled text of one paragraph or heading from its parsed spans. */
+private fun annotatedMarkdown(
+    spans: List<ChatMarkdownSpan>,
+    tokens: io.github.werlang.whistl.ui.theme.WhistlTokens,
+    linkColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    spans.forEach { span ->
+        val baseStyle = SpanStyle(
+            fontWeight = if (span.bold) FontWeight.Bold else null,
+            fontStyle = if (span.italic) FontStyle.Italic else null,
+            fontFamily = if (span.code) WhistlMono else null,
+            background = if (span.code) tokens.field else Color.Unspecified,
+        )
+        val url = span.linkUrl
+        if (url != null) {
+            withLink(
+                LinkAnnotation.Url(
+                    url = url,
+                    styles = TextLinkStyles(
+                        style = baseStyle.copy(
+                            color = linkColor,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                    ),
+                ),
+            ) {
+                append(span.text)
+            }
+        } else {
+            withStyle(baseStyle) { append(span.text) }
+        }
+    }
+}
+
+/** Thinking is in the public transcript, collapsed and visually secondary by default; expanding shows selectable text. */
 @Composable
 private fun ThoughtRow(item: ChatItem.Thought) {
     var expanded by remember(item.id) { mutableStateOf(false) }
     val tokens = LocalWhistlTokens.current
+    val outline = MaterialTheme.colorScheme.outlineVariant
     val label = stringResource(R.string.agent_chat_thought)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
-            .background(tokens.field)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 2.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
                 .clickable { expanded = !expanded }
-                .heightIn(min = MinTouchTarget),
+                .heightIn(min = MinTouchTarget)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 color = tokens.muted,
                 modifier = Modifier.weight(1f),
             )
@@ -1729,25 +1850,39 @@ private fun ThoughtRow(item: ChatItem.Thought) {
                     if (expanded) R.string.agent_chat_hide_thought else R.string.agent_chat_show_thought,
                 ),
                 tint = tokens.muted,
+                modifier = Modifier.size(18.dp),
             )
         }
         if (expanded) {
             SelectionContainer {
                 Text(
                     text = item.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.dim,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.muted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 6.dp, bottom = 6.dp)
+                        .drawBehind {
+                            drawLine(
+                                color = outline,
+                                start = Offset(0f, 0f),
+                                end = Offset(0f, size.height),
+                                strokeWidth = 2.dp.toPx(),
+                            )
+                        }
+                        .padding(start = 10.dp),
                 )
             }
         }
     }
 }
 
-/** One tool call and, when it has arrived, its result; the result is associated by the harness call id. */
+/** One compact tool call and, when it has arrived, its horizontally scrollable result associated by call id. */
 @Composable
 private fun ToolRow(item: ChatItem.Tool) {
     var expanded by remember(item.id) { mutableStateOf(false) }
     val tokens = LocalWhistlTokens.current
+    val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
     val status = when (item.status) {
         ChatToolStatus.Running -> stringResource(R.string.agent_chat_tool_running)
         ChatToolStatus.Done -> stringResource(R.string.agent_chat_tool_done)
@@ -1755,30 +1890,36 @@ private fun ToolRow(item: ChatItem.Tool) {
     }
     val statusColour = when (item.status) {
         ChatToolStatus.Running -> tokens.working
-        ChatToolStatus.Done -> tokens.dim
+        ChatToolStatus.Done -> tokens.muted
         ChatToolStatus.Failed -> MaterialTheme.colorScheme.error
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .clip(shape)
             .background(tokens.field)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(enabled = item.output.isNotEmpty()) { expanded = !expanded }
-                .heightIn(min = MinTouchTarget),
+                .heightIn(min = MinTouchTarget)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = item.name,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontFamily = WhistlMono,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 item.title?.let { title ->
                     Text(
@@ -1786,12 +1927,12 @@ private fun ToolRow(item: ChatItem.Tool) {
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = WhistlMono,
                         color = tokens.muted,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Text(text = status, style = MaterialTheme.typography.labelMedium, color = statusColour)
+            Text(text = status, style = MaterialTheme.typography.labelSmall, color = statusColour)
             if (item.output.isNotEmpty()) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -1799,17 +1940,27 @@ private fun ToolRow(item: ChatItem.Tool) {
                         if (expanded) R.string.agent_chat_hide_output else R.string.agent_chat_show_output,
                     ),
                     tint = tokens.muted,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
         if (expanded && item.output.isNotEmpty()) {
-            SelectionContainer {
-                Text(
-                    text = item.output,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = WhistlMono,
-                    color = tokens.dim,
-                )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = item.output,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = WhistlMono,
+                        color = tokens.dim,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

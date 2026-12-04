@@ -1,0 +1,4 @@
+{"type":"user","message":{"content":"Mostre o bloco de código com unicode e verifique o tool_result."}}
+{"type":"assistant","message":{"id":"m-tool","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"docs/example.md"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"# Example\n\n```kotlin\n    val greeting = \"Olá, ação! 🚀 日本語テスト — linha propositalmente muito longa para garantir scroll horizontal sem truncamento\"\n\n    fun sum(a: Int, b: Int): Int = a + b\n```"}]}}
+{"type":"assistant","message":{"id":"m-reply","content":[{"type":"text","text":"# Resumo\nVeja **negrito**, *itálico*, `código`, [Whistl](https://example.com/whistl) e emoji 🚀 日本語 ação.\n- primeiro item\n  - subitem recuado\n\n```kotlin\n    val line1 = \"espaços preservados 🚀 日本語 ação — sem cortar linha longa em telas estreitas\"\n\n    val line3 = 42\n```"}]}}
