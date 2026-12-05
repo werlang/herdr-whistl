@@ -5,6 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-05
+
+### Fixed
+
+- **OpenCode Chat renders agent replies again on OpenCode v2.4.4+.** Since OpenCode v2.4.4, assistant responses are
+  stored in `session_part` rows rather than inline in `content`, which left OpenCode Chat blank. The reader now
+  hydrates text, reasoning and tool parts from `session_part` while keeping compatibility with older stores; sessions
+  recorded before the OpenCode update continue working as before.
+
 ## [0.12.2] - 2026-12-04
 
 ### Added
