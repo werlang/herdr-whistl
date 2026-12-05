@@ -5,6 +5,33 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-04
+
+### Added
+
+- **The chat remembers the last view you used.** Choosing Chat (or Terminal) on an agent becomes the starting view for
+  the next agents you open, and the choice survives restarting the app. An agent whose harness has no transcript still
+  opens in Terminal, so the shell is never hidden, while the Chat preference stays saved for the next agent that supports
+  it.
+
+### Changed
+
+- **Chat renders the text it receives, and renders more of it.** Heading lines, bold, italic, inline code, indented lists
+  and fenced code blocks (with a language header and horizontal scrolling instead of truncation) are formatted; links are
+  tappable only for `http`/`https`, so a relative path or another scheme stays plain text. User and agent turns keep their
+  line breaks, and clipping is surrogate-safe across the Claude, Codex and Antigravity mappers, so emoji and wide glyphs are
+  no longer split.
+- **Chat style follows the desktop agents.** Your turn sits on the right in a subtle tonal card, the agent answers at full
+  width instead of a heavy bubble, code blocks carry a header, and the thought and tool rows are compact and secondary —
+  all with the app's existing theme tokens, light and dark.
+
+### Fixed
+
+- **The status filters on the Agents tab counted zero.** The app only understood the object form of a `status` payload, so
+  agents reporting the flat `{"app","state"}` shape (and statuses in a different case) fell out of every status chip while
+  "All" kept working. Both shapes are accepted now, an event without a status no longer clears a known one, and each chip's
+  count matches the rows it shows.
+
 ## [0.12.1] - 2026-12-04
 
 ### Fixed
