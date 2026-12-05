@@ -1,0 +1,136 @@
+{
+  "sessions": [
+    {
+      "id": "ses_parts",
+      "parentId": null,
+      "directory": "/home/u/project",
+      "title": "Parts feature",
+      "model": "{\"id\":\"model-x\",\"providerID\":\"provider-x\",\"variant\":\"default\"}",
+      "timeCreated": 1000,
+      "timeUpdated": 2000
+    }
+  ],
+  "messages": [
+    {
+      "id": "msg_parts_u1",
+      "sessionId": "ses_parts",
+      "type": "user",
+      "seq": 1,
+      "timeCreated": 1000,
+      "timeUpdated": 1000,
+      "data": {
+        "text": "Check the config file",
+        "files": []
+      }
+    },
+    {
+      "id": "msg_parts_a1",
+      "sessionId": "ses_parts",
+      "type": "assistant",
+      "seq": 2,
+      "timeCreated": 1100,
+      "timeUpdated": 1500,
+      "data": {
+        "agent": "build",
+        "model": {
+          "id": "model-x",
+          "providerID": "provider-x",
+          "variant": "default"
+        },
+        "content": [],
+        "finish": "stop"
+      }
+    },
+    {
+      "id": "msg_parts_idle",
+      "sessionId": "ses_parts",
+      "type": "idle",
+      "seq": 3,
+      "timeCreated": 1600,
+      "timeUpdated": 1600,
+      "data": {
+        "outcome": "succeeded"
+      }
+    }
+  ],
+  "parts": [
+    {
+      "messageId": "msg_parts_a1",
+      "sessionId": "ses_parts",
+      "ordinal": 0,
+      "type": "reasoning",
+      "callId": null,
+      "timeCreated": 1150,
+      "timeUpdated": 1150,
+      "data": {
+        "type": "reasoning",
+        "text": "Inspect the configuration before answering."
+      }
+    },
+    {
+      "messageId": "msg_parts_a1",
+      "sessionId": "ses_parts",
+      "ordinal": 1,
+      "type": "tool",
+      "callId": "call_ok",
+      "timeCreated": 1200,
+      "timeUpdated": 1250,
+      "data": {
+        "type": "tool",
+        "id": "call_ok",
+        "name": "read",
+        "executed": false,
+        "state": {
+          "status": "completed",
+          "input": {
+            "path": "config.json"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"ok\":true}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "messageId": "msg_parts_a1",
+      "sessionId": "ses_parts",
+      "ordinal": 2,
+      "type": "tool",
+      "callId": "call_err",
+      "timeCreated": 1300,
+      "timeUpdated": 1350,
+      "data": {
+        "type": "tool",
+        "id": "call_err",
+        "name": "read",
+        "executed": false,
+        "state": {
+          "status": "error",
+          "input": {
+            "path": "missing.json"
+          },
+          "error": {
+            "type": "aborted",
+            "message": "file not found"
+          }
+        }
+      }
+    },
+    {
+      "messageId": "msg_parts_a1",
+      "sessionId": "ses_parts",
+      "ordinal": 3,
+      "type": "text",
+      "callId": null,
+      "timeCreated": 1400,
+      "timeUpdated": 1450,
+      "data": {
+        "type": "text",
+        "text": "The config is valid and missing.json was not found."
+      }
+    }
+  ]
+}

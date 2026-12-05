@@ -27,6 +27,23 @@ connection.executescript(
     );
     """
 )
+if not fixture.get("omitPartsTable", False):
+    connection.executescript(
+        """
+        create table session_part (
+          message_id text not null,
+          session_id text not null,
+          ordinal integer not null,
+          type text not null,
+          call_id text,
+          time_created integer not null,
+          time_updated integer not null,
+          data text not null,
+          primary key (message_id, ordinal)
+        );
+        create index session_part_session_message_idx on session_part (session_id, message_id, ordinal);
+        """
+    )
 for session in fixture["sessions"]:
     connection.execute(
         "insert into session_v2 values (?,?,?,?,?,?,?)",
@@ -53,6 +70,23 @@ for message in fixture["messages"]:
             message["seq"],
             message["timeCreated"],
             message["timeUpdated"],
+            raw,
+        ),
+    )
+for part in fixture.get("parts", []):
+    raw = part.get("rawData")
+    if raw is None:
+        raw = json.dumps(part["data"], ensure_ascii=False, separators=(",", ":"))
+    connection.execute(
+        "insert into session_part values (?,?,?,?,?,?,?,?)",
+        (
+            part["messageId"],
+            part["sessionId"],
+            part["ordinal"],
+            part["type"],
+            part.get("callId"),
+            part["timeCreated"],
+            part["timeUpdated"],
             raw,
         ),
     )

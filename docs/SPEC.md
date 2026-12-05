@@ -484,8 +484,10 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   agent activity whose id is a `call_` id is left to that call stream. The policy depends on the tool family, not on
   which other items happen to be in the current byte window.
 - **OpenCode transcript (`machine.exec`, read-only).** OpenCode 2.x keeps its store at
-  `~/.local/share/opencode/opencode.db`: `session_v2` (id, parent_id, directory, title, model, times) and
-  `session_message` (one JSON row per user/assistant/system message, ordered by `seq`). One fixed Python asset,
+  `~/.local/share/opencode/opencode.db`: `session_v2` (id, parent_id, directory, title, model, times),
+  `session_message` (one JSON row per user/assistant/system message, ordered by `seq`), and, from OpenCode v2.4.4,
+  `session_part` (per-message parts ordered by `ordinal`, hydrated in one page-scoped `IN` query whenever an assistant
+  row has empty or missing inline `content`, with fingerprint and byte size reflecting the hydrated payload). One fixed Python asset,
   `chat/opencode-transcript.py`, is the body of a fixed `sh` trampoline:
   `sh -c 'command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"' <label> <body> <db> …`. The spawned
   program is therefore `sh`, which exists even when the interpreter does not, so a missing `python3` is a real exit 127

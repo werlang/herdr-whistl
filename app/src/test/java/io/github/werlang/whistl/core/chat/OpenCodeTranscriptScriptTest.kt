@@ -517,4 +517,84 @@ class OpenCodeTranscriptScriptTest {
         started.waitFor(20, TimeUnit.SECONDS)
         assertEquals(OpenCodeTranscriptState.NoHome, OpenCodeTranscriptCommand.parse(output).state)
     }
+
+    @Test
+    fun hydratesEmptyAssistantContentFromSessionPartInPollAndEarlier() {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+
+        val polled = poll("Parts feature", "/home/u/project")
+        assertEquals(OpenCodeTranscriptState.Ready, polled.state)
+        assertEquals("ses_parts", polled.sessionId)
+        val assistant = polled.messages.single { it.seq == 2L }
+        val content = (assistant.data as JsonObject)["content"] as JsonArray
+        assertEquals(listOf("reasoning", "tool", "tool", "text"), content.map { (it as JsonObject)["type"]!!.jsonPrimitive.content })
+        assertEquals(
+            "The config is valid and missing.json was not found.",
+            (content[3] as JsonObject)["text"]!!.jsonPrimitive.content,
+        )
+
+        val paged = earlier("ses_parts", beforeSeq = 3L, limit = 20)
+        assertEquals(OpenCodeTranscriptState.Ready, paged.state)
+        val pagedAssistant = paged.messages.single { it.seq == 2L }
+        assertEquals(assistant.fingerprint, pagedAssistant.fingerprint)
+        assertEquals(assistant.size, pagedAssistant.size)
+        val pagedContent = (pagedAssistant.data as JsonObject)["content"] as JsonArray
+        assertEquals(4, pagedContent.size)
+    }
+
+    @Test
+    fun partUpdateChangesFingerprintAndSizeWithoutMessageTimestampBump() {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+
+        val before = poll("Parts feature", "/home/u/project").messages.single { it.seq == 2L }
+        store.updatePart(
+            messageId = "msg_parts_a1",
+            ordinal = 3,
+            dataJson = """{"type":"text","text":"The config is valid, missing.json was not found, and all checks finished."}""",
+            updatedMs = 1490L,
+        )
+        val after = poll(
+            "Parts feature",
+            "/home/u/project",
+            since = before.timeUpdated,
+            sinceSeq = before.seq,
+            known = "ses_parts",
+        ).messages.single { it.seq == 2L }
+
+        assertNotEquals("part update did not change fingerprint", before.fingerprint, after.fingerprint)
+        assertTrue("part update did not grow hydrated size", after.size > before.size)
+    }
+
+    @Test
+    fun legacyStoreWithoutSessionPartTableStillReadsPollAndEarlier() {
+        store.dropPartsTable()
+
+        val polled = poll("Build feature", "/home/u/project")
+        assertEquals(OpenCodeTranscriptState.Ready, polled.state)
+        assertEquals("ses_main", polled.sessionId)
+        val assistant = polled.messages.single { it.seq == 3L }
+        assertEquals(4, ((assistant.data as JsonObject)["content"] as JsonArray).size)
+
+        val paged = earlier("ses_main", beforeSeq = 5L, limit = 20)
+        assertEquals(OpenCodeTranscriptState.Ready, paged.state)
+        assertEquals(4, ((paged.messages.single { it.seq == 3L }.data as JsonObject)["content"] as JsonArray).size)
+    }
+
+    @Test
+    fun inlineContentWinsWhenBothInlineContentAndSessionPartsExist() {
+        store.insertPart(
+            messageId = "m3",
+            sessionId = "ses_main",
+            ordinal = 0,
+            type = "text",
+            dataJson = """{"type":"text","text":"duplicate part"}""",
+            updatedMs = 1250L,
+        )
+
+        val polled = poll("Build feature", "/home/u/project")
+        assertEquals(OpenCodeTranscriptState.Ready, polled.state)
+        val content = (polled.messages.single { it.seq == 3L }.data as JsonObject)["content"] as JsonArray
+        assertEquals(4, content.size)
+        assertEquals("reasoning", (content[0] as JsonObject)["type"]!!.jsonPrimitive.content)
+    }
 }

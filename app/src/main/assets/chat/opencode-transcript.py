@@ -39,7 +39,7 @@ TYPE_CAP = 64
 TITLE_CAP = 256
 DIRECTORY_CAP = 1024
 SESSION_COLUMNS = "id, title, directory, time_updated"
-MESSAGE_COLUMNS = "seq, type, time_updated, data"
+MESSAGE_COLUMNS = "id, seq, type, time_updated, data"
 
 
 def emit(document, code=0):
@@ -179,14 +179,68 @@ def session_record(row):
     return record
 
 
-def message_record(row):
-    seq, kind, updated, raw = row
+def parse_json(raw):
+    """Parses one JSON text column, mapping NaN/Infinity to null and corrupt JSON to None."""
     try:
         # NaN/Infinity are not JSON; map them to null instead of failing the whole read.
-        parsed = json.loads(raw, parse_constant=lambda value: None)
+        return json.loads(raw, parse_constant=lambda value: None)
     except (TypeError, ValueError):
-        parsed = None
-    encoded = raw.encode("utf-8") if isinstance(raw, str) else b""
+        return None
+
+
+def has_session_part(connection):
+    """Whether this store has the OpenCode v2.4.4+ session_part table."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def needs_parts(kind, parsed):
+    """Whether an assistant row should hydrate content from session_part.
+
+    When a row carries both non-empty inline content and session_part rows,
+    inline content wins so migrated stores neither duplicate nor lose text.
+    """
+    if kind != "assistant" or not isinstance(parsed, dict):
+        return False
+    content = parsed.get("content")
+    return content is None or (isinstance(content, list) and len(content) == 0)
+
+
+def load_parts(connection, session_id, message_ids):
+    """Loads session_part payloads for one page in a single IN query, ordered by ordinal."""
+    if not message_ids or not has_session_part(connection):
+        return {}
+    placeholders = ",".join("?" for _ in message_ids)
+    rows = connection.execute(
+        "SELECT message_id, data FROM session_part "
+        "WHERE session_id = ? AND message_id IN (" + placeholders + ") "
+        "ORDER BY message_id ASC, ordinal ASC",
+        [session_id] + list(message_ids),
+    ).fetchall()
+    grouped = {}
+    for message_id, raw in rows:
+        part = parse_json(raw)
+        if part is not None:
+            grouped.setdefault(message_id, []).append(part)
+    return grouped
+
+
+def message_record(seq, kind, updated, raw, parsed, parts=None):
+    """Builds one message record, hydrating empty assistant content from session_part."""
+    hydrated = False
+    if parts and isinstance(parsed, dict):
+        parsed["content"] = parts
+        hydrated = True
+    if hydrated:
+        # Fingerprint and byte size cover the hydrated payload so a part update
+        # (e.g. streaming text or tool completion) replaces the row on screen.
+        encoded = json_bytes(parsed)
+    else:
+        encoded = raw.encode("utf-8") if isinstance(raw, str) else b""
     return {
         "seq": int(seq),
         "type": str(kind or ""),
@@ -195,6 +249,24 @@ def message_record(row):
         "size": len(encoded),
         "h": hashlib.sha256(encoded).hexdigest()[:16],
     }
+
+
+def build_records(connection, session_id, rows):
+    """Parses one page of session_message rows and hydrates assistant parts in one query."""
+    parsed_rows = []
+    candidate_ids = []
+    seen_ids = set()
+    for message_id, seq, kind, updated, raw in rows:
+        parsed = parse_json(raw)
+        parsed_rows.append((message_id, seq, kind, updated, raw, parsed))
+        if needs_parts(kind, parsed) and message_id not in seen_ids:
+            seen_ids.add(message_id)
+            candidate_ids.append(message_id)
+    parts_by_message = load_parts(connection, session_id, candidate_ids)
+    return [
+        message_record(seq, kind, updated, raw, parsed, parts_by_message.get(message_id))
+        for message_id, seq, kind, updated, raw, parsed in parsed_rows
+    ]
 
 
 def clip_text(text, cap):
@@ -351,7 +423,7 @@ def poll(connection, title, cwd, since, since_seq, limit, known_session, min_cre
         rows = rows[:rows_limit]
         has_earlier = False
 
-    records = [message_record(row) for row in rows]
+    records = build_records(connection, session_id, rows)
     # An initial page on a different session starts a fresh cursor, even when
     # the request still carried the previous session's values.
     cursor_time = 0 if initial else since
@@ -372,7 +444,7 @@ def earlier(connection, session_id, before_seq, limit):
     has_earlier = len(rows) > rows_limit
     rows = rows[:rows_limit]
     # rows is newest first, the allocation order; the frame is oldest first.
-    records = [message_record(row) for row in reversed(rows)]
+    records = build_records(connection, session_id, list(reversed(rows)))
     payload, _, _ = fit_document(None, records, has_earlier, False, True, 0, 0)
     emit_bytes(payload)
 

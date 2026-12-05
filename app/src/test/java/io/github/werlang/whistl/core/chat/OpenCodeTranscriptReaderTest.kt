@@ -510,6 +510,64 @@ class OpenCodeTranscriptReaderTest {
     }
 
     @Test
+    fun hydratesV244AssistantPartsInOrderWithAgentTextAndToolStatuses() = runBlocking {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+        val subject = reader(terminal(title = "OC | Parts feature"))
+
+        val read = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals("ses_parts", read.sessionId)
+        assertEquals(5, read.items.size)
+        assertEquals("Check the config file", (read.items[0] as ChatItem.User).text)
+        assertEquals("Inspect the configuration before answering.", (read.items[1] as ChatItem.Thought).text)
+        val completedTool = read.items[2] as ChatItem.Tool
+        assertEquals("read", completedTool.name)
+        assertEquals("config.json", completedTool.title)
+        assertEquals(ChatToolStatus.Done, completedTool.status)
+        assertEquals("""{"ok":true}""", completedTool.output)
+        val failedTool = read.items[3] as ChatItem.Tool
+        assertEquals("read", failedTool.name)
+        assertEquals("missing.json", failedTool.title)
+        assertEquals(ChatToolStatus.Failed, failedTool.status)
+        assertEquals("file not found", failedTool.output)
+        assertEquals(
+            "The config is valid and missing.json was not found.",
+            (read.items[4] as ChatItem.Assistant).text,
+        )
+    }
+
+    @Test
+    fun partUpdateOnBoundaryRowReplacesLoadedAssistantMessage() = runBlocking {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+        // Remove the trailing idle row so the assistant row sits at the live cursor boundary.
+        assertEquals(
+            0,
+            store.python(
+                "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"delete from session_message where id='msg_parts_idle'\"); c.commit(); c.close()",
+                store.database.absolutePath,
+            ).first,
+        )
+        val subject = reader(terminal(title = "OC | Parts feature"))
+        val initial = subject.refresh()
+        assertEquals(
+            "The config is valid and missing.json was not found.",
+            (initial.items.last() as ChatItem.Assistant).text,
+        )
+
+        store.updatePart(
+            messageId = "msg_parts_a1",
+            ordinal = 3,
+            dataJson = """{"type":"text","text":"Updated answer after tool completion."}""",
+            updatedMs = 1490L,
+        )
+        val updated = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, updated.status)
+        assertEquals("Updated answer after tool completion.", (updated.items.last() as ChatItem.Assistant).text)
+    }
+
+    @Test
     fun anUnknownHarnessDoesNotMatch() {
         val adapter = OpenCodeTranscriptAdapter(script)
         val claude = terminal(app = "claude-code").copy(

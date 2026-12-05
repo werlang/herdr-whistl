@@ -5,8 +5,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * A synthetic OpenCode SQLite store under one temporary `HOME` (SPEC §2.5). The fixture is JSON with one record per
- * row; a Python helper creates the real `session_v2`/`session_message` schema and inserts it. No real OpenCode store is
- * read or copied.
+ * row; a Python helper creates the real `session_v2`/`session_message`/`session_part` schema and inserts it. No real
+ * OpenCode store is read or copied.
  *
  * @param home the temporary home whose `.local/share/opencode/opencode.db` is the store.
  */
@@ -22,7 +22,7 @@ class OpenCodeStore(private val home: File) {
     /**
      * Creates the store from [fixture].
      *
-     * @param fixture a JSON document with `sessions` and `messages`.
+     * @param fixture a JSON document with `sessions`, `messages`, and optional `parts`.
      */
     fun create(fixture: File) {
         database.parentFile?.mkdirs()
@@ -129,6 +129,87 @@ class OpenCodeStore(private val home: File) {
         } finally {
             payload.delete()
         }
+    }
+
+    /**
+     * Inserts one `session_part` row for an assistant message.
+     *
+     * @param messageId the owning `session_message.id`.
+     * @param sessionId the owning `session_v2.id`.
+     * @param ordinal the zero-based part index inside the message.
+     * @param type the part type (`reasoning`, `text`, `tool`).
+     * @param dataJson the JSON payload of the part.
+     * @param updatedMs the part's creation and update timestamp.
+     * @param callId optional tool call identifier.
+     */
+    fun insertPart(
+        messageId: String,
+        sessionId: String,
+        ordinal: Int,
+        type: String,
+        dataJson: String,
+        updatedMs: Long,
+        callId: String? = null,
+    ) {
+        val code = """
+            import sqlite3, sys
+            connection = sqlite3.connect(sys.argv[1])
+            call_id = sys.argv[6] or None
+            connection.execute(
+                "insert into session_part values (?,?,?,?,?,?,?,?)",
+                (sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], call_id, int(sys.argv[7]), int(sys.argv[7]), sys.argv[8]),
+            )
+            connection.commit()
+            connection.close()
+        """.trimIndent()
+        val result = python(
+            code,
+            database.absolutePath,
+            messageId,
+            sessionId,
+            ordinal.toString(),
+            type,
+            callId.orEmpty(),
+            updatedMs.toString(),
+            dataJson,
+        )
+        check(result.first == 0) { "the synthetic part was not inserted: ${result.second}" }
+    }
+
+    /**
+     * Updates one `session_part` row's payload and timestamp without touching `session_message`.
+     *
+     * @param messageId the owning `session_message.id`.
+     * @param ordinal the zero-based part index inside the message.
+     * @param dataJson the new JSON payload.
+     * @param updatedMs the new update timestamp.
+     */
+    fun updatePart(messageId: String, ordinal: Int, dataJson: String, updatedMs: Long) {
+        val code = """
+            import sqlite3, sys
+            connection = sqlite3.connect(sys.argv[1])
+            connection.execute(
+                "update session_part set data=?, time_updated=? where message_id=? and ordinal=?",
+                (sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])),
+            )
+            connection.commit()
+            connection.close()
+        """.trimIndent()
+        val result = python(code, database.absolutePath, dataJson, updatedMs.toString(), messageId, ordinal.toString())
+        check(result.first == 0) { "the synthetic part was not updated: ${result.second}" }
+    }
+
+    /** Drops `session_part` to simulate a pre-v2.4.4 OpenCode store. */
+    fun dropPartsTable() {
+        val code = """
+            import sqlite3, sys
+            connection = sqlite3.connect(sys.argv[1])
+            connection.execute("drop table if exists session_part")
+            connection.commit()
+            connection.close()
+        """.trimIndent()
+        val result = python(code, database.absolutePath)
+        check(result.first == 0) { "the synthetic session_part table was not dropped: ${result.second}" }
     }
 
     /** Switches the store to WAL mode without opening a writer. */
