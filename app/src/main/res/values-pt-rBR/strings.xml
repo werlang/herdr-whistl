@@ -292,6 +292,17 @@
     <string name="space_menu_move_down">Mover para baixo</string>
     <string name="space_menu_rename">Renomear</string>
     <string name="space_menu_close">Fechar ambiente</string>
+    <string name="spaces_sort_manual">Ordem manual</string>
+    <string name="spaces_sort_name">Alfabética</string>
+    <string name="spaces_sort_priority">Prioridade</string>
+    <string name="spaces_sort_dirty">Alterações não commitadas</string>
+    <string name="spaces_sort_unpushed">Commits não enviados</string>
+    <string name="spaces_sort_activity">Última atividade</string>
+    <string name="spaces_sort_pinned_first">Manter fixados primeiro</string>
+    <string name="spaces_sort_pinned_first_hint">Manter ambientes fixados acima dos demais enquanto uma ordenação estiver ativa</string>
+    <string name="spaces_sort_description">Ordenar ambientes: %1$s</string>
+    <string name="spaces_sort_description_pinned">Ordenar ambientes: %1$s · fixados primeiro</string>
+    <string name="spaces_sort_refresh_git">Atualizar status do Git</string>
     <string name="space_menu_offline">Offline: estas ações precisam de conexão.</string>
     <string name="space_new_title">Novo ambiente</string>
     <string name="space_field_machine">Máquina</string>

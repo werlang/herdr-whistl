@@ -87,7 +87,7 @@ data class InterruptResult(
 /**
  * Result of `machine.exec`. Output is decoded from base64 to UTF-8 (SPEC §5).
  *
- * @property code the process exit code.
+ * @property code the process exit code, or -1 when a signal ends it.
  * @property stdout the decoded standard output.
  * @property stderr the decoded standard error.
  * @property timedOut whether hc stopped the command for taking too long.
@@ -382,16 +382,18 @@ class HcClient(
      * Calls `machine.exec`. `stdout` and `stderr` are base64 on the wire and are decoded here as UTF-8.
      *
      * @param argv the program and its arguments; a list, never a shell string.
+     * @param timeoutSeconds the core's process deadline in seconds, or null to use its default.
      * @return the exit code and decoded output.
      * @throws IllegalArgumentException when the wire output is not valid base64.
      */
-    suspend fun machineExec(argv: List<String>): ExecResult {
+    suspend fun machineExec(argv: List<String>, timeoutSeconds: Double? = null): ExecResult {
         val wire = command.typed<MachineExecParams, MachineExecWire>(
             "machine.exec",
-            MachineExecParams(argv = argv),
+            MachineExecParams(argv = argv, timeout = timeoutSeconds),
         )
         return ExecResult(
-            code = wire.code,
+            // The core sends null when a signal ends the process, including at its timeout.
+            code = wire.code ?: -1,
             stdout = decodeBase64Utf8(wire.stdout),
             stderr = decodeBase64Utf8(wire.stderr),
             timedOut = wire.timedOut,

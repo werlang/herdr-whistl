@@ -288,6 +288,17 @@
     <string name="space_menu_move_down">Move down</string>
     <string name="space_menu_rename">Rename</string>
     <string name="space_menu_close">Close space</string>
+    <string name="spaces_sort_manual">Manual order</string>
+    <string name="spaces_sort_name">Alphabetical</string>
+    <string name="spaces_sort_priority">Priority</string>
+    <string name="spaces_sort_dirty">Uncommitted changes</string>
+    <string name="spaces_sort_unpushed">Unpushed commits</string>
+    <string name="spaces_sort_activity">Last activity</string>
+    <string name="spaces_sort_pinned_first">Keep pinned spaces first</string>
+    <string name="spaces_sort_pinned_first_hint">Keep pinned spaces above the rest while a sort is active</string>
+    <string name="spaces_sort_description">Sort spaces: %1$s</string>
+    <string name="spaces_sort_description_pinned">Sort spaces: %1$s · pinned first</string>
+    <string name="spaces_sort_refresh_git">Refresh Git status</string>
     <string name="space_menu_offline">Offline: these actions need a connection.</string>
     <string name="space_new_title">New space</string>
     <string name="space_field_machine">Machine</string>

@@ -10,6 +10,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -67,6 +70,8 @@ import io.github.werlang.whistl.ui.spaces.NEW_SPACE_FOLDER_TAG
 import io.github.werlang.whistl.ui.spaces.NEW_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.RENAME_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.SPACE_MENU_SHEET_TAG
+import io.github.werlang.whistl.ui.spaces.SPACES_SORT_BUTTON_TAG
+import io.github.werlang.whistl.ui.spaces.SPACES_SORT_MENU_TAG
 import io.github.werlang.whistl.ui.theme.WhistlTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -135,6 +140,9 @@ enum class ShotScreen(val slug: String) {
 
     /** The Spaces list with the demo's spaces: pinned, a waiting badge, an offline group, an unresolved folder. */
     Spaces("spaces"),
+
+    /** The alphabetical sort menu with the pinned-first checkbox on. */
+    SpacesSortMenu("spaces-sort-menu"),
 
     /** The Spaces list with no space on any machine: the empty state. */
     SpacesEmpty("spaces-empty"),
@@ -313,7 +321,7 @@ fun ShotScreen.route(): String = when (this) {
     -> Routes.MACHINES
     ShotScreen.SpaceDetailEmpty -> Routes.space("mac", "sp_empty")
     ShotScreen.SpaceDetailMissing -> Routes.space("mac", "sp_missing")
-    ShotScreen.SpacesUnresolvedHome -> Routes.SPACES
+    ShotScreen.SpacesUnresolvedHome, ShotScreen.SpacesSortMenu -> Routes.SPACES
     ShotScreen.Spaces, ShotScreen.SpacesEmpty, ShotScreen.SpacesLong, ShotScreen.SpacesNoMachine, ShotScreen.NewSpace,
     ShotScreen.SpaceMenu, ShotScreen.RenameSpace, ShotScreen.CloseSpaceConfirm,
     -> Routes.SPACES
@@ -325,8 +333,7 @@ fun ShotScreen.route(): String = when (this) {
 }
 
 /**
- * The test tag of the sheet a screen shows over its list, or `null` when the screen is not a sheet. The sheet is captured from
- * its own node, because it is a separate window.
+ * The test tag of the sheet or popup a screen shows over its list. Its node belongs to a separate window.
  *
  * @return the tag, or `null`.
  */
@@ -341,6 +348,7 @@ fun ShotScreen.sheetTag(): String? = when (this) {
     ShotScreen.RemoveMachineConfirm -> REMOVE_MACHINE_SHEET_TAG
     ShotScreen.NewSpace -> NEW_SPACE_SHEET_TAG
     ShotScreen.SpaceMenu -> SPACE_MENU_SHEET_TAG
+    ShotScreen.SpacesSortMenu -> SPACES_SORT_MENU_TAG
     ShotScreen.RenameSpace -> RENAME_SPACE_SHEET_TAG
     ShotScreen.CloseSpaceConfirm -> CLOSE_SPACE_SHEET_TAG
     ShotScreen.NewAgentPicker -> PICKER_SHEET_TAG
@@ -381,6 +389,7 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.NewSpace -> app.getString(R.string.space_new_title)
         // With no machine, the list itself carries the reason New space is off.
         ShotScreen.SpacesNoMachine -> app.getString(R.string.spaces_new_requires_connected_machine)
+        ShotScreen.SpacesSortMenu -> app.getString(R.string.spaces_sort_pinned_first)
         ShotScreen.SpaceMenu -> "api"
         ShotScreen.RenameSpace -> app.getString(R.string.space_rename_title)
         ShotScreen.CloseSpaceConfirm -> app.getString(R.string.space_close_title, "api")
@@ -769,6 +778,20 @@ abstract class ScreenHarness {
                 composeRule.onNodeWithTag(NEW_SPACE_FOLDER_TAG, useUnmergedTree = true).performTextInput("/home/demo/web-app")
             }
 
+            ShotScreen.SpacesSortMenu -> {
+                val control = composeRule.onNodeWithTag(SPACES_SORT_BUTTON_TAG)
+                val alphabetical = app.getString(R.string.spaces_sort_name)
+                val pinnedLabel = app.getString(R.string.spaces_sort_pinned_first)
+                control.performClick()
+                composeRule.onNodeWithText(app.getString(R.string.spaces_sort_manual)).assertIsSelected()
+                composeRule.onNodeWithText(pinnedLabel).assertDoesNotExist()
+                clickByText(alphabetical)
+                control.performClick()
+                composeRule.onNodeWithText(alphabetical).assertIsSelected()
+                clickByText(pinnedLabel)
+                composeRule.onNodeWithText(pinnedLabel).assertIsOn()
+            }
+
             ShotScreen.SpaceMenu -> openSpaceMenu()
             ShotScreen.RenameSpace -> {
                 openSpaceMenu()
@@ -932,7 +955,7 @@ abstract class ScreenHarness {
     }
 
     /**
-     * Records the frame: a sheet from its own node (it is a separate window), the rest from the root.
+     * Records the frame from an overlay's own node when shown, or from the root otherwise.
      *
      * @param screen the screen.
      * @param name the golden's file name.

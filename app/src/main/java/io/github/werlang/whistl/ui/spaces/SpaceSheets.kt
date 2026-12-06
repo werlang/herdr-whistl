@@ -269,6 +269,7 @@ fun NewSpaceSheet(
  * @param onClose called to close it.
  * @param onNewAgent called to open the space's own screen, where an agent is started in it (0.6.4); `null` when the menu is
  *   already on that screen, which hides the row.
+ * @param showMoveActions whether this menu presents the manual order's Move up and Move down actions.
  * @param onDismiss called when the sheet closes.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -281,6 +282,7 @@ fun SpaceMenuSheet(
     onRename: () -> Unit,
     onClose: () -> Unit,
     onNewAgent: (() -> Unit)? = null,
+    showMoveActions: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(dragHandle = { SheetDragHandle() }, onDismissRequest = onDismiss, modifier = Modifier.testTag(SPACE_MENU_SHEET_TAG)) {
@@ -313,18 +315,20 @@ fun SpaceMenuSheet(
                 modifier = Modifier.testTag(MENU_SPACE_PIN_TAG),
                 onClick = onPin,
             )
-            SheetRow(
-                text = stringResource(R.string.space_menu_move_up),
-                enabled = !ref.offline && ref.canMoveUp,
-                modifier = Modifier.testTag(MENU_SPACE_MOVE_UP_TAG),
-                onClick = onMoveUp,
-            )
-            SheetRow(
-                text = stringResource(R.string.space_menu_move_down),
-                enabled = !ref.offline && ref.canMoveDown,
-                modifier = Modifier.testTag(MENU_SPACE_MOVE_DOWN_TAG),
-                onClick = onMoveDown,
-            )
+            if (showMoveActions) {
+                SheetRow(
+                    text = stringResource(R.string.space_menu_move_up),
+                    enabled = !ref.offline && ref.canMoveUp,
+                    modifier = Modifier.testTag(MENU_SPACE_MOVE_UP_TAG),
+                    onClick = onMoveUp,
+                )
+                SheetRow(
+                    text = stringResource(R.string.space_menu_move_down),
+                    enabled = !ref.offline && ref.canMoveDown,
+                    modifier = Modifier.testTag(MENU_SPACE_MOVE_DOWN_TAG),
+                    onClick = onMoveDown,
+                )
+            }
             SheetRow(
                 text = stringResource(R.string.space_menu_rename),
                 enabled = !ref.offline,

@@ -13,15 +13,26 @@ import io.github.werlang.whistl.data.FolderResolution
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.MachinesRepository
+import io.github.werlang.whistl.data.SettingsRepository
 import io.github.werlang.whistl.data.SpaceField
+import io.github.werlang.whistl.data.SpaceGitCounts
+import io.github.werlang.whistl.data.SpaceGitFolder
+import io.github.werlang.whistl.data.SpaceGitProbe
+import io.github.werlang.whistl.data.SpaceGitRefresh
+import io.github.werlang.whistl.data.SpaceGitStatus
 import io.github.werlang.whistl.data.SpaceRecord
 import io.github.werlang.whistl.data.SpaceResult
+import io.github.werlang.whistl.data.SpaceSort
+import io.github.werlang.whistl.data.SpaceSortMode
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.data.defaultSpaceName
+import io.github.werlang.whistl.data.gitFolder
 import io.github.werlang.whistl.data.isWaitingForUser
+import io.github.werlang.whistl.data.orderSpaces
 import io.github.werlang.whistl.data.withLiveTerminal
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.Machine
 import io.github.werlang.whistl.domain.Rejection
 import io.github.werlang.whistl.domain.TerminalState
@@ -35,8 +46,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * How a space's folder reads on its row (phase 4 decision 1): checked on this connection, not checked on this device yet, or
@@ -252,6 +266,7 @@ data class CloseUi(val target: SpaceRef, val agentCount: Int)
  * @property close the close confirmation, or `null`.
  * @property hasConnectedMachine whether any machine is connected: New space needs one, so the add button and the empty
  *   state's button are off without it.
+ * @property sort the device's active order and optional pinned-first partition.
  */
 data class SpacesUiState(
     val groups: List<SpaceGroup>,
@@ -266,13 +281,14 @@ data class SpacesUiState(
     /** The folder picker, or `null` when it is not open. */
     val folderPicker: FolderPickerUi? = null,
     val hasConnectedMachine: Boolean = false,
+    val sort: SpaceSort = SpaceSort(),
 )
 
 /**
  * Whether each row of a machine can move up and down: a neighbour counts only when it is in the same pin section, so a move
  * never crosses the pinned boundary (the rule of the repository's `moved()`).
  *
- * @param rows the machine's spaces, in display order.
+ * @param rows the machine's spaces, in the repository's manual order.
  * @return for each row, whether it can move up and whether it can move down.
  */
 fun moveRules(rows: List<SpaceRecord>): List<Pair<Boolean, Boolean>> = rows.mapIndexed { index, row ->
@@ -337,14 +353,15 @@ private data class Sheets(
 )
 
 /**
- * The Spaces screen (SPEC §2.2, phase 4b r2): the spaces of each machine in the repository's order, the row menu (Pin, Move
- * up, Move down, Rename, Close space), the New space sheet, and the rename and close sheets. Events in, state out.
+ * The Spaces screen (SPEC §2.2): each machine's spaces, their display order and row actions, and the space-edit sheets.
  *
- * The order is the repository's: pinned first, then the user's order. This view model does not sort.
+ * The repository supplies the manual order. Other modes reorder only the rows in each machine group.
  *
  * @param spaces the spaces of each machine, and their edits.
  * @param agents the agents, for each row's dots and the close count.
  * @param machines the added machines, for the New space choices and each group's name.
+ * @param settings device-only Spaces sort preferences.
+ * @param clock monotonic time for the per-machine Git cache.
  */
 class SpacesViewModel(
     private val spaces: SpacesRepository,
@@ -352,6 +369,8 @@ class SpacesViewModel(
     private val machines: MachinesRepository,
     private val machineFilter: StateFlow<String?> = MutableStateFlow(null),
     private val browser: FolderBrowser = ExecFolderBrowser(machines),
+    private val settings: SettingsRepository,
+    clock: Clock,
 ) : ViewModel() {
     private val sheets = MutableStateFlow(Sheets())
 
@@ -361,16 +380,83 @@ class SpacesViewModel(
     /** The machine list and their states together: the group names and the New space choices read both. */
     private val machineStates = combine(machines.machines(), connections, ::Pair)
 
+    private val sort = settings.settings.map { it.spacesSort }.distinctUntilChanged()
+    private val sortLocale = MutableStateFlow(Locale.getDefault())
+    private val gitStatus = SpaceGitStatus(SpaceGitProbe(machines), clock)
+    private val gitRefresh = MutableStateFlow<Long?>(null)
+    private var refreshGeneration = 0L
+
+    private data class Ordering(
+        val sort: SpaceSort,
+        val locale: Locale,
+        val git: Map<String, Map<SpaceGitFolder, SpaceGitCounts>>,
+    )
+
+    private val ordering = combine(sort, sortLocale, gitStatus.values, ::Ordering)
+
+    init {
+        // Filtered destinations request only the group they show. Repository and connection flows can publish at
+        // different times on reconnect, so a machine is eligible only when both know it is online.
+        val gitMode = sort.map { it.mode.usesGit }.distinctUntilChanged()
+        val requests = combine(
+            spaces.groups(), connections, machineFilter, gitRefresh, gitMode,
+        ) { groups, states, filter, generation, usesGit ->
+            val targets = if (generation == null || !usesGit) emptyMap() else groups
+                .filter { !it.offline && states[it.machineId] is ConnectionState.Connected }
+                .filter { filter == null || it.machineId == filter }
+                .mapNotNull { group ->
+                    val folders = group.spaces.filter { it.folder.isNotBlank() }.mapTo(mutableSetOf()) { it.gitFolder() }
+                    folders.takeIf { it.isNotEmpty() }?.let { group.machineId to it }
+                }.toMap()
+            SpaceGitRefresh(generation, targets)
+        }
+        viewModelScope.launch { gitStatus.observe(requests) }
+    }
+
     /** The screen's state. */
     val state: StateFlow<SpacesUiState> = combine(
-        spaces.groups(),
-        agents.agents,
+        combine(spaces.groups(), agents.agents, ::Pair),
         machineStates,
         sheets,
         machineFilter,
-    ) { groups, agentList, (machineList, states), open, filter ->
-        build(groups, agentList.withLiveTerminal(), machineList, states, open, filter)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, SpacesUiState(emptyList(), false, true, null, null, null, null))
+        ordering,
+    ) { (groups, agentList), (machineList, states), open, filter, order ->
+        build(groups, agentList.withLiveTerminal(), machineList, states, open, filter, order)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        SpacesUiState(emptyList(), false, true, null, null, null, null, sort = settings.settings.value.spacesSort),
+    )
+
+    /** Saves the sort choice on this device. */
+    fun setSortMode(mode: SpaceSortMode) = settings.setSpacesSortMode(mode)
+
+    /** The manual order does not use the optional pinned-first partition. */
+    fun setPinnedFirst(pinnedFirst: Boolean) {
+        if (settings.settings.value.spacesSort.mode != SpaceSortMode.Manual) settings.setSpacesPinnedFirst(pinnedFirst)
+    }
+
+    /** Uses the locale of the currently rendered app for name collation. */
+    fun setSortLocale(locale: Locale) {
+        sortLocale.value = locale
+    }
+
+    /** Screen entry makes the visible, connected groups eligible for a Git refresh. */
+    fun enterScreen() {
+        gitRefresh.value = ++refreshGeneration
+    }
+
+    /** Leaving the screen stops Git reads and retains the last snapshots in this model. */
+    fun leaveScreen() {
+        gitRefresh.value = null
+    }
+
+    /** Refreshes the visible groups in a Git sort, subject to the machine's cache lifetime. */
+    fun refreshGit() {
+        if (gitRefresh.value != null && settings.settings.value.spacesSort.mode.usesGit) {
+            gitRefresh.value = ++refreshGeneration
+        }
+    }
 
     /**
      * Opens the folder picker at the new space's machine home (phase 9, SPEC 2.3). Nothing happens when the sheet is
@@ -606,7 +692,9 @@ class SpacesViewModel(
         sheets.value = sheets.value.copy(closeFor = null)
     }
 
+    /** Rechecks the preference before writing in case the menu was open while the order changed. */
     private fun move(up: Boolean) {
+        if (settings.settings.value.spacesSort.mode != SpaceSortMode.Manual) return
         val key = sheets.value.menuFor ?: return
         val ref = refOf(key) ?: return
         val allowed = if (up) ref.canMoveUp else ref.canMoveDown
@@ -632,6 +720,7 @@ class SpacesViewModel(
         return null
     }
 
+    /** Builds screen state with one consistent sort preference and Git snapshot for all visible groups. */
     private fun build(
         groups: List<MachineSpaces>,
         agentList: List<MachineAgent>,
@@ -639,10 +728,11 @@ class SpacesViewModel(
         connections: Map<String, ConnectionState>,
         open: Sheets,
         filter: String?,
+        ordering: Ordering,
     ): SpacesUiState {
         // The filter only hides groups: counts, menus and the machine picker keep working on every machine.
         val shown = groups.filter { filter == null || it.machineId == filter }
-        val groupUi = shown.map { group -> groupOf(group, agentList, machineList, connections) }
+        val groupUi = shown.map { group -> groupOf(group, agentList, machineList, connections, ordering) }
         val choices = machineList.map { machine ->
             val offline = groups.firstOrNull { it.machineId == machine.id }?.offline ?: true
             val (status, issue) = connections[machine.id]?.let(::classify)
@@ -668,6 +758,7 @@ class SpacesViewModel(
             hasMachines = machineList.isNotEmpty(),
             isEmpty = groupUi.all { it.rows.isEmpty() },
             hasConnectedMachine = choices.any { it.status == MachineStatus.Connected },
+            sort = ordering.sort,
             filterName = filter?.let { id -> machineList.firstOrNull { it.id == id }?.name ?: id },
             newSpace = open.newSpace?.let { newSpaceUi(it, choices) },
             menu = menuRef,
@@ -680,14 +771,20 @@ class SpacesViewModel(
         )
     }
 
+    /** Builds one flat machine group. Only manual rows can inherit the repository's move rules. */
     private fun groupOf(
         group: MachineSpaces,
         agentList: List<MachineAgent>,
         machineList: List<Machine>,
         connections: Map<String, ConnectionState>,
+        ordering: Ordering,
     ): SpaceGroup {
         val machine = machineList.firstOrNull { it.id == group.machineId }
-        val rules = moveRules(group.spaces)
+        val agentsBySpace = agentList.filter { it.machineId == group.machineId }.groupBy { it.spaceId }
+        val rules = if (ordering.sort.mode == SpaceSortMode.Manual) moveRules(group.spaces) else emptyList()
+        val displayed = orderSpaces(
+            group.spaces, ordering.sort, ordering.locale, agentsBySpace, ordering.git[group.machineId].orEmpty(),
+        )
         val (status, issue) = connections[group.machineId]?.let(::classify)
             ?: (if (group.offline) MachineStatus.Offline else MachineStatus.Connected) to null
         return SpaceGroup(
@@ -697,8 +794,8 @@ class SpacesViewModel(
             offline = group.offline,
             machineStatus = status,
             machineIssue = issue,
-            rows = group.spaces.mapIndexed { index, space ->
-                val mine = agentList.filter { it.machineId == group.machineId && it.spaceId == space.id }
+            rows = displayed.mapIndexed { index, space ->
+                val mine = agentsBySpace[space.id].orEmpty()
                 SpaceRow(
                     machineId = group.machineId,
                     spaceId = space.id,
@@ -716,8 +813,8 @@ class SpacesViewModel(
                     },
                     waitingCount = mine.count { it.agent.terminal.isWaitingForUser() },
                     folderState = folderStateOf(group.resolutionOf(space), space.folder),
-                    canMoveUp = rules[index].first,
-                    canMoveDown = rules[index].second,
+                    canMoveUp = rules.getOrNull(index)?.first == true,
+                    canMoveDown = rules.getOrNull(index)?.second == true,
                     dimmed = group.offline,
                 )
             },

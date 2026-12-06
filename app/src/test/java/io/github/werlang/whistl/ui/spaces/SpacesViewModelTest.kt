@@ -2,39 +2,56 @@ package io.github.werlang.whistl.ui.spaces
 
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.ConnectionState
+import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.ErrorKind
 import io.github.werlang.whistl.data.FolderResolution
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.SpaceRecord
 import io.github.werlang.whistl.data.SpaceResult
+import io.github.werlang.whistl.data.SpaceSortMode
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.Agent
-import io.github.werlang.whistl.ui.machines.MachineAddress
-import io.github.werlang.whistl.ui.machines.MachineIssue
-import io.github.werlang.whistl.ui.machines.MachineStatus
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
+import io.github.werlang.whistl.domain.Machine
 import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
+import io.github.werlang.whistl.support.FakeLinePipe
+import io.github.werlang.whistl.support.Fixtures
+import io.github.werlang.whistl.support.InMemorySettingsStore
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.RepoStack
 import io.github.werlang.whistl.support.ScriptedMachines
 import io.github.werlang.whistl.support.StaticAgents
 import io.github.werlang.whistl.support.StaticSpaces
+import io.github.werlang.whistl.support.clientWith
 import io.github.werlang.whistl.support.eventLine
+import io.github.werlang.whistl.support.requestIdOf
 import io.github.werlang.whistl.support.terminalJson
-import io.github.werlang.whistl.domain.Machine
 import io.github.werlang.whistl.support.testHello
+import io.github.werlang.whistl.support.withId
+import io.github.werlang.whistl.ui.machines.MachineAddress
+import io.github.werlang.whistl.ui.machines.MachineIssue
+import io.github.werlang.whistl.ui.machines.MachineStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.Base64
+import java.util.Locale
 
 /**
  * The Spaces screen (SPEC §2.2, phase 4b r2): grouping, the repository's order, the waiting badge, the offline and unresolved
@@ -43,6 +60,9 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpacesViewModelTest {
+
+    private val settings = DefaultSettingsRepository(InMemorySettingsStore())
+    private val clock = Clock { 0L }
 
     @get:Rule
     val main = MainDispatcherRule()
@@ -120,7 +140,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         val machine = stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
         val ids = listOf("one", "two", "three", "four").map { name ->
             (stack.spaces.create(machine, "~/$name", name) as SpaceResult.Done).spaceId
@@ -133,22 +153,122 @@ class SpacesViewModelTest {
         assertEquals(listOf(true, true, false, false), vm.state.value.groups.first().rows.map { it.pinned })
     }
 
-    /** The view model keeps the order it is given: it does not sort, even when the list is out of order. */
+    /** Manual mode keeps the repository's order, even when the test supplies rows in an unusual order. */
     @Test
     fun theViewModelDoesNotResortTheRepositoryOrder() {
         val spaces = StaticSpaces(
             listOf(group(listOf(space("b", "beta", pinned = false, order = 1), space("a", "alpha", pinned = true, order = 0)))),
         )
-        val vm = SpacesViewModel(spaces, StaticAgents(), machines())
+        val vm = SpacesViewModel(spaces, StaticAgents(), machines(), settings = settings, clock = clock)
 
         assertEquals(listOf("beta", "alpha"), rowNames(vm))
+    }
+
+    /** Alphabetical sorting is local to each machine and masks move actions until Manual returns. */
+    @Test
+    fun sortedRowsAndMenusNeverOfferMoves() {
+        val manual = listOf(space("p", "Zulu", pinned = true), space("a", "Ábaco"), space("b", "ábaco"))
+        val another = machine().copy(id = "another")
+        val repo = machines().apply { put(another, ConnectionState.Connected(testHello())) }
+        val source = StaticSpaces(listOf(group(manual), group(manual.reversed()).copy(machineId = another.id)))
+        val vm = SpacesViewModel(source, StaticAgents(), repo, settings = settings, clock = clock)
+        vm.openMenu(MACHINE, "a")
+        assertTrue(vm.state.value.menu!!.canMoveDown)
+
+        vm.setSortLocale(Locale.forLanguageTag("pt-BR"))
+        vm.setSortMode(SpaceSortMode.Name)
+        assertEquals(listOf("Ábaco", "ábaco", "Zulu"), rowNames(vm))
+        assertEquals(listOf("ábaco", "Ábaco", "Zulu"), vm.state.value.groups[1].rows.map { it.name })
+        assertTrue(vm.state.value.groups.flatMap { it.rows }.none { it.canMoveUp || it.canMoveDown })
+        assertFalse(vm.state.value.menu!!.canMoveDown)
+        vm.moveDown()
+
+        vm.setPinnedFirst(true)
+        assertEquals(listOf("Zulu", "Ábaco", "ábaco"), rowNames(vm))
+        vm.setSortMode(SpaceSortMode.Manual)
+        assertEquals(manual.map { it.name }, rowNames(vm))
+        assertTrue(vm.state.value.menu!!.canMoveDown)
+        assertFalse(vm.state.value.menu!!.canMoveUp)
+        assertEquals(manual, source.groups().value[0].spaces)
+    }
+
+    /** Priority and recency use the maximum across the visible agents belonging to each machine's space. */
+    @Test
+    fun priorityAndActivityUseTheMaximumAgentValueWithinEachSpace() {
+        val empty = space("empty", "Empty")
+        val idle = space("idle", "Idle")
+        val done = space("done", "Done")
+        val blocked = space("blocked", "Blocked")
+        val working = space("working", "Working")
+        fun agent(space: SpaceRecord, status: AgentStatus, ms: Long, machineId: String = MACHINE): MachineAgent =
+            MachineAgent(machineId, Agent(terminal("t${status.name}$ms", status)), space, updatedMs = ms)
+        val agents = listOf(
+            agent(idle, AgentStatus.Idle, 1),
+            agent(done, AgentStatus.Done, 4),
+            agent(blocked, AgentStatus.Working, 0),
+            agent(blocked, AgentStatus.Blocked, 2),
+            agent(working, AgentStatus.Working, 4),
+            agent(working, AgentStatus.Error, 3),
+            agent(empty, AgentStatus.Blocked, 42, machineId = "another"),
+        )
+        val manual = listOf(empty, idle, done, blocked, working)
+        val vm = SpacesViewModel(StaticSpaces(listOf(group(manual))), StaticAgents(agents), machines(), settings = settings, clock = clock)
+
+        vm.setSortMode(SpaceSortMode.Priority)
+        assertEquals(listOf("Blocked", "Idle", "Done", "Empty", "Working"), rowNames(vm))
+        vm.setSortMode(SpaceSortMode.Activity)
+        assertEquals(listOf("Done", "Working", "Blocked", "Idle", "Empty"), rowNames(vm))
+    }
+
+    /** The production view model only probes visible Git-mode machines and keeps blank spaces out of the RPC. */
+    @Test
+    fun gitSortProbesOnlyWhenVisibleAndReusesOneBatchAcrossBothGitModes() = runTest {
+        val response = Fixtures.load("exec_installed.json").response
+        val counts = Base64.getEncoder().encodeToString("clean\t0\t4\ndirty\t3\t0\n".toByteArray())
+        val result = JsonObject(response.getValue("result").jsonObject + ("stdout" to JsonPrimitive(counts)))
+        val pipe = FakeLinePipe { request -> push(withId(JsonObject(response + ("result" to result)), requestIdOf(request))) }
+        val repo = machines().apply {
+            put(machine().copy(id = "offline"), ConnectionState.Offline)
+            leaseClient = clientWith(command = pipe)
+        }
+        val clean = space("clean", "Clean")
+        val dirty = space("dirty", "Dirty")
+        val blank = space("blank", "Blank").copy(folder = "")
+        val groups = listOf(group(listOf(blank, clean, dirty)), group(listOf(clean), offline = true).copy(machineId = "offline"))
+        val vm = SpacesViewModel(StaticSpaces(groups), StaticAgents(), repo, settings = settings, clock = clock)
+        vm.enterScreen()
+        runCurrent()
+        assertTrue(pipe.written.isEmpty())
+        vm.leaveScreen()
+        vm.setSortMode(SpaceSortMode.Dirty)
+        runCurrent()
+        assertTrue(pipe.written.isEmpty())
+
+        vm.enterScreen()
+        runCurrent()
+        assertEquals(listOf("Dirty", "Blank", "Clean"), rowNames(vm))
+        val request = Json.parseToJsonElement(pipe.written.single()).jsonObject
+        assertEquals("machine.exec", request.getValue("method").jsonPrimitive.content)
+        val params = request.getValue("params").jsonObject
+        assertEquals("9.0", params.getValue("timeout").jsonPrimitive.content)
+        assertEquals(
+            listOf("clean", "~/Clean", "dirty", "~/Dirty"),
+            params.getValue("argv").jsonArray.drop(4).map { it.jsonPrimitive.content },
+        )
+
+        vm.setSortMode(SpaceSortMode.Unpushed)
+        vm.refreshGit()
+        runCurrent()
+        assertEquals(listOf("Clean", "Blank", "Dirty"), rowNames(vm))
+        assertEquals(1, pipe.written.size)
+        vm.leaveScreen()
     }
 
     /** Each machine is one group, in machine order, with the machine's name and address. */
     @Test
     fun eachMachineIsOneGroupWithItsNameAndAddress() {
         val spaces = StaticSpaces(listOf(group(listOf(space("a", "alpha")))))
-        val vm = SpacesViewModel(spaces, StaticAgents(), machines())
+        val vm = SpacesViewModel(spaces, StaticAgents(), machines(), settings = settings, clock = clock)
 
         val group = vm.state.value.groups.single()
         assertEquals("build", group.name)
@@ -184,6 +304,8 @@ class SpacesViewModelTest {
                 StaticSpaces(listOf(group(emptyList(), offline = connection !is ConnectionState.Connected))),
                 StaticAgents(),
                 machines,
+                settings = settings,
+            clock = clock,
             )
 
             vm.openNewSpace()
@@ -204,7 +326,7 @@ class SpacesViewModelTest {
         val docs = space("docs", "docs", order = 1)
         val blocked = MachineAgent(MACHINE, Agent(terminal("t-1", AgentStatus.Blocked, labels = mapOf(Agent.SPACE_LABEL to "web"))), web)
         val working = MachineAgent(MACHINE, Agent(terminal("t-2", AgentStatus.Working, labels = mapOf(Agent.SPACE_LABEL to "docs"))), docs)
-        val vm = SpacesViewModel(StaticSpaces(listOf(group(listOf(web, docs)))), StaticAgents(listOf(blocked, working)), machines())
+        val vm = SpacesViewModel(StaticSpaces(listOf(group(listOf(web, docs)))), StaticAgents(listOf(blocked, working)), machines(), settings = settings, clock = clock)
 
         val rows = vm.state.value.groups.single().rows.associateBy { it.name }
         assertEquals(1, rows.getValue("web").waitingCount)
@@ -221,7 +343,7 @@ class SpacesViewModelTest {
             Agent(terminal("t-1", AgentStatus.Blocked, state = TerminalState.Finished, labels = mapOf(Agent.SPACE_LABEL to "web"))),
             web,
         )
-        val vm = SpacesViewModel(StaticSpaces(listOf(group(listOf(web)))), StaticAgents(listOf(finished)), machines())
+        val vm = SpacesViewModel(StaticSpaces(listOf(group(listOf(web)))), StaticAgents(listOf(finished)), machines(), settings = settings, clock = clock)
 
         assertEquals(0, vm.state.value.groups.single().rows.single().waitingCount)
     }
@@ -233,6 +355,8 @@ class SpacesViewModelTest {
             StaticSpaces(listOf(group(listOf(space("a", "alpha")), offline = true))),
             StaticAgents(),
             machines(),
+            settings = settings,
+            clock = clock,
         )
 
         val group = vm.state.value.groups.single()
@@ -248,6 +372,8 @@ class SpacesViewModelTest {
             StaticSpaces(listOf(group(listOf(space("a", "alpha"), space("b", "beta"), space("c", "gamma")), resolutions = resolutions))),
             StaticAgents(),
             machines(),
+            settings = settings,
+            clock = clock,
         )
 
         val rows = vm.state.value.groups.single().rows.associateBy { it.name }
@@ -267,6 +393,8 @@ class SpacesViewModelTest {
             StaticSpaces(listOf(group(listOf(space("a", "alpha")), resolutions = resolutions))),
             StaticAgents(),
             machines(),
+            settings = settings,
+            clock = clock,
         )
 
         val row = vm.state.value.groups.single().rows.single()
@@ -299,7 +427,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         val machine = stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
         val ids = listOf("a", "b", "c").map { name -> (stack.spaces.create(machine, "~/$name", name) as SpaceResult.Done).spaceId }
         runCurrent()
@@ -329,7 +457,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         val machine = stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
         val id = (stack.spaces.create(machine, "~/web", "web") as SpaceResult.Done).spaceId
         runCurrent()
@@ -364,7 +492,7 @@ class SpacesViewModelTest {
         stack.pushEvent(eventLine("created", "t-1", 2, agent))
         stack.core.terminals += agent
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openMenu(machine, id)
@@ -383,7 +511,7 @@ class SpacesViewModelTest {
     /** New space: the first machine is the default, and the name placeholder is the folder's last segment as it is typed. */
     @Test
     fun newSpaceDefaultsToTheFirstMachineAndTheFolderLastSegment() {
-        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), machines())
+        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), machines(), settings = settings, clock = clock)
 
         vm.openNewSpace()
         assertEquals(MACHINE, vm.state.value.newSpace?.selectedId)
@@ -399,7 +527,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         val machine = stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openNewSpace()
@@ -419,7 +547,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openNewSpace()
@@ -437,7 +565,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines)
+        val vm = SpacesViewModel(stack.spaces, stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openNewSpace()
@@ -451,7 +579,7 @@ class SpacesViewModelTest {
     /** A machine that is offline cannot take a new space: the sheet says so. */
     @Test
     fun aNewSpaceOnAnOfflineMachineSaysSo() {
-        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), machines())
+        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), machines(), settings = settings, clock = clock)
 
         vm.openNewSpace()
         vm.createSpace()
@@ -465,7 +593,7 @@ class SpacesViewModelTest {
      */
     @Test
     fun withNoMachineThereAreNoRowsAndNewSpaceIsOff() {
-        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), ScriptedMachines())
+        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), ScriptedMachines(), settings = settings, clock = clock)
 
         vm.openNewSpace()
 
@@ -480,7 +608,7 @@ class SpacesViewModelTest {
     fun newSpaceIsOffWhenEveryMachineIsOffline() {
         val repo = ScriptedMachines()
         repo.put(machine(), ConnectionState.Offline)
-        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), repo)
+        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), repo, settings = settings, clock = clock)
 
         assertTrue("the machine is still listed", vm.state.value.hasMachines)
         assertFalse(vm.state.value.hasConnectedMachine)
@@ -495,7 +623,7 @@ class SpacesViewModelTest {
     fun newSpaceIsOnWhenOneMachineIsConnected() {
         val repo = machines()
         repo.put(Machine(id = "m2", name = "off", host = "off.lan", port = 22, user = "ci"), ConnectionState.Offline)
-        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), repo)
+        val vm = SpacesViewModel(StaticSpaces(emptyList()), StaticAgents(), repo, settings = settings, clock = clock)
 
         assertTrue(vm.state.value.hasConnectedMachine)
 
@@ -507,7 +635,7 @@ class SpacesViewModelTest {
     /** A machine with no spaces is an empty list on a machine that exists. */
     @Test
     fun aMachineWithNoSpacesIsEmptyButStillListed() {
-        val vm = SpacesViewModel(StaticSpaces(listOf(group(emptyList()))), StaticAgents(), machines())
+        val vm = SpacesViewModel(StaticSpaces(listOf(group(emptyList()))), StaticAgents(), machines(), settings = settings, clock = clock)
 
         assertTrue(vm.state.value.hasMachines)
         assertTrue(vm.state.value.isEmpty)
@@ -521,6 +649,8 @@ class SpacesViewModelTest {
             StaticSpaces(listOf(group(listOf(space("a", "alpha")), offline = true))),
             StaticAgents(),
             machines(),
+            settings = settings,
+            clock = clock,
         )
 
         vm.openMenu(MACHINE, "a")
@@ -554,7 +684,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.UnknownSpace("sp_gone")), stack.agents, stack.machines)
+        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.UnknownSpace("sp_gone")), stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openNewSpace()
@@ -573,7 +703,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         val machine = stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines)
+        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
         vm.openNewSpace()
         vm.pickMachine(machine)
@@ -594,7 +724,7 @@ class SpacesViewModelTest {
         val stack = RepoStack(this)
         stack.addMachine()
         runCurrent()
-        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines)
+        val vm = SpacesViewModel(CreateAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
         vm.openNewSpace()
         vm.pickMachine(stack.machines.machines().value.single().id)
@@ -618,7 +748,7 @@ class SpacesViewModelTest {
         runCurrent()
         val id = (stack.spaces.create(machine, "~/web", "web") as SpaceResult.Done).spaceId
         runCurrent()
-        val vm = SpacesViewModel(RenameAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines)
+        val vm = SpacesViewModel(RenameAnswers(stack.spaces, SpaceResult.MachineOffline), stack.agents, stack.machines, settings = settings, clock = clock)
         runCurrent()
 
         vm.openMenu(machine, id)
