@@ -107,7 +107,7 @@ internal class SpaceGitProbe(private val exec: suspend (String, List<String>) ->
                 shift 2
                 case "$folder" in
                     '~') folder=$HOME ;;
-                    '~/'*) folder="$HOME/${folder#~/}" ;;
+                    '~/'*) folder="$HOME/${folder#\~/}" ;;
                 esac
                 if status=$(git -C "$folder" --no-optional-locks -c core.fsmonitor=false status --porcelain=v2 --branch --ahead-behind 2>&1); then
                     counts=$(printf '%s\n' "$status" | awk '
