@@ -5,6 +5,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-06
+
+### Added
+
+- **Full GFM/CommonMark Markdown in Chat UI:** GFM tables with alignment and horizontal scrolling, nested blockquotes, horizontal rules, task lists (`[ ]`/`[x]`) and multi-block/ordered lists, `~~~` fenced code blocks, multi-line paragraphs with hard breaks, strikethrough/nested inline formatting/autolinks/escapes/entities, image attachment cards, and Markdown rendering inside expanded thinking rows.
+- **Pinned last user prompt in Chat UI:** compact 2-line sticky strip at the top of the Chat surface across all 4 harnesses; tapping scrolls the prompt to the top and pauses auto-follow until scrolling back to the bottom edge (with `Jump to latest` preserved in detached history).
+- **Spaces list sorting & Git probes:** sort menu with 6 modes (`Manual order`, `Alphabetical`, `Priority`, `Uncommitted changes`, `Unpushed commits`, `Last activity`), persisted `Keep pinned spaces first` toggle, and batched `machine.exec` Git status probes.
+
+### Fixed
+
+- **Active agents no longer swap places incessantly on the Agents and Space Detail lists:** `stampChanged` now updates recency only on terminal appearance or `state`/`status` transitions, ignoring high-frequency metadata churn (`title` spinners, `foreground`, `turn`, `keep`, `labels`) and repeated identical statuses while keeping pinned/attention ordering intact.
+
 ## [0.12.3] - 2026-12-05
 
 ### Fixed
