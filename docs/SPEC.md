@@ -261,7 +261,13 @@ and the label **New agent**.
    A backward page keeps the first visible message in place, and the view follows new messages only while it is at
    the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
    a paged mode that keeps its pages (up to 3 MiB and 600 items, then appends pause) and offers Jump to latest. The
-   status banner is fixed above the list, so a failure and its Retry stay visible at any scroll position. Chat is
+   status banner is fixed above the list, so a failure and its Retry stay visible at any scroll position. Above that
+   banner, outside the list, a compact strip pins the last user prompt of the loaded window in up to two lines, with an
+   ellipsis when needed, and a localized content description. Tapping it scrolls that prompt to the top — even when
+   little content follows it — and following stays paused until the user scrolls to the bottom edge, so a reply that
+   arrives or grows cannot pull the view away; a half-visible long reply is not the end. The strip is drawn only in
+   Chat and only while the window holds a user turn; a window with no user turn shows nothing. A detached history window
+   still keeps the strip, and Jump to latest restores following at the tail. Chat is
    polled immediately and then about
    every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
    read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
