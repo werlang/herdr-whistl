@@ -42,6 +42,12 @@ class SpacesEnglishScreenshotTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun spacesSortMenu() {
+        render(ShotScreen.SpacesSortMenu, DARK_LIGHT)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
     fun spacesEmpty() {
         render(ShotScreen.SpacesEmpty, DARK_LIGHT)
     }

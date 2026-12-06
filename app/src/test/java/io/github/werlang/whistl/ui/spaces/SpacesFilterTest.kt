@@ -1,9 +1,12 @@
 package io.github.werlang.whistl.ui.spaces
 
 import io.github.werlang.whistl.data.ConnectionState
+import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.SpaceRecord
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.Machine
+import io.github.werlang.whistl.support.InMemorySettingsStore
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.ScriptedMachines
 import io.github.werlang.whistl.support.StaticAgents
@@ -22,6 +25,9 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpacesFilterTest {
+
+    private val settings = DefaultSettingsRepository(InMemorySettingsStore())
+    private val clock = Clock { 0L }
 
     @get:Rule
     val main = MainDispatcherRule()
@@ -44,6 +50,8 @@ class SpacesFilterTest {
             put(mac, ConnectionState.Offline)
         },
         filter,
+        settings = settings,
+        clock = clock,
     )
 
     /** No filter shows both machines' spaces, and says so by having nothing to announce. */

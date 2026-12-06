@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.werlang.whistl.R
+import io.github.werlang.whistl.data.SpaceSortMode
 import io.github.werlang.whistl.ui.agentLabelRes
 import io.github.werlang.whistl.ui.components.MiddleEllipsisPath
 import io.github.werlang.whistl.ui.components.MinTouchTarget
@@ -78,7 +80,7 @@ const val SPACES_OFFLINE_NOTICE_TAG: String = "spaces-offline-notice"
 fun spaceRowTag(machineId: String, spaceId: String): String = "space-row-$machineId-$spaceId" // i18n-ok: test tag, never shown
 
 /**
- * The Spaces list (SPEC §2.2): one group per machine, pinned first and then the user's order. A row shows its name, one dot per
+ * The Spaces list (SPEC §2.2): one group per machine, in the chosen sort order. A row shows its name, one dot per
  * agent (each named in words), the waiting badge, `N agents · folder`, and the folder's state. A group whose machine is not
  * connected names the machine's real state, and its rows are dimmed; they still open. With no connected machine, a notice says
  * New space needs one, and the empty state's button is off.
@@ -87,6 +89,9 @@ fun spaceRowTag(machineId: String, spaceId: String): String = "space-row-$machin
  * @param onOpen called with the machine and the space when a row is tapped.
  * @param onMenu called with the machine and the space when a row's options button is tapped.
  * @param onAdd called to open the New space sheet: the empty state's button, which does what the add button does.
+ * @param onSortMode chooses how to order each group.
+ * @param onPinnedFirst toggles the pinned partition in non-manual modes.
+ * @param onRefreshGit requests fresh Git sort counts.
  * @param modifier the modifier for the screen.
  */
 @Composable
@@ -96,6 +101,9 @@ fun SpacesScreen(
     onMenu: (machineId: String, spaceId: String) -> Unit,
     onAdd: () -> Unit = {},
     onClearFilter: () -> Unit = {},
+    onSortMode: (SpaceSortMode) -> Unit = {},
+    onPinnedFirst: (Boolean) -> Unit = {},
+    onRefreshGit: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -110,8 +118,19 @@ fun SpacesScreen(
                 text = stringResource(R.string.destination_spaces),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
+            if (state.sort.mode.usesGit) {
+                IconButton(
+                    onClick = onRefreshGit,
+                    enabled = state.groups.any { group -> !group.offline && group.rows.any { it.folder.isNotBlank() } },
+                    modifier = Modifier.size(MinTouchTarget),
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.spaces_sort_refresh_git))
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            SpacesSortMenu(state.sort, onSortMode, onPinnedFirst)
         }
         // A space can only be created on a connected machine: without one, the screen says so before the list, so the
         // disabled add button is not a dead end (SPEC §2.2).

@@ -69,6 +69,8 @@ data class AppSettings(
     val notifyFinished: Boolean = true,
     /** Last surface chosen on the Agent screen; opens future supported agents in the same mode. */
     val agentViewMode: AgentViewMode = AgentViewMode.Terminal,
+    /** How this device orders its Spaces list. */
+    val spacesSort: SpaceSort = SpaceSort(),
 ) {
     companion object {
         /** The defaults: system language, medium font, dark theme, and the SPEC default shortcut bar. */
@@ -126,6 +128,12 @@ interface SettingsRepository {
 
     /** @param mode the last surface chosen on the Agent screen (Terminal or Chat). */
     fun setAgentViewMode(mode: AgentViewMode)
+
+    /** Persists the active Spaces sort on this device. */
+    fun setSpacesSortMode(mode: SpaceSortMode)
+
+    /** Persists whether non-manual sorts put pinned Spaces first. */
+    fun setSpacesPinnedFirst(pinnedFirst: Boolean)
 
     /**
      * Moves a key one place earlier in the bar.
@@ -196,6 +204,12 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
 
     override fun setAgentViewMode(mode: AgentViewMode) = update { it.copy(agentViewMode = mode) }
 
+    override fun setSpacesSortMode(mode: SpaceSortMode) =
+        update { it.copy(spacesSort = it.spacesSort.copy(mode = mode)) }
+
+    override fun setSpacesPinnedFirst(pinnedFirst: Boolean) =
+        update { it.copy(spacesSort = it.spacesSort.copy(pinnedFirst = pinnedFirst)) }
+
     override fun moveShortcutUp(key: ShortcutKey): ShortcutResult = applyBar(ShortcutBar.moveUp(bar(), key))
 
     override fun moveShortcutDown(key: ShortcutKey): ShortcutResult = applyBar(ShortcutBar.moveDown(bar(), key))
@@ -229,6 +243,11 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         val bar = store.get(KEY_SHORTCUT_BAR)?.let { encoded -> ShortcutBar.parse(decodeBar(encoded)) }
         val notify = store.get(KEY_NOTIFY_FINISHED)?.toBooleanStrictOrNull()
         val viewMode = store.get(KEY_AGENT_VIEW_MODE)?.let { wire -> AgentViewMode.entries.firstOrNull { it.wire == wire } }
+        val sortId = store.get(KEY_SPACES_SORT)
+        val spaceSort = SpaceSort(
+            mode = SpaceSortMode.entries.firstOrNull { it.id == sortId } ?: defaults.spacesSort.mode,
+            pinnedFirst = store.get(KEY_SPACES_PINNED_FIRST)?.toBooleanStrictOrNull() ?: defaults.spacesSort.pinnedFirst,
+        )
         return AppSettings(
             language = language ?: defaults.language,
             fontSize = font ?: defaults.fontSize,
@@ -236,6 +255,7 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
             shortcutBar = bar ?: defaults.shortcutBar,
             notifyFinished = notify ?: defaults.notifyFinished,
             agentViewMode = viewMode ?: defaults.agentViewMode,
+            spacesSort = spaceSort,
         )
     }
 
@@ -246,6 +266,8 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         store.put(KEY_SHORTCUT_BAR, settings.shortcutBar.joinToString(",") { it.name })
         store.put(KEY_NOTIFY_FINISHED, settings.notifyFinished.toString())
         store.put(KEY_AGENT_VIEW_MODE, settings.agentViewMode.wire)
+        store.put(KEY_SPACES_SORT, settings.spacesSort.mode.id)
+        store.put(KEY_SPACES_PINNED_FIRST, settings.spacesSort.pinnedFirst.toString())
     }
 
     private fun decodeBar(encoded: String): List<String> = encoded.split(',').filter { it.isNotEmpty() }
@@ -257,5 +279,7 @@ class DefaultSettingsRepository(private val store: SettingsStore) : SettingsRepo
         const val KEY_SHORTCUT_BAR = "shortcut_bar"
         const val KEY_NOTIFY_FINISHED = "notify_finished"
         const val KEY_AGENT_VIEW_MODE = "agent_view_mode"
+        const val KEY_SPACES_SORT = "spaces.sort"
+        const val KEY_SPACES_PINNED_FIRST = "spaces.pinned_first"
     }
 }

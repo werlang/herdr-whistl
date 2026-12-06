@@ -65,6 +65,7 @@ import io.github.werlang.whistl.BuildConfig
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.platform.AndroidDemoControl
 import io.github.werlang.whistl.platform.AndroidClipboardWriter
+import io.github.werlang.whistl.platform.AndroidClock
 import io.github.werlang.whistl.platform.AppCompatLanguageApplier
 import io.github.werlang.whistl.ui.agent.AgentScreen
 import io.github.werlang.whistl.ui.agent.AgentViewModel
@@ -175,7 +176,11 @@ fun WhistlApp(startRoute: String = Routes.MACHINES, showSplash: Boolean = true) 
     val spacesModel: SpacesViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
-                SpacesViewModel(container.spaces, container.agents, container.machines, container.spacesFilter)
+                SpacesViewModel(
+                    container.spaces, container.agents, container.machines, container.spacesFilter,
+                    settings = container.settings,
+                    clock = AndroidClock,
+                )
             }
         },
     )

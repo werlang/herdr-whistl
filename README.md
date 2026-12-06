@@ -17,7 +17,7 @@ telemetry.
 
 - **Machines** — add a computer you reach over SSH (a server, a Raspberry Pi, your Mac), confirm
   its host key on first connection, and see the agents installed there.
-- **Spaces** — group work by a folder on one machine: pin, order, rename, close.
+- **Spaces** — group work by folder and machine. Pin, reorder, rename, or close spaces, and sort each machine's list by name, priority, Git status, or activity.
 - **Agents** — every agent on every connected machine, filtered by what needs you, with a badge
   for agents that are blocked.
 - **Terminal** — a tmux-style screen over the real terminal: monospace output, a status bar, and a

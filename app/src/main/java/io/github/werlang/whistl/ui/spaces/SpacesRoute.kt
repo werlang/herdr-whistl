@@ -1,9 +1,14 @@
 package io.github.werlang.whistl.ui.spaces
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.compose.LifecycleStartEffect
+import io.github.werlang.whistl.data.SpaceSortMode
+import java.util.Locale
 
 /**
  * The Spaces destination: the list, the row menu, the rename and close sheets, and the New space sheet while it is open.
@@ -23,12 +28,21 @@ fun SpacesRoute(
     modifier: Modifier = Modifier,
 ) {
     val state by model.state.collectAsState()
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    SideEffect { model.setSortLocale(locale) }
+    LifecycleStartEffect(model) {
+        model.enterScreen()
+        onStopOrDispose { model.leaveScreen() }
+    }
     SpacesScreen(
         state = state,
         onOpen = onOpenSpace,
         onMenu = { machineId, spaceId -> model.openMenu(machineId, spaceId) },
         onAdd = model::openNewSpace,
         onClearFilter = onClearFilter,
+        onSortMode = model::setSortMode,
+        onPinnedFirst = model::setPinnedFirst,
+        onRefreshGit = model::refreshGit,
         modifier = modifier,
     )
     state.folderPicker?.let { picker ->
@@ -62,6 +76,7 @@ fun SpacesRoute(
             onPin = model::togglePin,
             onMoveUp = model::moveUp,
             onMoveDown = model::moveDown,
+            showMoveActions = state.sort.mode == SpaceSortMode.Manual,
             onRename = model::askRename,
             onClose = model::askClose,
             onNewAgent = {

@@ -24,6 +24,7 @@ class SettingsRepositoryTest {
         assertEquals(ThemeChoice.Dark, s.theme)
         assertEquals(ShortcutBar.DEFAULT, s.shortcutBar)
         assertEquals(AgentViewMode.Terminal, s.agentViewMode)
+        assertEquals(SpaceSort(), s.spacesSort)
     }
 
     /** Each setting is written to the store and read back by a fresh repository over the same store. */
@@ -46,6 +47,24 @@ class SettingsRepositoryTest {
         assertEquals(AgentViewMode.Chat, reloaded.agentViewMode)
         assertEquals(first.settings.value.shortcutBar, reloaded.shortcutBar)
         assertEquals("pt-BR", AppLanguage.Portuguese.tag)
+    }
+
+    /** Both device preferences survive reloading, including the toggle while Manual is active. */
+    @Test
+    fun spacesOrderRoundTripsAndUnknownPreferencesFallBack() {
+        val store = InMemorySettingsStore()
+        val first = DefaultSettingsRepository(store)
+        first.setSpacesSortMode(SpaceSortMode.Dirty)
+        first.setSpacesPinnedFirst(true)
+        assertEquals(SpaceSort(SpaceSortMode.Dirty, true), DefaultSettingsRepository(store).settings.value.spacesSort)
+        assertEquals("dirty", store.get("spaces.sort"))
+        assertEquals("true", store.get("spaces.pinned_first"))
+
+        first.setSpacesSortMode(SpaceSortMode.Manual)
+        assertEquals(SpaceSort(SpaceSortMode.Manual, true), DefaultSettingsRepository(store).settings.value.spacesSort)
+        store.put("spaces.sort", "future")
+        store.put("spaces.pinned_first", "invalid")
+        assertEquals(SpaceSort(), DefaultSettingsRepository(store).settings.value.spacesSort)
     }
 
     /** Move up and move down change the bar's order and keep every key. */

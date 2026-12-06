@@ -8,6 +8,8 @@ import io.github.werlang.whistl.support.RecordingLog
 import io.github.werlang.whistl.support.Fixtures
 import io.github.werlang.whistl.support.assertThrowsSuspend
 import io.github.werlang.whistl.support.clientWith
+import io.github.werlang.whistl.support.requestIdOf
+import io.github.werlang.whistl.support.withId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -59,6 +61,22 @@ class HcClientTest {
         val error = assertThrowsSuspend(UnsupportedGeneration::class.java) { client.hello() }
 
         assertEquals(2, error.generation)
+    }
+
+    /** The core returns a null exit code when the command was terminated by its deadline. */
+    @Test
+    fun machineExecReportsServerTimeoutWithNoExitCode() = runTest {
+        val response = Json.parseToJsonElement(
+            """{"jsonrpc":"2.0","result":{"code":null,"stdout":"","stderr":"","timed_out":true,"truncated":false}}""",
+        ).jsonObject
+        val pipe = FakeLinePipe { request -> push(withId(response, requestIdOf(request))) }
+
+        val exec = clientWith(command = pipe).machineExec(listOf("sleep", "15"), timeoutSeconds = 9.0)
+
+        assertTrue(exec.timedOut)
+        assertEquals(-1, exec.code)
+        val params = Json.parseToJsonElement(pipe.written.single()).jsonObject.getValue("params").jsonObject
+        assertEquals(JsonPrimitive(9.0), params.getValue("timeout"))
     }
 
     /** `doc_set_conflict.json` surfaces as [Conflict], and hc's hint and message are kept. */

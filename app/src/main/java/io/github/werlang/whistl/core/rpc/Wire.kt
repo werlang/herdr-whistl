@@ -173,7 +173,7 @@ internal class TerminalLabelParams(
 
 /** `machine.exec`. The argv is a list; nothing is built into a shell string here. */
 @Serializable
-internal class MachineExecParams(val argv: List<String>)
+internal class MachineExecParams(val argv: List<String>, val timeout: Double? = null)
 
 /** `doc.get`. */
 @Serializable
@@ -366,7 +366,7 @@ internal class TerminalRemovedWire(
  */
 @Serializable
 internal class MachineExecWire(
-    val code: Int = 0,
+    val code: Int? = 0,
     val stdout: String = "",
     val stderr: String = "",
     @SerialName("timed_out") val timedOut: Boolean = false,

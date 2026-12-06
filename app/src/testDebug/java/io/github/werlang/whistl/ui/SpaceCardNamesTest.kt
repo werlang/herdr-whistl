@@ -4,14 +4,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.onNodeWithText
 import io.github.werlang.whistl.data.ConnectionState
+import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.SpaceRecord
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.Machine
 import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
+import io.github.werlang.whistl.support.InMemorySettingsStore
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.ScriptedMachines
 import io.github.werlang.whistl.support.StaticAgents
@@ -40,6 +43,9 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
 class SpaceCardNamesTest : ScreenHarness() {
+
+    private val settings = DefaultSettingsRepository(InMemorySettingsStore())
+    private val clock = Clock { 0L }
 
     @get:Rule
     val main = MainDispatcherRule()
@@ -77,6 +83,8 @@ class SpaceCardNamesTest : ScreenHarness() {
             StaticSpaces(listOf(MachineSpaces("rpi5", offline = false, spaces = listOf(space)))),
             StaticAgents(listOf(MachineAgent("rpi5", Agent(terminal()), space))),
             machines,
+            settings = settings,
+            clock = clock,
         )
 
         composeRule.setContent {

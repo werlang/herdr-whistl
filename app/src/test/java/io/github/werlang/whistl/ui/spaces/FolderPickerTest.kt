@@ -1,12 +1,15 @@
 package io.github.werlang.whistl.ui.spaces
 
 import io.github.werlang.whistl.data.ConnectionState
+import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.FolderBrowser
 import io.github.werlang.whistl.data.FolderListing
 import io.github.werlang.whistl.data.FolderProblem
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.SpaceRecord
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.Machine
+import io.github.werlang.whistl.support.InMemorySettingsStore
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.ScriptedMachines
 import io.github.werlang.whistl.support.StaticAgents
@@ -27,6 +30,9 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FolderPickerTest {
+
+    private val settings = DefaultSettingsRepository(InMemorySettingsStore())
+    private val clock = Clock { 0L }
 
     @get:Rule
     val main = MainDispatcherRule()
@@ -68,6 +74,8 @@ class FolderPickerTest {
         ScriptedMachines().apply { put(machine, ConnectionState.Connected(testHello())) },
         MutableStateFlow(null),
         browser,
+        settings = settings,
+        clock = clock,
     )
 
     /** Opening the picker reads the machine's home and shows its folders. */

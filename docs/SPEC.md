@@ -110,7 +110,7 @@ and the label **New agent**.
    - **R4, identity:** the machine keeps its id and the machine count is unchanged,
      so its spaces (keyed by machine id) stay listed under it.
    An empty list shows a button that opens **Add machine**.
-2. **Spaces** — grouped by machine, pinned first, then user order. A machine
+2. **Spaces** — grouped by machine. Manual order puts pinned spaces first, then follows user order. A machine
    card tapped on the Machines screen shows **only that machine's group**, with
    a banner naming it and one tap to show every machine again; the filter lives
    in the container because Spaces is a bottom destination without arguments. Row: name,
@@ -122,6 +122,23 @@ and the label **New agent**.
    state label and colour as its Machines card — connecting, offline, login
    refused, host key — in the header and in New space's machine picker, instead
    of a generic "offline"; its rows are dimmed.
+   The header sort menu offers Manual order, Alphabetical (case-insensitive in
+   the app locale), Priority (blocked, idle, done, then everything else),
+   Uncommitted changes (conflicts + staged + unstaged + untracked), Unpushed
+   commits (ahead of upstream), and Last activity (latest known agent update,
+   with empty spaces last). Group order stays fixed. Each key applies to the
+   flat list within a machine, with ties following manual order. Priority and
+   activity read the maximum over the row's live agents. In a non-manual mode,
+   **Keep pinned spaces first** is optional and the list's row menu hides the
+   move actions. This device remembers the selected mode and toggle, which
+   default to Manual order and off.
+   The two Git sorts can refresh on screen entry, selecting either Git sort,
+   machine (re)connect, or the header's Git refresh button. A refresh sends a
+   single read-only `machine.exec` batch per visible connected machine, with a
+   30-second cache window and a deadline of at most 10 seconds. Blank folders
+   need no probe. Git reads return zero for a non-repository directory. A
+   failed or incomplete batch leaves the machine's last known counts in place,
+   or zero where no result was ever read.
    + opens **New space**: pick an added machine, folder (default `~`), name
    (default: last folder segment). Row menu: Pin/Unpin, Move up, Move down,
    Rename, Close space (confirm; kills its agents). New space — the + and the
@@ -611,7 +628,8 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   enum plus a formatted name in the screen's locale. OpenCode without `python3` keeps
   its own `MissingPython` reason and no Retry while that harness is current; changing the harness clears that reason.
 - `terminal.interrupt`, `terminal.kill`, `terminal.rm`, `terminal.label`.
-- `machine.exec {argv}` → `{code, stdout, stderr}` where **stdout/stderr are base64**.
+- `machine.exec {argv, timeout?}` → `{code, stdout, stderr, timed_out, truncated}` where **stdout/stderr are base64**.
+  The optional process timeout is in seconds.
 - `doc.get {name}` → `{value, version}` (version 0 = never written).
   `doc.set {name, value, version}` is compare-and-set: a stale version fails
   with `error.data.kind == "conflict"`. Always read–modify–write with retry.
