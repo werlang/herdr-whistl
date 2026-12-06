@@ -33,6 +33,7 @@ import io.github.werlang.whistl.demo.FakeCore
 import io.github.werlang.whistl.demo.DemoConversation
 import io.github.werlang.whistl.demo.demoConversation
 import io.github.werlang.whistl.demo.demoEarlier
+import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.domain.HelloResult
@@ -239,6 +240,9 @@ enum class ShotScreen(val slug: String) {
 
     /** The chat surface with a thought expanded. */
     AgentChatThought("agent-chat-thought"),
+
+    /** The chat surface rendering full Markdown: heading, GFM table, task list, blockquote, rule, code and strikethrough. */
+    AgentChatMarkdown("agent-chat-markdown"),
 }
 
 /**
@@ -314,7 +318,7 @@ fun ShotScreen.route(): String = when (this) {
     ShotScreen.SpaceMenu, ShotScreen.RenameSpace, ShotScreen.CloseSpaceConfirm,
     -> Routes.SPACES
     ShotScreen.AgentChat, ShotScreen.AgentChatWaiting, ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier,
-    ShotScreen.AgentChatThought,
+    ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown,
     -> Routes.agent("mac", "t-working")
     ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
     ShotScreen.AgentChatUnsupportedHarness -> Routes.agent("mac", "t-gemini")
@@ -406,6 +410,7 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
         ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
         ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
+        ShotScreen.AgentChatMarkdown -> "Rollout summary"
     }
 }
 
@@ -484,6 +489,39 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
         ShotScreen.AgentChatThought -> core.setChat(
             "t-working",
             DemoConversation(items = demoConversation(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChatMarkdown -> core.setChat(
+            "t-working",
+            DemoConversation(
+                items = listOf(
+                    ChatItem.User(1L, "What is left, and how long will it take?"),
+                    ChatItem.Assistant(
+                        2L,
+                        """
+                        ## Rollout summary
+
+                        Here is the remaining plan with ~~legacy~~ `v2` modules:
+
+                        | Item | Estimate |
+                        |---|---|
+                        | Parser: migrate `run` to `main` | 2-4 h |
+                        | Compose table layout & tests | 3-4 h |
+
+                        - [x] GFM tables and alignments
+                        - [ ] Final golden capture
+
+                        > Nested quotes and `inline` spans stay readable.
+
+                        ---
+
+                        ```kotlin
+                        fun ready(): Boolean = true
+                        ```
+                        """.trimIndent(),
+                    ),
+                ),
+                earlier = emptyList(),
+            ),
         )
         ShotScreen.AgentChat -> core.setChat(
             "t-working",
@@ -756,7 +794,7 @@ abstract class ScreenHarness {
 
             ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
-            ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
+            ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
             -> {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
                 composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()

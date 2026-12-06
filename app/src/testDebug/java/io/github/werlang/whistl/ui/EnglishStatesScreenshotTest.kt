@@ -134,4 +134,10 @@ class EnglishStatesScreenshotTest : ScreenHarness() {
     fun agentChatEarlier() {
         checkTwoThemes(ShotScreen.AgentChatEarlier)
     }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatMarkdown() {
+        checkTwoThemes(ShotScreen.AgentChatMarkdown)
+    }
 }

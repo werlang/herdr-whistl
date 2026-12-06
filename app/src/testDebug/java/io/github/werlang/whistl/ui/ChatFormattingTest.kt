@@ -220,4 +220,72 @@ class ChatFormattingTest : ScreenHarness() {
         }
         assertEquals("numbered list marker must stay on a single line at fs13", 1, markerLayouts.single().lineCount)
     }
+
+    /**
+     * Renders GFM tables (real-world estimate table + aligned columns), blockquotes, task lists,
+     * strikethrough, horizontal rules, image cards, and markdown inside an expanded [ChatItem.Thought].
+     */
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun renderedFullMarkdownSupportsTablesQuotesTaskListsImagesAndThoughtMarkdown() {
+        val assistantMarkdown = """
+            **O que falta, e quanto tempo deve levar:**
+
+            | Item | Estimativa | Alinhado |
+            |:-----|:----------:|---------:|
+            | Ferramentas: migrar `run` para `main` | 2-4 h | 100% |
+            | Documentação e revisão | cerca de 1 h | 50% |
+
+            > Citação com ~~riscado~~ e **negrito**.
+
+            - [x] Tarefa concluída
+            - [ ] Tarefa aberta
+
+            ---
+
+            ![Diagrama](/tmp/arch.png)
+        """.trimIndent()
+        val items = listOf(
+            ChatItem.Thought(1L, "Pensamento com **negrito** e `código`."),
+            ChatItem.Assistant(2L, assistantMarkdown),
+        )
+
+        composeRule.setContent {
+            WhistlTheme(darkTheme = true) {
+                ChatTranscript(
+                    state = ChatUiState(availability = ChatAvailability.Ready, items = items),
+                    onLoadEarlier = {},
+                    onRetry = {},
+                    onJumpToLatest = {},
+                )
+            }
+        }
+
+        // Table headers and cells render without raw pipe syntax.
+        composeRule.onNodeWithText("O que falta, e quanto tempo deve levar:").assertIsDisplayed()
+        composeRule.onNodeWithText("Item").assertIsDisplayed()
+        composeRule.onNodeWithText("Estimativa").assertIsDisplayed()
+        composeRule.onNodeWithText("Ferramentas: migrar run para main").assertIsDisplayed()
+        composeRule.onNodeWithText("2-4 h").assertIsDisplayed()
+        composeRule.onNodeWithText("| Item | Estimativa |").assertDoesNotExist()
+
+        // Blockquote and task list render without raw `> `, `- [x]`, or `~~` markers.
+        composeRule.onNodeWithText("Citação com riscado e negrito.").assertIsDisplayed()
+        composeRule.onNodeWithText("Tarefa concluída").assertIsDisplayed()
+        composeRule.onNodeWithText("Tarefa aberta").assertIsDisplayed()
+
+        // Standalone image renders as localized card with alt and src.
+        composeRule.onNodeWithText("Imagem").assertIsDisplayed()
+        composeRule.onNodeWithText("Diagrama").assertIsDisplayed()
+        composeRule.onNodeWithText("/tmp/arch.png").assertIsDisplayed()
+
+        // Expand ThoughtRow and verify its markdown is parsed (no raw `**` or backticks).
+        composeRule.onNodeWithText("Raciocínio").performClick()
+        val thoughtNode = composeRule.onNodeWithText("Pensamento com negrito e código.")
+        thoughtNode.assertIsDisplayed()
+        val renderedThought = thoughtNode.fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertFalse("raw bold markers must not appear in Thought", "**" in renderedThought)
+        assertFalse("raw backticks must not appear in Thought", "`" in renderedThought)
+    }
 }

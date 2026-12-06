@@ -111,4 +111,10 @@ class PortugueseStatesScreenshotTest : ScreenHarness() {
     fun spacesUnresolvedHome() {
         checkDark(ShotScreen.SpacesUnresolvedHome)
     }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun agentChatMarkdown() {
+        checkTwoThemes(ShotScreen.AgentChatMarkdown)
+    }
 }
