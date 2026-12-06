@@ -5,10 +5,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.lifecycle.compose.LifecycleStartEffect
 import io.github.werlang.whistl.data.SpaceSortMode
-import java.util.Locale
 
 /**
  * The Spaces destination: the list, the row menu, the rename and close sheets, and the New space sheet while it is open.
@@ -28,7 +27,7 @@ fun SpacesRoute(
     modifier: Modifier = Modifier,
 ) {
     val state by model.state.collectAsState()
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     SideEffect { model.setSortLocale(locale) }
     LifecycleStartEffect(model) {
         model.enterScreen()
