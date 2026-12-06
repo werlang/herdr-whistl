@@ -158,6 +158,27 @@ probe to agent launches and uses it to match agent `cwd`s. It caches successful 
 offline display. Failures stay visible on their space rows and are checked again on refresh or
 reconnect. A timeout, unreadable HOME or bad output also gets one retry on the current pass.
 
+## Spaces Git status probe
+
+`data/SpaceGitStatus.kt` (`SpaceGitStatus` and `SpaceGitProbe`) refreshes dirty and unpushed counts for each
+eligible machine in one batch per machine. It runs one fixed POSIX `sh` script via `machine.exec` as
+`sh -c <script> whistl-spaces-git <id> <folder> ...`, passing every `(id, folder)` pair as positional `argv`
+values without shell interpolation. Inside the script, only `~` and `~/` prefixes are expanded explicitly via
+`case`; `$HOME` and other shell variables are left literal.
+
+Each folder runs with `LC_ALL=C` and
+`git -C "$folder" --no-optional-locks -c core.fsmonitor=false status --porcelain=v2 --branch --ahead-behind`.
+`awk` counts both `X` and `Y` status columns independently on `1`/`2` entries (each non-`.` column counts as
+one change), counts `?` (untracked) and `u` (unmerged) lines, and reads `ahead` from `# branch.ab +A -B`.
+Directories outside a Git repository (`fatal: not a git repository (`) emit `0\t0`; any other error ends the
+batch with `exit 1` and preserves the machine's last known snapshot.
+
+`SpaceGitProbe` sets a `9.0` s server deadline (`machine.exec` `timeoutSeconds = 9.0`) and a `10_000` ms
+client deadline (`withTimeoutOrNull`), and `SpaceGitStatus.observe` enforces a 30 s per-machine window between
+attempts (including after a failure). `parseSpaceGitCounts` requires a trailing newline and tab-separated
+`<id>\t<changes>\t<ahead>` rows where every requested ID appears exactly once with nonnegative counts before
+updating the snapshot atomically.
+
 ## SSH crypto provider: bundled BouncyCastle on every API level
 
 Android registers its own provider named `BC`, a stripped copy with no X25519. sshj's key exchange
