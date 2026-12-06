@@ -121,6 +121,7 @@
         <item quantity="one">%1$d imagem</item>
         <item quantity="other">%1$d imagens</item>
     </plurals>
+    <string name="agent_chat_image_attachment">Imagem</string>
     <!-- Nomes das teclas de atalho, para acessibilidade. Os glifos nas teclas não são traduzidos. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>

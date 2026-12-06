@@ -1658,166 +1658,6 @@ private fun ChatBubble(
     }
 }
 
-/** The width of a list marker's column: wrapped lines align past the marker, a hanging indent. */
-private val LIST_MARKER_WIDTH: Dp = 24.dp
-
-/** Horizontal step per nested list indentation level. */
-private val LIST_INDENT_STEP: Dp = 16.dp
-
-/** Corner radius for fenced code blocks and compact tool cards. */
-private val CHAT_CODE_RADIUS: Dp = 10.dp
-
-/**
- * The assistant's text in the markdown subset: headings, paragraphs with bold/italic/inline code/links, indented
- * bullet or numbered list lines with a hanging indent, and fenced code blocks with an optional language header and
- * horizontal scrolling so long lines are never truncated.
- *
- * @param text the assistant's text.
- */
-@Composable
-private fun AssistantMarkdown(text: String) {
-    val blocks = remember(text) { parseChatMarkdown(text) }
-    val tokens = LocalWhistlTokens.current
-    val linkColor = MaterialTheme.colorScheme.primary
-    val body = MaterialTheme.typography.bodyLarge
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        blocks.forEach { block ->
-            when (block) {
-                is ChatMarkdownBlock.Code -> CodeBlockCard(text = block.text, language = block.language)
-
-                is ChatMarkdownBlock.Heading -> {
-                    val headingStyle = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
-                    }
-                    Text(
-                        text = annotatedMarkdown(block.spans, tokens, linkColor),
-                        style = headingStyle.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                    )
-                }
-
-                is ChatMarkdownBlock.Paragraph -> {
-                    val annotated = annotatedMarkdown(block.spans, tokens, linkColor)
-                    val marker = block.listMarker
-                    if (marker != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = LIST_INDENT_STEP * block.indentLevel),
-                        ) {
-                            Text(
-                                text = marker,
-                                style = body,
-                                fontFamily = WhistlMono,
-                                color = tokens.muted,
-                                softWrap = false,
-                                modifier = Modifier.widthIn(min = LIST_MARKER_WIDTH),
-                            )
-                            Text(
-                                text = annotated,
-                                style = body,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = annotated,
-                            style = body,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * A fenced code block with its own discreet surface, soft corners, optional language header, and horizontal scroll so
- * long lines never wrap away or truncate characters.
- */
-@Composable
-private fun CodeBlockCard(text: String, language: String?) {
-    val tokens = LocalWhistlTokens.current
-    val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(tokens.field)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
-    ) {
-        if (!language.isNullOrBlank()) {
-            Text(
-                text = language,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = WhistlMono,
-                color = tokens.muted,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = WhistlMono,
-                color = MaterialTheme.colorScheme.onSurface,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-/** Builds the styled text of one paragraph or heading from its parsed spans. */
-private fun annotatedMarkdown(
-    spans: List<ChatMarkdownSpan>,
-    tokens: io.github.werlang.whistl.ui.theme.WhistlTokens,
-    linkColor: Color,
-): AnnotatedString = buildAnnotatedString {
-    spans.forEach { span ->
-        val baseStyle = SpanStyle(
-            fontWeight = if (span.bold) FontWeight.Bold else null,
-            fontStyle = if (span.italic) FontStyle.Italic else null,
-            fontFamily = if (span.code) WhistlMono else null,
-            background = if (span.code) tokens.field else Color.Unspecified,
-        )
-        val url = span.linkUrl
-        if (url != null) {
-            withLink(
-                LinkAnnotation.Url(
-                    url = url,
-                    styles = TextLinkStyles(
-                        style = baseStyle.copy(
-                            color = linkColor,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                    ),
-                ),
-            ) {
-                append(span.text)
-            }
-        } else {
-            withStyle(baseStyle) { append(span.text) }
-        }
-    }
-}
-
 /** Thinking is in the public transcript, collapsed and visually secondary by default; expanding shows selectable text. */
 @Composable
 private fun ThoughtRow(item: ChatItem.Thought) {
@@ -1857,10 +1697,7 @@ private fun ThoughtRow(item: ChatItem.Thought) {
         }
         if (expanded) {
             SelectionContainer {
-                Text(
-                    text = item.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.muted,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 8.dp, end = 6.dp, bottom = 6.dp)
@@ -1874,7 +1711,13 @@ private fun ThoughtRow(item: ChatItem.Thought) {
                             )
                         }
                         .padding(start = 10.dp),
-                )
+                ) {
+                    AssistantMarkdown(
+                        text = item.text,
+                        baseStyle = MaterialTheme.typography.bodySmall,
+                        baseColor = tokens.muted,
+                    )
+                }
             }
         }
     }

@@ -118,6 +118,7 @@
         <item quantity="one">%1$d image</item>
         <item quantity="other">%1$d images</item>
     </plurals>
+    <string name="agent_chat_image_attachment">Image</string>
     <!-- Shortcut key names, for accessibility. The glyphs on the keys are not translated. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>
