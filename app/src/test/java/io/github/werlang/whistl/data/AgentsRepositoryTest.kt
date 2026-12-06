@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.data
 
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.support.FakeLinePipe
 import io.github.werlang.whistl.support.RecordingLog
@@ -26,6 +27,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -731,5 +734,176 @@ class AgentsRepositoryTest {
         runCurrent()
 
         assertEquals(listOf("t1"), h.addresses())
+    }
+
+    /**
+     * Regression: concurrent active (`working`) agents receiving interleaved bursts of `title`, `foreground`, `turn`,
+     * `keep`, `labels`, and repeated `status = working` pings while the clock advances must not advance `updatedMs` or
+     * reorder [sortForAgentsScreen].
+     */
+    @Test
+    fun metadataChurnAndRepeatedSameStatusDoNotReorderActiveAgents() = runTest {
+        var now = 1_000L
+        val h = RepoStack(this, clock = Clock { now })
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    seq = 1,
+                    terminals = listOf(
+                        terminalJson("t1", status = "working"),
+                        terminalJson("t2", status = "working"),
+                        terminalJson("t3", status = "working"),
+                    ),
+                ),
+            )
+        }
+        h.addMachine()
+        runCurrent()
+
+        val initialStamps = h.agents.agents.value.associate { it.agent.terminal.address to it.updatedMs }
+        assertEquals(mapOf("t1" to 1_000L, "t2" to 1_000L, "t3" to 1_000L), initialStamps)
+        val initialOrder = sortForAgentsScreen(h.agents.agents.value).map { it.agent.terminal.address }
+        assertEquals(listOf("t1", "t2", "t3"), initialOrder)
+
+        var seq = 2L
+        val bursts = listOf(
+            eventLine("title", "t3", seq++, dataOf("title" to JsonPrimitive("⠋ thinking"))),
+            eventLine("foreground", "t2", seq++, dataOf("foreground" to foregroundJson(101L, "git", listOf("git", "status")))),
+            eventLine("turn", "t3", seq++, dataOf("turn" to JsonPrimitive(2))),
+            eventLine("keep", "t2", seq++, dataOf("keep" to JsonPrimitive(true))),
+            eventLine("labels", "t1", seq++, dataOf("labels" to JsonObject(mapOf("whistl.space" to JsonPrimitive("web"), "custom" to JsonPrimitive("a"))))),
+            eventLine("status", "t3", seq++, dataOf("status" to JsonPrimitive("working"))),
+            eventLine("status", "t2", seq++, dataOf("status" to buildJsonObject { put("app", "claude-code"); put("state", "working") })),
+            eventLine("title", "t2", seq++, dataOf("title" to JsonPrimitive("⠙ running"))),
+            eventLine("foreground", "t3", seq++, dataOf("foreground" to foregroundJson(102L, "pytest", listOf("pytest")))),
+            eventLine("turn", "t1", seq++, dataOf("turn" to JsonPrimitive(5))),
+        )
+
+        for (line in bursts) {
+            now += 100L
+            h.pushEvent(line)
+            runCurrent()
+            assertEquals(initialStamps, h.agents.agents.value.associate { it.agent.terminal.address to it.updatedMs })
+            assertEquals(initialOrder, sortForAgentsScreen(h.agents.agents.value).map { it.agent.terminal.address })
+        }
+    }
+
+    /**
+     * Order-significant transitions (`created`, `status` changes, `finished`/`restarted`, and `missed` with a real
+     * status change vs metadata-only change) advance `updatedMs` only on affected agents and reorder predictably.
+     */
+    @Test
+    fun orderSignificantTransitionsAdvanceUpdatedMsAndReorderPredictably() = runTest {
+        var now = 1_000L
+        val h = RepoStack(this, clock = Clock { now })
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    seq = 1,
+                    terminals = listOf(
+                        terminalJson("t1", status = "working"),
+                        terminalJson("t2", status = "idle"),
+                    ),
+                ),
+            )
+        }
+        h.addMachine()
+        runCurrent()
+
+        fun stamps(): Map<String, Long> = h.agents.agents.value.associate { it.agent.terminal.address to it.updatedMs }
+        fun sortedAddresses(): List<String> = sortForAgentsScreen(h.agents.agents.value).map { it.agent.terminal.address }
+
+        assertEquals(mapOf("t1" to 1_000L, "t2" to 1_000L), stamps())
+
+        // Idle -> Working advances only t2 and puts it ahead of t1.
+        now = 2_000L
+        h.pushEvent(eventLine("status", "t2", 2L, dataOf("status" to JsonPrimitive("working"))))
+        runCurrent()
+        assertEquals(mapOf("t1" to 1_000L, "t2" to 2_000L), stamps())
+        assertEquals(listOf("t2", "t1"), sortedAddresses())
+
+        // Working -> Blocked on t1 advances t1 and puts it in the attention band ahead of t2.
+        now = 3_000L
+        h.pushEvent(eventLine("status", "t1", 3L, dataOf("status" to JsonPrimitive("blocked"))))
+        runCurrent()
+        assertEquals(mapOf("t1" to 3_000L, "t2" to 2_000L), stamps())
+        assertEquals(listOf("t1", "t2"), sortedAddresses())
+
+        // Working -> Error on t2 advances t2; both are in attention band, so newer t2 leads t1.
+        now = 4_000L
+        h.pushEvent(eventLine("status", "t2", 4L, dataOf("status" to JsonPrimitive("error"))))
+        runCurrent()
+        assertEquals(mapOf("t1" to 3_000L, "t2" to 4_000L), stamps())
+        assertEquals(listOf("t2", "t1"), sortedAddresses())
+
+        // Working/Blocked -> Idle on t1 advances t1 and drops it out of the attention band.
+        now = 5_000L
+        h.pushEvent(eventLine("status", "t1", 5L, dataOf("status" to JsonPrimitive("idle"))))
+        runCurrent()
+        assertEquals(mapOf("t1" to 5_000L, "t2" to 4_000L), stamps())
+        assertEquals(listOf("t2", "t1"), sortedAddresses())
+
+        // created adds t3 with the current clock.
+        now = 6_000L
+        h.pushEvent(eventLine("created", "t3", 6L, terminalJson("t3", status = "working")))
+        runCurrent()
+        assertEquals(mapOf("t1" to 5_000L, "t2" to 4_000L, "t3" to 6_000L), stamps())
+        assertEquals(listOf("t2", "t3", "t1"), sortedAddresses())
+
+        // finished advances t3 and moves it to the finished band.
+        now = 7_000L
+        h.pushEvent(eventLine("finished", "t3", 7L, dataOf("exit_code" to JsonPrimitive(0))))
+        runCurrent()
+        assertEquals(mapOf("t1" to 5_000L, "t2" to 4_000L, "t3" to 7_000L), stamps())
+        assertEquals(listOf("t2", "t1", "t3"), sortedAddresses())
+
+        // restarted advances t3 and returns it to live.
+        now = 8_000L
+        h.pushEvent(eventLine("restarted", "t3", 8L, JsonObject(emptyMap())))
+        runCurrent()
+        assertEquals(mapOf("t1" to 5_000L, "t2" to 4_000L, "t3" to 8_000L), stamps())
+        assertEquals(listOf("t2", "t3", "t1"), sortedAddresses())
+
+        // missed resync with only title/foreground changes does not advance stamps; a real status change does.
+        now = 9_000L
+        h.pushEvent(
+            eventLine(
+                "missed",
+                null,
+                9L,
+                dataOf(
+                    "terminals" to JsonArray(
+                        listOf(
+                            terminalJson("t1", status = "idle", title = "new-title", foreground = foregroundJson(55L, "ls")),
+                            terminalJson("t2", status = "error"),
+                            terminalJson("t3", status = "working"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+        assertEquals(mapOf("t1" to 5_000L, "t2" to 4_000L, "t3" to 8_000L), stamps())
+
+        now = 10_000L
+        h.pushEvent(
+            eventLine(
+                "missed",
+                null,
+                10L,
+                dataOf(
+                    "terminals" to JsonArray(
+                        listOf(
+                            terminalJson("t1", status = "working", title = "new-title"),
+                            terminalJson("t2", status = "error"),
+                            terminalJson("t3", status = "working"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+        assertEquals(mapOf("t1" to 10_000L, "t2" to 4_000L, "t3" to 8_000L), stamps())
+        assertEquals(listOf("t2", "t1", "t3"), sortedAddresses())
     }
 }

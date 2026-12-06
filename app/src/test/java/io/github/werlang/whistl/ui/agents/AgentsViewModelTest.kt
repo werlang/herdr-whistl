@@ -1,19 +1,23 @@
 package io.github.werlang.whistl.ui.agents
 
 import io.github.werlang.whistl.data.FolderResolver
+import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.FakePins
 import io.github.werlang.whistl.support.Fixtures
 import io.github.werlang.whistl.support.StaticInstalled
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.RepoStack
+import io.github.werlang.whistl.support.dataOf
 import io.github.werlang.whistl.support.desktopDocJson
 import io.github.werlang.whistl.support.desktopSpaceJson
 import io.github.werlang.whistl.support.desktopTabJson
 import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
+import io.github.werlang.whistl.support.foregroundJson
 import io.github.werlang.whistl.support.snapshotPipe
 import io.github.werlang.whistl.support.spaceJson
 import io.github.werlang.whistl.support.spacesDocJson
@@ -27,6 +31,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -604,5 +609,69 @@ class AgentsViewModelTest {
         vm.select(AgentsFilter.All)
         runCurrent()
         assertEquals(listOf("t-done", "t-block"), vm.state.value.rows.take(2).map { it.address })
+    }
+
+    /**
+     * Regression: concurrent `working` agents (one pinned, two unpinned) receiving interleaved bursts of `title`,
+     * `foreground`, `turn`, `keep`, `labels`, and repeated `status = working` pings while the clock advances keep a
+     * 100% stable row order, and attention transitions (`blocked`, `error`) promote within the unpinned group.
+     */
+    @Test
+    fun activeAgentsKeepStableOrderAcrossMetadataChurnAndPromoteOnAttention() = runTest {
+        var now = 1_000L
+        val h = RepoStack(this, clock = Clock { now })
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    seq = 1,
+                    terminals = listOf(
+                        terminalJson("t-pin", status = "working"),
+                        terminalJson("t-a", status = "working"),
+                        terminalJson("t-b", status = "working"),
+                    ),
+                ),
+            )
+        }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val pins = FakePins()
+        pins.toggle(PinnedAgents.key(machineId, "t-pin"))
+        val vm = AgentsViewModel(h.agents, h.machines, pins, h.spaces, StaticInstalled())
+        runCurrent()
+
+        val expectedOrder = listOf("t-pin", "t-a", "t-b")
+        assertEquals(expectedOrder, vm.state.value.rows.map { it.address })
+
+        var seq = 2L
+        val bursts = listOf(
+            eventLine("title", "t-b", seq++, dataOf("title" to JsonPrimitive("⠋ step 1"))),
+            eventLine("foreground", "t-a", seq++, dataOf("foreground" to foregroundJson(11L, "cargo", listOf("cargo", "test")))),
+            eventLine("turn", "t-b", seq++, dataOf("turn" to JsonPrimitive(3))),
+            eventLine("keep", "t-pin", seq++, dataOf("keep" to JsonPrimitive(true))),
+            eventLine("labels", "t-b", seq++, dataOf("labels" to JsonObject(mapOf("whistl.space" to JsonPrimitive("web"), "tag" to JsonPrimitive("x"))))),
+            eventLine("status", "t-b", seq++, dataOf("status" to JsonPrimitive("working"))),
+            eventLine("status", "t-a", seq++, dataOf("status" to JsonPrimitive("working"))),
+            eventLine("title", "t-pin", seq++, dataOf("title" to JsonPrimitive("⠙ step 2"))),
+        )
+
+        for (line in bursts) {
+            now += 100L
+            h.pushEvent(line)
+            runCurrent()
+            assertEquals(expectedOrder, vm.state.value.rows.map { it.address })
+        }
+
+        // Unpinned t-b becomes blocked -> rises to top of unpinned group, pinned stays first.
+        now += 100L
+        h.pushEvent(eventLine("status", "t-b", seq++, dataOf("status" to JsonPrimitive("blocked"))))
+        runCurrent()
+        assertEquals(listOf("t-pin", "t-b", "t-a"), vm.state.value.rows.map { it.address })
+
+        // Unpinned t-a enters error -> both t-a and t-b are in attention band, newer t-a leads t-b, pinned stays first.
+        now += 100L
+        h.pushEvent(eventLine("status", "t-a", seq++, dataOf("status" to JsonPrimitive("error"))))
+        runCurrent()
+        assertEquals(listOf("t-pin", "t-a", "t-b"), vm.state.value.rows.map { it.address })
     }
 }

@@ -162,7 +162,11 @@ class DefaultAgentsRepository(
     private val watchers = ConcurrentHashMap<String, Job>()
     private val subscriptions = ConcurrentHashMap<String, Subscription>()
 
-    /** When each agent last changed here, keyed `machine/address`: the recency the list sorts by (0.5.1). */
+    /**
+     * When each agent last appeared or changed lifecycle `state` or `status`, keyed `machine/address`: the recency
+     * the list sorts by (0.5.1). Metadata-only churn (`title`, `foreground`, `turn`, `keep`, `labels`, `agentApp`)
+     * does not advance this timestamp.
+     */
     private val updated = ConcurrentHashMap<String, Long>()
 
     /** Failed subscription attempts in a row per machine: the backoff grows with it, and a healthy subscription clears it. */
@@ -557,8 +561,8 @@ class DefaultAgentsRepository(
     }
 
     /**
-     * Records the moment an agent changed, for the list's order: only the agents whose terminal is not the same object
-     * as before are stamped, so an unrelated event does not make every row look fresh.
+     * Records the moment an agent appeared or changed lifecycle `state` or `status`, for the list's order: metadata-only
+     * churn and unrelated events are ignored so concurrent active agents keep a stable order.
      *
      * @param machineId the machine the terminals belong to.
      * @param previous the terminals before the change.
@@ -567,9 +571,18 @@ class DefaultAgentsRepository(
     private fun stampChanged(machineId: String, previous: Map<String, Terminal>, next: Map<String, Terminal>) {
         val now = clock.nowMillis()
         next.forEach { (address, terminal) ->
-            if (previous[address] != terminal) updated["$machineId/$address"] = now
+            if (isOrderSignificantChange(previous[address], terminal)) updated["$machineId/$address"] = now
         }
     }
+
+    /**
+     * Whether the terminal changed in a way that should advance its ordering recency (`updatedMs`):
+     * first appearance, a lifecycle state transition (`Live` ↔ `Finished`), or a status change.
+     * High-frequency metadata churn (`title`, `foreground`, `turn`, `keep`, `labels`, `agentApp`, or
+     * repeated pings with the same status) is ignored so concurrent active agents keep a stable order.
+     */
+    private fun isOrderSignificantChange(previous: Terminal?, next: Terminal): Boolean =
+        previous == null || previous.state != next.state || previous.status != next.status
 }
 
 /** In-memory no-op cache used when probing a live terminal's `cwd` without persisting it. */

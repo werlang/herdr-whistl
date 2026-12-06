@@ -7,6 +7,7 @@ import io.github.werlang.whistl.data.FolderResolution
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.MachinesRepository
+import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.SpaceRecord
 import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.SpacesRepository
@@ -15,6 +16,7 @@ import io.github.werlang.whistl.data.StartResult
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.KnownAgent
 import io.github.werlang.whistl.domain.KnownAgents
 import io.github.werlang.whistl.domain.Machine
@@ -22,9 +24,18 @@ import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.support.FakePins
 import io.github.werlang.whistl.support.MainDispatcherRule
+import io.github.werlang.whistl.support.RepoStack
 import io.github.werlang.whistl.support.ScriptedMachines
 import io.github.werlang.whistl.support.StaticInstalled
 import io.github.werlang.whistl.support.StaticSpaces
+import io.github.werlang.whistl.support.dataOf
+import io.github.werlang.whistl.support.eventLine
+import io.github.werlang.whistl.support.eventsSnapshot
+import io.github.werlang.whistl.support.foregroundJson
+import io.github.werlang.whistl.support.snapshotPipe
+import io.github.werlang.whistl.support.spaceJson
+import io.github.werlang.whistl.support.spacesDocJson
+import io.github.werlang.whistl.support.terminalJson
 import io.github.werlang.whistl.support.testHello
 import io.github.werlang.whistl.ui.machines.MachineIssue
 import io.github.werlang.whistl.ui.machines.MachineStatus
@@ -34,6 +45,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -692,6 +705,73 @@ class SpaceDetailViewModelTest {
 
         vm.askCloseSpace()
         assertNull("no close confirmation", vm.state.value.spaceClose)
+    }
+
+    /**
+     * Regression: active (`working`) agents in a space (pinned and unpinned) receiving bursts of `title`, `foreground`,
+     * `turn`, `keep`, `labels`, and repeated `status = working` pings while the clock advances keep a 100% stable order;
+     * when one transitions to `blocked`, it rises to the top of its pin group.
+     */
+    @Test
+    fun activeAgentsInSpaceKeepStableOrderAcrossMetadataChurnAndPromoteWhenBlocked() = runTest {
+        var now = 1_000L
+        val h = RepoStack(this, clock = Clock { now })
+        h.core.value = spacesDocJson(listOf(spaceJson(SPACE, "web", "/home/ci/web")))
+        val labels = mapOf(Agent.SPACE_LABEL to SPACE)
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    seq = 1,
+                    terminals = listOf(
+                        terminalJson("t-pin", status = "working", labels = labels),
+                        terminalJson("t-1", status = "working", labels = labels),
+                        terminalJson("t-2", status = "working", labels = labels),
+                    ),
+                ),
+            )
+        }
+        val machineId = h.addMachine()
+        runCurrent()
+
+        val pins = FakePins()
+        pins.toggle(PinnedAgents.key(machineId, "t-pin"))
+        val vm = SpaceDetailViewModel(
+            machineId = machineId,
+            spaceId = SPACE,
+            spaces = h.spaces,
+            agents = h.agents,
+            machines = h.machines,
+            installed = StaticInstalled(),
+            pins = pins,
+        )
+        runCurrent()
+
+        val expectedOrder = listOf("t-pin", "t-1", "t-2")
+        assertEquals(expectedOrder, vm.state.value.agents.map { it.address })
+
+        var seq = 2L
+        val bursts = listOf(
+            eventLine("title", "t-2", seq++, dataOf("title" to JsonPrimitive("⠋ compiling"))),
+            eventLine("foreground", "t-1", seq++, dataOf("foreground" to foregroundJson(20L, "node", listOf("node", "test")))),
+            eventLine("turn", "t-2", seq++, dataOf("turn" to JsonPrimitive(4))),
+            eventLine("keep", "t-pin", seq++, dataOf("keep" to JsonPrimitive(true))),
+            eventLine("labels", "t-2", seq++, dataOf("labels" to JsonObject(mapOf(Agent.SPACE_LABEL to JsonPrimitive(SPACE), "note" to JsonPrimitive("v"))))),
+            eventLine("status", "t-2", seq++, dataOf("status" to JsonPrimitive("working"))),
+            eventLine("status", "t-1", seq++, dataOf("status" to JsonPrimitive("working"))),
+        )
+
+        for (line in bursts) {
+            now += 100L
+            h.pushEvent(line)
+            runCurrent()
+            assertEquals(expectedOrder, vm.state.value.agents.map { it.address })
+        }
+
+        // Unpinned t-2 enters blocked -> rises to top of unpinned group while pinned t-pin stays first.
+        now += 100L
+        h.pushEvent(eventLine("status", "t-2", seq++, dataOf("status" to JsonPrimitive("blocked"))))
+        runCurrent()
+        assertEquals(listOf("t-pin", "t-2", "t-1"), vm.state.value.agents.map { it.address })
     }
 
     private companion object {

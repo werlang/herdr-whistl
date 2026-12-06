@@ -35,7 +35,10 @@ data class MachineAgent(
     val machineId: String,
     val agent: Agent,
     val space: SpaceRecord?,
-    /** When this agent last changed on this device (an event arrived, or the snapshot named it): the recency the list sorts by. */
+    /**
+     * When this agent last appeared or changed lifecycle `state` or `status` on this device (metadata-only churn such as
+     * `title`, `foreground`, `turn`, `keep`, `labels`, or `agentApp` is ignored): the recency the list sorts by.
+     */
     val updatedMs: Long = 0L,
     val tabName: String? = null,
     val herdrSpaceName: String? = null,
@@ -258,11 +261,9 @@ fun List<MachineAgent>.withLiveTerminal(): List<MachineAgent> =
     filter { it.agent.terminal.state == TerminalState.Live }
 
 /**
- * The order the agents screen shows (SPEC §2). Live agents come first: blocked, working, done, idle, then error, then
- * plain programs with no status. Equal ranks keep their order from the input.
- *
- * Agents that are not live (finished, or with no known state) come after all the live ones, in their input order. Their
- * status is left as the reducer set it, and it does not move them up.
+ * The order the agents screen shows (SPEC §2.4). Agents that need attention (`Live` and `Blocked`, or `Error`) come
+ * first, then the other live terminals, then the finished ones; within each band, the most recent order-significant
+ * update (`-updatedMs`) comes first, preserving input order on ties.
  *
  * @param agents the agents in any order.
  * @return the agents sorted for the screen.

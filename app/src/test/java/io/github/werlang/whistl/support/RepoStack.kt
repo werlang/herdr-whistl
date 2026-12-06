@@ -15,6 +15,7 @@ import io.github.werlang.whistl.data.MachinesRepository
 import io.github.werlang.whistl.data.NewMachine
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.spaceIdsFrom
+import io.github.werlang.whistl.domain.Clock
 import kotlinx.coroutines.test.TestScope
 import kotlin.random.Random
 
@@ -26,8 +27,13 @@ import kotlin.random.Random
  *
  * @param scope the test scope; its background scope runs every repository coroutine.
  * @param docChanges the document-change hub both repositories share; a test passes one whose announcement fails.
+ * @param clock the clock used by [DefaultAgentsRepository] to stamp order-significant updates.
  */
-class RepoStack(scope: TestScope, val docChanges: DocumentChanges = DocumentChanges()) {
+class RepoStack(
+    scope: TestScope,
+    val docChanges: DocumentChanges = DocumentChanges(),
+    clock: Clock = Clock { System.nanoTime() / 1_000_000 },
+) {
     private var counter = 0
     private val random = Random(7)
 
@@ -79,6 +85,7 @@ class RepoStack(scope: TestScope, val docChanges: DocumentChanges = DocumentChan
         machines = machines,
         spaces = spaces,
         documentChanges = docChanges,
+        clock = clock,
     )
 
     /** The terminal repository under test: the Agent screen's reads and actions. */
