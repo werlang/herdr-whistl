@@ -218,10 +218,15 @@ and the label **New agent**.
    harness call id when one arrived, and the relevant notices (interruption, compaction, a command, a command error,
    a harness warning or error). Harness reminders, reinjections, sidechains, local command output and
    tool-result-only entries are filtered. Messages, thinking, tool output and notices are selectable text; an
-   assistant reply gets a light markdown subset rendered with `AnnotatedString` and no dependency: `#`–`######`
-   headings, `**bold**`, `*italic*`/`_italic_`, `***bold italic***`, inline monospace code, `[label](url)` links,
-   fenced code in a horizontally scrollable monospace box with optional language header (preserving spaces, blank lines
-   and long lines without truncation), and bullet or numbered list lines with nested indentation and hanging indent.
+   assistant reply and an expanded thought get full GFM markdown rendered with Compose and `AnnotatedString` without
+   external dependencies: `#`–`######` headings (with optional closing ATX `#`s), paragraphs with soft/hard line breaks,
+   `**bold**`/`__bold__`, `*italic*`/`_italic_`, `***bold italic***`, `~~strikethrough~~`, inline monospace code (1+ backticks),
+   `[label](url)` links (with nested formatting, `http://`/`https://` only) and `<https://...>`/bare autolinks, backslash
+   escapes and common HTML entities, GFM pipe tables (with column alignments, escaped pipes, inline-code pipes and
+   horizontally scrollable custom `Layout` sizing), blockquotes (including nested blocks), horizontal rules, multi-level
+   ordered/unordered/task lists (`-`/`*`/`+`, `1.`/`1)` with arbitrary start, `[ ]`/`[x]` checkboxes, multi-block items),
+   fenced code blocks (` ``` ` and `~~~`, with optional language header and horizontal scroll without truncation), and
+   discreet image attachment cards (`![alt](src)`).
    Tool output stays monospace, horizontally scrollable (no line truncation), and collapsed until opened. A structured
    question from any of the four harnesses is rendered as
    a card in transcript order, with the first prompt in the call, its choices and their descriptions. When the terminal

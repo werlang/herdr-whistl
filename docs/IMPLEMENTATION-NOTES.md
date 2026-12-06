@@ -45,8 +45,11 @@ size and session checks, not the 256 KiB it would discard. A page that lies whol
 page offset when it has none, so the next tap makes progress instead of repeating the same command. Item ids derive
 from the absolute byte offset of their line and its index inside that line, so a prepended page keeps the ids already
 on screen. It never rescans the file from the start, writes nothing on the machine, and starts no daemon. The UI
-renders an assistant reply with the light markdown subset in `ui/agent/ChatMarkdown.kt` (bold, inline code, fenced code
-and list lines, via `AnnotatedString`); the rest of the surface is plain text, without markdown interpretation.
+renders assistant replies and expanded thoughts with the pure-Kotlin O(n) GFM markdown parser in `ui/agent/ChatMarkdown.kt`
+and the Compose renderer in `ui/agent/ChatMarkdownView.kt` (headings, paragraphs with soft/hard breaks, bold, italic,
+strikethrough, inline code, links with nested spans, autolinks, escapes, HTML entities, GFM pipe tables via a custom
+two-pass `Layout`, blockquotes, horizontal rules, nested/multi-block/task lists, fenced code blocks with ` ``` `/`~~~`,
+and image attachment cards); user turns, tool output and notices remain plain text without markdown interpretation.
 
 The foreground PID comes from the core's optional `foreground` object (`terminal.list`, the snapshot, `created` and the
 observed `foreground` event). It is never obtained with an `hc get` subprocess or a targeted metadata poll. Codex uses
