@@ -251,6 +251,9 @@ enum class ShotScreen(val slug: String) {
 
     /** The chat surface rendering full Markdown: heading, GFM table, task list, blockquote, rule, code and strikethrough. */
     AgentChatMarkdown("agent-chat-markdown"),
+
+    /** The chat surface with a long last prompt cropped in the fixed strip above the list. */
+    AgentChatLong("agent-chat-long"),
 }
 
 /**
@@ -326,7 +329,7 @@ fun ShotScreen.route(): String = when (this) {
     ShotScreen.SpaceMenu, ShotScreen.RenameSpace, ShotScreen.CloseSpaceConfirm,
     -> Routes.SPACES
     ShotScreen.AgentChat, ShotScreen.AgentChatWaiting, ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier,
-    ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown,
+    ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong,
     -> Routes.agent("mac", "t-working")
     ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
     ShotScreen.AgentChatUnsupportedHarness -> Routes.agent("mac", "t-gemini")
@@ -420,6 +423,7 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
         ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
         ShotScreen.AgentChatMarkdown -> "Rollout summary"
+        ShotScreen.AgentChatLong -> LONG_CHAT_PROMPT
     }
 }
 
@@ -532,6 +536,18 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
                 earlier = emptyList(),
             ),
         )
+        ShotScreen.AgentChatLong -> core.setChat(
+            "t-working",
+            DemoConversation(
+                items = listOf(
+                    ChatItem.User(1L, "Why is the parser test failing?"),
+                    ChatItem.Assistant(2L, "The parser rejects an empty line before it reaches the tokenizer."),
+                    ChatItem.User(3L, LONG_CHAT_PROMPT),
+                    ChatItem.Assistant(4L, "I will keep the tokenizer and the snapshot tests untouched."),
+                ),
+                earlier = emptyList(),
+            ),
+        )
         ShotScreen.AgentChat -> core.setChat(
             "t-working",
             DemoConversation(items = demoConversation(), earlier = emptyList()),
@@ -588,6 +604,11 @@ private const val LONG_FOLDER: String = "/home/demo/work/nightly/container-image
 
 /** A long space name, for the layout check of a space row. */
 private const val LONG_SPACE_NAME: String = "nightly-container-image-build-pipeline-platform"
+
+/** A last prompt long enough to need more than the two lines the fixed chat strip shows. */
+private const val LONG_CHAT_PROMPT: String =
+    "Refactor the parser to keep every failing test intact, explain the empty-input branch, verify the whole suite " +
+        "before touching the tokenizer, and leave the snapshot goldens exactly as they are."
 
 /**
  * Removes every machine the demo starts with.
@@ -817,7 +838,8 @@ abstract class ScreenHarness {
 
             ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
-            ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
+            ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong,
+            ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
             -> {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
                 composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
