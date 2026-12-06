@@ -5,6 +5,22 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-06
+
+### Added
+
+- **Full GFM/CommonMark Markdown support in Chat.** Agent messages now render GitHub Flavored Markdown tables with column
+  alignment and horizontal scrolling, nested blockquotes, thematic horizontal rules, task lists with checkboxes, multi-block
+  ordered and unordered lists, tilde (`~~~`) fenced code blocks, and image attachment cards (with tappable `http`/`https`
+  links and alt-text fallback).
+- **Rich inline Markdown and multi-line paragraphs.** Inline rendering now supports strikethrough, nested emphasis and code
+  formatting, autolinks, backslash escapes, and common HTML entities, alongside multi-line paragraphs with hard line breaks.
+
+### Changed
+
+- **Expanded thought rows render Markdown.** Expanding a thought row in Chat now renders its reasoning text using the same
+  Markdown renderer as agent replies instead of plain unformatted text.
+
 ## [0.12.3] - 2026-12-05
 
 ### Fixed
