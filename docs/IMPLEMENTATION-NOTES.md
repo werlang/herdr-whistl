@@ -239,3 +239,13 @@ those.
 
 `FakeCore` and the seeded demo data live in `src/testDebug` / `src/debug`, are reachable only from
 debug builds, and are asserted absent from the release dex in CI and in the phase reports.
+
+## Agents list ordering stability
+
+`AgentsViewModel`, `SpaceDetailViewModel` (via `sortWithPinned` → `sortForAgentsScreen`), and
+`SpaceSortMode.Activity` all sort by `MachineAgent.updatedMs`. In `DefaultAgentsRepository.stampChanged`,
+`isOrderSignificantChange(previous, next)` advances `updated` only on first appearance (`previous == null`),
+lifecycle state transitions (`previous.state != next.state`), or status changes
+(`previous.status != next.status`). High-frequency metadata churn (`title`, `foreground`, `turn`, `keep`,
+`labels`, `agentApp`, and repeated pings with the same status) is ignored so concurrent active agents
+keep a stable order instead of overtaking each other.

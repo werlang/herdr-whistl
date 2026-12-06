@@ -170,7 +170,10 @@ and the label **New agent**.
    Working / Idle / No space with counts. Pinned agents come first; inside
    the pinned and the unpinned groups the agents that need you (blocked or
    error) come first, then the other live terminals, then the finished ones,
-   newest update first.
+   newest order-significant update first (appearance and lifecycle state or
+   status changes; metadata churn such as `title`, `foreground`, `turn`,
+   `keep`, or `labels` does not advance recency so active agents keep a
+   stable order).
    Each row has an **action sheet** (its overflow button, or a long press), the
    same component the agent's own screen opens: the agent's name and address,
    then **Interrupt** (only while the agent is live), **Close & Remove** in the
