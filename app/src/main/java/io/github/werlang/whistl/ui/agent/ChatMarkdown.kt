@@ -146,6 +146,10 @@ private val LIST_ITEM_REGEX: Regex =
 private val TASK_PREFIX_REGEX: Regex =
     Regex("^\\[([ xX])\\][ \\t]+(.*)$") // i18n-ok: markdown task item regex
 
+/** Empty ATX heading marker (`#`..`######` followed only by whitespace) that falls back to literal text. */
+private val EMPTY_ATX_HEADING_REGEX: Regex =
+    Regex("^ {0,3}#{1,6}[ \\t]+$") // i18n-ok: markdown empty ATX heading marker regex
+
 /**
  * Parses markdown text into structured blocks (`Paragraph`, `Heading`, `Code`, `Blockquote`, `HorizontalRule`,
  * `ListBlock`, `Table`, `Image`) in strict O(n) worst-case time without external dependencies.
@@ -591,7 +595,10 @@ private fun startsBlock(lines: List<String>, index: Int, depth: Int): Boolean {
 }
 
 private fun joinParagraphLines(lines: List<String>): String {
-    if (lines.size == 1) return lines[0].trim()
+    if (lines.size == 1) {
+        val single = lines[0]
+        return if (EMPTY_ATX_HEADING_REGEX.matches(single)) single.trimStart() else single.trim()
+    }
     val sb = StringBuilder()
     for (idx in lines.indices) {
         val raw = lines[idx]

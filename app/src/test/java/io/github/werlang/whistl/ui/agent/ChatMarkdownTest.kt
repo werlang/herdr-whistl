@@ -355,6 +355,8 @@ class ChatMarkdownTest {
             [**bold** link](https://example.com/a) **[outer](https://example.com/b)** ~~[gone](https://example.com/c)~~
             <https://example.com/angle> and https://example.com/bare_(x).
             ![Alt text](https://example.com/img.png) inline ![](/tmp/pic.png) end
+
+            ![](/tmp/pic.png)
         """.trimIndent()
 
         val blocks = parseChatMarkdown(md)
