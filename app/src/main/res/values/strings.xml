@@ -103,6 +103,7 @@
     <string name="agent_chat_no_base64">This machine has no base64 command, so the transcript cannot be read.</string>
     <string name="agent_chat_session_new">New session — the conversation started over.</string>
     <string name="agent_chat_jump_to_latest">Jump to latest</string>
+    <string name="agent_chat_pinned_description">Your last message. Tap to scroll to it.</string>
     <string name="agent_chat_waiting_metadata">Waiting for the agent’s process to report its session.</string>
     <string name="agent_chat_waiting_transcript">The session is open. Its transcript appears with the first message.</string>
     <string name="agent_chat_waiting_database">The agent is writing its conversation database. Waiting for a safe read.</string>

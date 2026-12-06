@@ -106,6 +106,7 @@
     <string name="agent_chat_no_base64">Esta máquina não tem o comando base64, então o transcript não pode ser lido.</string>
     <string name="agent_chat_session_new">Nova sessão — a conversa recomeçou.</string>
     <string name="agent_chat_jump_to_latest">Ir para o fim</string>
+    <string name="agent_chat_pinned_description">Sua última mensagem. Toque para ir até ela.</string>
     <string name="agent_chat_waiting_metadata">Aguardando o processo do agente informar a sessão.</string>
     <string name="agent_chat_waiting_transcript">A sessão está aberta. O transcript aparece com a primeira mensagem.</string>
     <string name="agent_chat_waiting_database">O agente está gravando o banco da conversa. Aguardando uma leitura segura.</string>

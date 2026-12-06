@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1201,6 +1202,9 @@ const val AGENT_CHAT_SURFACE_TAG: String = "agent-chat-surface"
 /** The test tag of the Jump to latest button, shown while the window is detached. */
 const val AGENT_CHAT_JUMP_TAG: String = "agent-chat-jump"
 
+/** The test tag of the fixed strip that pins the last user prompt above the chat list. */
+const val AGENT_CHAT_PINNED_TAG: String = "agent-chat-pinned"
+
 /** The test tag of the transient "new session" notice. */
 const val AGENT_CHAT_NOTICE_TAG: String = "agent-chat-notice"
 
@@ -1214,13 +1218,16 @@ private val CHAT_CARD_RADIUS: Dp = 12.dp
  * The chat surface (SPEC §2.5): the normalized transcript, newest at the bottom. It follows new messages only while the
  * user is at the bottom; scrolling up keeps the reading position while messages append, and loading an earlier page keeps
  * the first visible message in place. The status banner sits above the list, not in it, so a user at the bottom still sees
- * a failure and its Retry (V9). A detached window offers Jump to latest (V10).
+ * a failure and its Retry (V9). A detached window offers Jump to latest (V10). A fixed strip above the list pins the last
+ * user prompt: tapping it scrolls that prompt to the top and stops following new messages until the user scrolls back to
+ * the bottom, so an agent reply cannot pull the reading position away.
  *
  * @param state the chat window and its availability.
  * @param onLoadEarlier loads one bounded page before the oldest loaded message.
  * @param onRetry retries a failed read.
  * @param onJumpToLatest drops the history window and follows the tail again.
  * @param modifier the modifier for the surface.
+ * @param listState the list scroll state, hoisted so a test can assert the visible window.
  */
 @Composable
 internal fun ChatTranscript(
@@ -1232,9 +1239,21 @@ internal fun ChatTranscript(
     canAnswerQuestions: Boolean = false,
     onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
     onCancelQuestion: (Long) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
 ) {
-    val listState = rememberLazyListState()
     var followsBottom by remember { mutableStateOf(true) }
+    // A pin jump parks the viewport at the prompt, which may still show the tail of a short conversation. Following is
+    // suspended until a real drag of the list settles at the true end; otherwise the next reply would silently restore it.
+    var followSuspended by remember { mutableStateOf(false) }
+    var userScrolled by remember { mutableStateOf(false) }
+    var pinnedTargetId by remember { mutableStateOf<Long?>(null) }
+    // Jump to latest is explicit: keep following until the list really reaches the tail, even if the click's own layout
+    // pass (removing the pin's room) would otherwise report that the viewport is no longer at the bottom.
+    var followForced by remember { mutableStateOf(false) }
+    // Extra room below the last item while the pin is focused, so a prompt near the tail can still reach the top edge
+    // of the viewport. The room exists only after the tap, never in the arrival layout.
+    var pinnedFocus by remember { mutableStateOf(false) }
+    var listViewportHeight by remember { mutableStateOf(0) }
     var anchor by remember { mutableStateOf<ChatAnchor?>(null) }
     var localAnswering by remember { mutableStateOf(emptySet<Long>()) }
     val activeQuestion = activeQuestionId(state.items)
@@ -1242,20 +1261,77 @@ internal fun ChatTranscript(
     val statusRow = state.availability != ChatAvailability.Ready
     val leading = if (pagination) 1 else 0
     val total = leading + state.items.size
+    val pinnedUser = state.items.lastOrNull { it is ChatItem.User } as? ChatItem.User
 
     LaunchedEffect(listState) {
+        // The room below a focused pin is one viewport, so the last prompt can always reach the top edge. The value is
+        // sampled outside composition so scrolling does not recompose the whole chat.
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { listViewportHeight = it }
+    }
+
+    LaunchedEffect(listState) {
+        // Only the user's own drag arms following again; a programmatic jump never counts as one. The drag also ends the
+        // pin's extra room, so the list returns to its normal content length as soon as the user takes over.
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                userScrolled = true
+                pinnedFocus = false
+                followForced = false
+            }
+        }
+    }
+    // A new conversation must open following its tail, even if the previous session was left pinned. An emptied window
+    // (OpenCode `/new`) and the session notice both announce that boundary.
+    LaunchedEffect(state.items.isEmpty(), state.sessionNotice) {
+        if (state.items.isEmpty() || state.sessionNotice) {
+            followsBottom = true
+            followSuspended = false
+            userScrolled = false
+            pinnedTargetId = null
+            pinnedFocus = false
+            followForced = false
+            anchor = null
+        }
+    }
+    LaunchedEffect(listState) {
         snapshotFlow {
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-            if (last == null) null else last to listState.layoutInfo.totalItemsCount
-        }.collect { pair ->
-            if (pair != null) followsBottom = pair.first >= pair.second - 1
+            ChatViewportSample(
+                lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
+                totalItems = listState.layoutInfo.totalItemsCount,
+                scrolling = listState.isScrollInProgress,
+                canScrollForward = listState.canScrollForward,
+            )
+        }.collect { viewport ->
+            // Jump to latest is explicit: skip viewport tracking while followForced is active so a detached layout
+            // pass (or removing the pin's room) does not clear it before the live window scrolls to the tail.
+            if (followForced) return@collect
+            val last = viewport.lastVisibleIndex ?: return@collect
+            val atBottom = last >= viewport.totalItems - 1
+            if (followSuspended) {
+                // The pin's own layout must not re-arm follow. Only the drag that just ended authorizes a resume, and
+                // only when the list is truly at the end -- a long reply half below the footer is not the end.
+                if (!viewport.scrolling && userScrolled) {
+                    userScrolled = false
+                    if (!viewport.canScrollForward) {
+                        followSuspended = false
+                        followsBottom = true
+                        pinnedFocus = false
+                    }
+                }
+            } else {
+                followsBottom = atBottom
+            }
         }
     }
     // Follow new messages only while the user is at the bottom. `Int.MAX_VALUE` lands on the end of the last item, so a
     // reply that grows or a tool output that arrives keeps its newest line visible, not only the item's top (V11).
     LaunchedEffect(total, state.items, state.detached) {
-        if (state.items.isNotEmpty() && followsBottom && !state.detached) {
+        if (state.items.isNotEmpty() && (followsBottom || followForced) && !state.detached) {
             listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            if (followForced) {
+                followForced = false
+                followsBottom = true
+            }
         }
     }
     LaunchedEffect(state.items.size) {
@@ -1266,6 +1342,16 @@ internal fun ChatTranscript(
             anchor = null
         }
     }
+    // The tap records the prompt's id rather than an index, so a page that lands between the tap and this effect cannot
+    // scroll to the wrong row.
+    LaunchedEffect(state.items, leading, pinnedTargetId) {
+        val targetId = pinnedTargetId ?: return@LaunchedEffect
+        val index = state.items.indexOfFirst { it.id == targetId }
+        if (index >= 0) {
+            listState.scrollToItem(leading + index, 0)
+            pinnedTargetId = null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -1274,11 +1360,30 @@ internal fun ChatTranscript(
             .testTag(AGENT_CHAT_SURFACE_TAG),
     ) {
         Column(Modifier.fillMaxSize()) {
+            if (pinnedUser != null) {
+                PinnedUserMessage(
+                    text = pinnedUser.text,
+                    onClick = {
+                        followsBottom = false
+                        followSuspended = true
+                        userScrolled = false
+                        pinnedFocus = true
+                        followForced = false
+                        anchor = null
+                        pinnedTargetId = pinnedUser.id
+                    },
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                )
+            }
             if (statusRow) {
                 ChatStatusBanner(
                     state = state,
                     onRetry = onRetry,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (pinnedUser != null) 6.dp else 12.dp,
+                    ),
                 )
             }
             if (state.sessionNotice) {
@@ -1286,7 +1391,11 @@ internal fun ChatTranscript(
                     modifier = Modifier.padding(
                         start = 16.dp,
                         end = 16.dp,
-                        top = if (statusRow) 6.dp else 12.dp,
+                        top = when {
+                            statusRow -> 6.dp
+                            pinnedUser != null -> 6.dp
+                            else -> 12.dp
+                        },
                     ),
                 )
             }
@@ -1305,6 +1414,8 @@ internal fun ChatTranscript(
                             state = state,
                             onClick = {
                                 followsBottom = false
+                                pinnedFocus = false
+                                followForced = false
                                 val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
                                     (info.key as? String)?.startsWith("chat-item-") == true
                                 }
@@ -1349,12 +1460,26 @@ internal fun ChatTranscript(
                         )
                     }
                 }
+                if (pinnedFocus) {
+                    // Pin navigation only: the viewport-sized room lets scrollToItem place the last prompt at the top
+                    // even when little content follows it. It disappears as soon as the user drags or jumps away.
+                    item(key = "chat-pin-room") {
+                        val room = with(LocalDensity.current) {
+                            if (listViewportHeight > 0) listViewportHeight.toDp() else 480.dp
+                        }
+                        Spacer(Modifier.height(room))
+                    }
+                }
             }
         }
         if (state.detached) {
             Button(
                 onClick = {
                     followsBottom = true
+                    followSuspended = false
+                    userScrolled = false
+                    pinnedFocus = false
+                    followForced = true
                     onJumpToLatest()
                 },
                 modifier = Modifier
@@ -1370,6 +1495,57 @@ internal fun ChatTranscript(
 
 /** A message to keep in place when an earlier page is prepended. */
 private data class ChatAnchor(val id: Long, val offset: Int)
+
+/** One layout sample of the list: what the follow rule and the pin suspension read together. */
+private data class ChatViewportSample(
+    val lastVisibleIndex: Int?,
+    val totalItems: Int,
+    val scrolling: Boolean,
+    val canScrollForward: Boolean,
+)
+
+/**
+ * The fixed strip that pins the last user prompt above the chat list (SPEC §2.5). The prompt is cropped to two lines so a
+ * long request never takes more than a compact bar; tapping it is the accessible way back to that turn.
+ *
+ * @param text the prompt, with harness wrappers already removed.
+ * @param onClick scrolls the list to the prompt and stops following the tail.
+ * @param modifier the modifier for the strip.
+ */
+@Composable
+private fun PinnedUserMessage(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val tokens = LocalWhistlTokens.current
+    val description = stringResource(R.string.agent_chat_pinned_description)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTarget)
+            .clip(RoundedCornerShape(CHAT_CARD_RADIUS))
+            .background(tokens.field)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(CHAT_CARD_RADIUS))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .testTag(AGENT_CHAT_PINNED_TAG)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.KeyboardArrowUp,
+            contentDescription = null,
+            tint = tokens.muted,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
 
 /** The banner that explains why the conversation is not current. It is fixed above the list; the messages stay below it. */
 @Composable
