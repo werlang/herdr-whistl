@@ -406,6 +406,12 @@ class AgentPinnedUserTest : ScreenHarness() {
         }
         composeRule.waitForIdle()
 
+        composeRule.runOnIdle { assertEquals(0, listState.firstVisibleItemIndex) }
+        assertPinShows("first prompt")
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(targetIndex() + 2)
+        composeRule.waitForIdle()
+
         assertPinShows(prompt)
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).performClick()
         composeRule.waitForIdle()
