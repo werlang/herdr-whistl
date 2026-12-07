@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
+### Added
+
+- **The Chat's pinned prompt follows the scroll.** The strip above the conversation shows the most recent user turn up to where you are: at the bottom it is your last prompt, and scrolling up walks it back through earlier prompts, returning as you scroll down; tapping still jumps to that turn and pauses auto-follow.
+- **A small button returns to the bottom of the conversation.** A compact floating button (48 dp target, no row taken from the terminal) appears only in Chat when there is content below, reaches the end of a 220-item window in about 140 ms, re-enables following, and replaces the old "Jump to latest" bar — including when you are reading an earlier page.
+
 ## [0.13.0] - 2026-12-06
 
 ### Added
