@@ -669,7 +669,7 @@ class AgentPinnedUserTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun toBottomButtonIsAbsentWhenEmptyAtBottomAndInTerminalMode() {
+    fun toBottomButtonIsAbsentWhenEmptyOrAtBottom() {
         val emptyHost = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = emptyList()))
         showChat(emptyHost)
         composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
@@ -682,9 +682,13 @@ class AgentPinnedUserTest : ScreenHarness() {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+    }
 
-        showForGuard(ShotScreen.AgentChat)
-        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun toBottomButtonIsAbsentInTerminalMode() {
+        showForGuard(ShotScreen.AgentChatScrolled)
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertIsDisplayed()
         composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()

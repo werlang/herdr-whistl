@@ -1312,7 +1312,7 @@ internal fun ChatTranscript(
             (item as? ChatItem.User)?.let { index to it }
         }
     }
-    val pinnedUser by remember(userTurns, leading) {
+    val pinnedUser by remember(userTurns, leading, listState) {
         derivedStateOf {
             val firstVisible = if (listState.layoutInfo.totalItemsCount > 0) {
                 listState.firstVisibleItemIndex
@@ -1328,7 +1328,7 @@ internal fun ChatTranscript(
             )
         }
     }
-    val showToBottom by remember(state.items.isNotEmpty(), state.detached) {
+    val showToBottom by remember(state.items.isNotEmpty(), state.detached, listState) {
         derivedStateOf { state.detached || (state.items.isNotEmpty() && listState.canScrollForward) }
     }
 
@@ -1369,7 +1369,6 @@ internal fun ChatTranscript(
     LaunchedEffect(listState) {
         snapshotFlow {
             ChatViewportSample(
-                firstVisibleIndex = if (listState.layoutInfo.totalItemsCount > 0) listState.firstVisibleItemIndex else null,
                 lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
                 totalItems = listState.layoutInfo.totalItemsCount,
                 scrolling = listState.isScrollInProgress,
@@ -1436,9 +1435,10 @@ internal fun ChatTranscript(
             .testTag(AGENT_CHAT_SURFACE_TAG),
     ) {
         Column(Modifier.fillMaxSize()) {
-            if (pinnedUser != null) {
+            val currentPinned = pinnedUser
+            if (currentPinned != null) {
                 PinnedUserMessage(
-                    text = pinnedUser.text,
+                    text = currentPinned.text,
                     onClick = {
                         toBottomJob?.cancel()
                         toBottomJob = null
@@ -1448,7 +1448,7 @@ internal fun ChatTranscript(
                         pinnedFocus = true
                         followForced = false
                         anchor = null
-                        pinnedTargetId = pinnedUser.id
+                        pinnedTargetId = currentPinned.id
                     },
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
                 )
@@ -1460,7 +1460,7 @@ internal fun ChatTranscript(
                     modifier = Modifier.padding(
                         start = 16.dp,
                         end = 16.dp,
-                        top = if (pinnedUser != null) 6.dp else 12.dp,
+                        top = if (currentPinned != null) 6.dp else 12.dp,
                     ),
                 )
             }
@@ -1471,7 +1471,7 @@ internal fun ChatTranscript(
                         end = 16.dp,
                         top = when {
                             statusRow -> 6.dp
-                            pinnedUser != null -> 6.dp
+                            currentPinned != null -> 6.dp
                             else -> 12.dp
                         },
                     ),
@@ -1635,7 +1635,6 @@ private data class ChatAnchor(val id: Long, val offset: Int)
 
 /** One layout sample of the list: what the follow rule and the pin suspension read together. */
 private data class ChatViewportSample(
-    val firstVisibleIndex: Int?,
     val lastVisibleIndex: Int?,
     val totalItems: Int,
     val scrolling: Boolean,
