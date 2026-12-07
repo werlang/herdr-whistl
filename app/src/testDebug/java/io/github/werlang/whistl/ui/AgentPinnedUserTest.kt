@@ -35,12 +35,13 @@ import io.github.werlang.whistl.core.chat.CodexTranscriptMapper
 import io.github.werlang.whistl.core.chat.OpenCodeMessage
 import io.github.werlang.whistl.core.chat.OpenCodeTranscriptMapper
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_PINNED_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_CHAT_JUMP_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TO_BOTTOM_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.agent.ChatAvailability
 import io.github.werlang.whistl.ui.agent.ChatTranscript
 import io.github.werlang.whistl.ui.agent.ChatUiState
+import io.github.werlang.whistl.ui.agent.resolvePinnedUser
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.theme.WhistlTheme
 import kotlinx.serialization.json.Json
@@ -50,6 +51,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -409,7 +411,7 @@ class AgentPinnedUserTest : ScreenHarness() {
         composeRule.waitForIdle()
         composeRule.runOnIdle { assertEquals(targetIndex(), listState.firstVisibleItemIndex) }
 
-        composeRule.onNodeWithTag(AGENT_CHAT_JUMP_TAG).performClick()
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).performClick()
         composeRule.waitForIdle()
         assertEquals("Jump to latest was not requested", 1, jumps)
 
@@ -473,16 +475,17 @@ class AgentPinnedUserTest : ScreenHarness() {
         showChat(host, listState)
 
         assertPinShows(prompt)
-        // Record the anchor the Earlier row sets, then let the pin tap take over the reading position.
+        // Scroll to the Earlier row (index 0): the scroll-following pin falls back to the first user turn ("first prompt").
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
+        assertPinShows("first prompt")
         val loadEarlier = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_load_earlier)
         composeRule.onNode(hasText(loadEarlier) and hasClickAction()).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).performClick()
         composeRule.waitForIdle()
         composeRule.runOnIdle {
-            assertEquals("the earlier row was not accounted for", targetIndex(leading = 1), listState.firstVisibleItemIndex)
+            assertEquals("the earlier row was not accounted for", 1, listState.firstVisibleItemIndex)
             assertEquals(0, listState.firstVisibleItemScrollOffset)
         }
 
@@ -500,11 +503,11 @@ class AgentPinnedUserTest : ScreenHarness() {
         composeRule.runOnIdle {
             assertEquals(
                 "a prepended page moved the prompt the user pinned",
-                targetIndex(leading = 0) + 2,
+                2,
                 listState.firstVisibleItemIndex,
             )
         }
-        assertPinShows(prompt)
+        assertPinShows("first prompt")
         val pin = composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG, useUnmergedTree = true).fetchSemanticsNode()
         val list = composeRule.onNodeWithTag(AGENT_CHAT_TAG).fetchSemanticsNode()
         assertTrue("the pin is not fixed above the list after a prepend", pin.boundsInRoot.bottom <= list.boundsInRoot.top)
@@ -570,6 +573,224 @@ class AgentPinnedUserTest : ScreenHarness() {
                 pinned.isNotEmpty(),
             )
         }
+    }
+
+    @Test
+    fun resolvePinnedUserTracksScrollPositionAndEdgeCases() {
+        assertNull(resolvePinnedUser(emptyList(), leading = 0, firstVisibleIndex = 0, atBottom = true))
+
+        val first = ChatItem.User(1L, "first")
+        val second = ChatItem.User(2L, "second")
+        val turns = listOf(2 to first, 6 to second)
+
+        // At bottom or before first layout: always returns the last user turn.
+        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 0, atBottom = true))
+        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = null, atBottom = false))
+
+        // Scrolled up: picks highest-index user turn <= (firstVisibleIndex - leading).
+        assertEquals(first, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 5, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 6, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 8, atBottom = false))
+
+        // Viewport top above first user turn (including Earlier row with leading = 1): falls back to first turn.
+        assertEquals(first, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 0, atBottom = false))
+        assertEquals(first, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 0, atBottom = false))
+        assertEquals(first, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 6, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 7, atBottom = false))
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun scrollingUpUpdatesThePinToTheEarlierTurnAndScrollingDownAdvancesIt() {
+        val items = buildList {
+            add(ChatItem.Assistant(1L, "intro"))
+            add(ChatItem.User(2L, "first prompt"))
+            repeat(12) { idx -> add(ChatItem.Assistant(10L + idx, "reply a ${idx + 1}")) }
+            add(ChatItem.User(30L, "second prompt"))
+            repeat(12) { idx -> add(ChatItem.Assistant(40L + idx, "reply b ${idx + 1}")) }
+        }
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = items, hasEarlier = true))
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        // At tail: shows last user turn.
+        assertPinShows("second prompt")
+
+        // Scroll above second prompt (index 14 + leading 1 = 15) into first turn's replies.
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        composeRule.waitForIdle()
+        assertPinShows("first prompt")
+        assertPinDoesNotShow("second prompt")
+
+        // Scroll back down past second prompt (still above bottom).
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(16)
+        composeRule.waitForIdle()
+        assertPinShows("second prompt")
+
+        // Scroll all the way to the Earlier row (above first user turn): strip keeps first user turn.
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        composeRule.waitForIdle()
+        assertPinShows("first prompt")
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun tappingAnEarlierPinnedPromptScrollsToThatTurnByIdAndSuspendsFollowing() {
+        val items = buildList {
+            add(ChatItem.User(1L, "first prompt"))
+            repeat(12) { idx -> add(ChatItem.Assistant(10L + idx, "reply a ${idx + 1}")) }
+            add(ChatItem.User(30L, "second prompt"))
+            repeat(12) { idx -> add(ChatItem.Assistant(40L + idx, "reply b ${idx + 1}")) }
+        }
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = items))
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        composeRule.waitForIdle()
+        assertPinShows("first prompt")
+
+        composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            assertEquals("tapping earlier pin must scroll to the earlier user turn", 0, listState.firstVisibleItemIndex)
+            assertEquals(0, listState.firstVisibleItemScrollOffset)
+        }
+
+        // Appending a new reply must not pull the viewport away from the pinned earlier turn.
+        composeRule.runOnIdle {
+            host.state = host.state.copy(items = host.state.items + ChatItem.Assistant(99L, "late reply"))
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            assertEquals(0, listState.firstVisibleItemIndex)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun toBottomButtonIsAbsentWhenEmptyAtBottomAndInTerminalMode() {
+        val emptyHost = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = emptyList()))
+        showChat(emptyHost)
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+
+        composeRule.runOnIdle {
+            emptyHost.state = ChatUiState(
+                availability = ChatAvailability.Ready,
+                items = listOf(ChatItem.User(1L, "hi"), ChatItem.Assistant(2L, "hello")),
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+
+        showForGuard(ShotScreen.AgentChat)
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun toBottomButtonAppearsWhenScrolledUpWithAccessibleTouchTarget() {
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = conversation("prompt", replies = 24)))
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        composeRule.waitForIdle()
+
+        val description = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_to_bottom)
+        val button = composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG)
+        button.assertIsDisplayed()
+        button.assert(hasClickAction())
+        button.assert(hasContentDescription(description))
+        button.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+
+        val node = button.fetchSemanticsNode()
+        val widthDp = node.size.width / composeRule.density.density
+        val heightDp = node.size.height / composeRule.density.density
+        assertTrue("touch target width ${widthDp}dp < 48dp", widthDp >= MinTouchTarget.value - 0.5f)
+        assertTrue("touch target height ${heightDp}dp < 48dp", heightDp >= MinTouchTarget.value - 0.5f)
+    }
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun toBottomButtonDescriptionIsLocalizedInPortuguese() {
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = conversation("prompt", replies = 24)))
+        showChat(host)
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        composeRule.waitForIdle()
+
+        val description = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_to_bottom)
+        composeRule.onNodeWithContentDescription(description).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(description).assert(hasClickAction())
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun tappingToBottomReachesBottomHidesButtonAndReArmsFollowing() {
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = conversation("prompt", replies = 24)))
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
+            assertFalse("list did not reach the bottom", listState.canScrollForward)
+        }
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+
+        composeRule.runOnIdle {
+            host.state = host.state.copy(items = host.state.items + ChatItem.Assistant(99L, "followed tail message"))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("followed tail message", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun tappingToBottomFromTopOf220ItemsCompletesWithin600Ms() {
+        val items = buildList {
+            repeat(20) { turn ->
+                val base = turn * 11L
+                add(ChatItem.User(base + 1L, "user turn ${turn + 1}"))
+                repeat(10) { reply ->
+                    add(ChatItem.Assistant(base + 2L + reply, "assistant reply ${turn + 1}.${reply + 1}"))
+                }
+            }
+        }
+        assertEquals(220, items.size)
+        val host = ChatHost(ChatUiState(availability = ChatAvailability.Ready, items = items))
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            assertEquals(0, listState.firstVisibleItemIndex)
+            assertTrue(listState.canScrollForward)
+        }
+
+        val startVirtualMs = composeRule.mainClock.currentTime
+        val startWallNs = System.nanoTime()
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).performClick()
+        composeRule.waitForIdle()
+        val virtualMs = composeRule.mainClock.currentTime - startVirtualMs
+        val wallMs = (System.nanoTime() - startWallNs) / 1_000_000L
+
+        println("AgentChatToBottom speed: items=220 virtualMs=$virtualMs wallMs=$wallMs")
+        composeRule.runOnIdle {
+            assertFalse("list did not reach the bottom", listState.canScrollForward)
+        }
+        assertTrue("scroll to bottom took ${virtualMs}ms (> 600ms)", virtualMs <= 600L)
     }
 
     /** The last user prompt in a mapper output. */

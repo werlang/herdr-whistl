@@ -26,4 +26,15 @@ class AgentPinnedScreenshotTest : ScreenHarness() {
         ).getValue(ShotVariant(dark = true))
         assertTrue("agent-chat-long dark frame is ${frame.size} bytes", frame.size > MIN_PNG_BYTES)
     }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatScrolled() {
+        val frame = renderVariants(
+            ShotScreen.AgentChatScrolled,
+            listOf(ShotVariant(dark = true)),
+            locale = "en",
+        ).getValue(ShotVariant(dark = true))
+        assertTrue("agent-chat-scrolled dark frame is ${frame.size} bytes", frame.size > MIN_PNG_BYTES)
+    }
 }

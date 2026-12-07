@@ -51,6 +51,17 @@ strikethrough, inline code, links with nested spans, autolinks, escapes, HTML en
 two-pass `Layout`, blockquotes, horizontal rules, nested/multi-block/task lists, fenced code blocks with ` ``` `/`~~~`,
 and image attachment cards); user turns, tool output and notices remain plain text without markdown interpretation.
 
+`ChatTranscript` precomputes `(index, ChatItem.User)` pairs from `state.items` and derives the pinned prompt via
+`resolvePinnedUser` inside `derivedStateOf`, reading `listState.firstVisibleItemIndex` (rather than
+`visibleItemsInfo.firstOrNull()`, which can report a preceding item peeking into `contentPadding`) and
+`atBottom = followForced || (!listState.canScrollForward && !pinnedFocus)` so scrolling does not recompose item rows.
+The floating circular to-bottom button (`AGENT_CHAT_TO_BOTTOM_TAG`, 38 dp visual circle in a 48 dp touch target)
+replaces the separate detached-only bottom-center bar for both live scrolled-up windows and `detached` history mode;
+on live windows it performs a two-stage smooth-fast scroll (instant `scrollToItem` to `targetIndex - 6` when farther
+away, `animateScrollToItem(targetIndex)`, a 150 ms `FastOutSlowInEasing` `animateScrollBy` for any remaining tail of
+the last item, and a final `scrollToItem(targetIndex, Int.MAX_VALUE)` safety snap), cancelling immediately on
+`DragInteraction.Start`.
+
 The foreground PID comes from the core's optional `foreground` object (`terminal.list`, the snapshot, `created` and the
 observed `foreground` event). It is never obtained with an `hc get` subprocess or a targeted metadata poll. Codex uses
 the same object's `cwd`, `argv` (for `codex resume <uuid>`) and `pid` (for the Linux open-descriptor hint).

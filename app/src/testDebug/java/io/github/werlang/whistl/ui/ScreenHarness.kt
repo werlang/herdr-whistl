@@ -254,6 +254,9 @@ enum class ShotScreen(val slug: String) {
 
     /** The chat surface with a long last prompt cropped in the fixed strip above the list. */
     AgentChatLong("agent-chat-long"),
+
+    /** The chat surface scrolled up to an earlier turn, showing the scroll-following pin and the to-bottom FAB. */
+    AgentChatScrolled("agent-chat-scrolled"),
 }
 
 /**
@@ -329,7 +332,7 @@ fun ShotScreen.route(): String = when (this) {
     ShotScreen.SpaceMenu, ShotScreen.RenameSpace, ShotScreen.CloseSpaceConfirm,
     -> Routes.SPACES
     ShotScreen.AgentChat, ShotScreen.AgentChatWaiting, ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier,
-    ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong,
+    ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong, ShotScreen.AgentChatScrolled,
     -> Routes.agent("mac", "t-working")
     ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
     ShotScreen.AgentChatUnsupportedHarness -> Routes.agent("mac", "t-gemini")
@@ -424,6 +427,7 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
         ShotScreen.AgentChatMarkdown -> "Rollout summary"
         ShotScreen.AgentChatLong -> LONG_CHAT_PROMPT
+        ShotScreen.AgentChatScrolled -> "Earlier request pinned while scrolled up"
     }
 }
 
@@ -545,6 +549,22 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
                     ChatItem.User(3L, LONG_CHAT_PROMPT),
                     ChatItem.Assistant(4L, "I will keep the tokenizer and the snapshot tests untouched."),
                 ),
+                earlier = emptyList(),
+            ),
+        )
+        ShotScreen.AgentChatScrolled -> core.setChat(
+            "t-working",
+            DemoConversation(
+                items = buildList {
+                    add(ChatItem.User(1L, "Earlier request pinned while scrolled up"))
+                    repeat(8) { idx ->
+                        add(ChatItem.Assistant(2L + idx, "Earlier reply ${idx + 1}: checking the parser branch and its edge cases."))
+                    }
+                    add(ChatItem.User(20L, "Later request at the tail"))
+                    repeat(8) { idx ->
+                        add(ChatItem.Assistant(21L + idx, "Tail reply ${idx + 1}: all unit tests are green after the patch."))
+                    }
+                },
                 earlier = emptyList(),
             ),
         )
@@ -838,7 +858,7 @@ abstract class ScreenHarness {
 
             ShotScreen.AgentChat, ShotScreen.AgentChatWaiting,
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
-            ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong,
+            ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong, ShotScreen.AgentChatScrolled,
             ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
             -> {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
@@ -849,6 +869,9 @@ abstract class ScreenHarness {
                 }
                 if (screen == ShotScreen.AgentChatEarlier) {
                     composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+                }
+                if (screen == ShotScreen.AgentChatScrolled) {
+                    composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
                 }
             }
             else -> Unit

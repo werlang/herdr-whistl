@@ -1,5 +1,8 @@
 package io.github.werlang.whistl.ui.agent
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.verticalScroll
@@ -62,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +158,8 @@ import io.github.werlang.whistl.ui.theme.WhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlMono
 import io.github.werlang.whistl.ui.theme.WhistlTerminalText
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -1199,10 +1206,10 @@ const val AGENT_CHAT_TAG: String = "agent-chat"
 /** The test tag of the chat surface: the fixed banners and the list inside it. */
 const val AGENT_CHAT_SURFACE_TAG: String = "agent-chat-surface"
 
-/** The test tag of the Jump to latest button, shown while the window is detached. */
-const val AGENT_CHAT_JUMP_TAG: String = "agent-chat-jump"
+/** The test tag of the floating button that scrolls to the bottom of the chat list. */
+const val AGENT_CHAT_TO_BOTTOM_TAG: String = "agent-chat-to-bottom"
 
-/** The test tag of the fixed strip that pins the last user prompt above the chat list. */
+/** The test tag of the fixed strip that pins a user prompt above the chat list. */
 const val AGENT_CHAT_PINNED_TAG: String = "agent-chat-pinned"
 
 /** The test tag of the transient "new session" notice. */
@@ -1214,13 +1221,49 @@ private val CHAT_GAP: Dp = 10.dp
 /** The banner spacing and card radius of the chat surface. */
 private val CHAT_CARD_RADIUS: Dp = 12.dp
 
+/** Visual diameter of the floating to-bottom button; its touch target remains [MinTouchTarget]. */
+private val CHAT_TO_BOTTOM_SIZE: Dp = 38.dp
+
+/** Maximum number of items animated smoothly at the tail when jumping to the bottom. */
+private const val FAST_SCROLL_NEAR_TAIL_ITEMS: Int = 6
+
+/** Duration in milliseconds for the final pixel-tail animation into the bottom edge. */
+private const val FAST_SCROLL_TAIL_MS: Int = 150
+
+/**
+ * Resolves which user turn to pin in the fixed strip above the chat list (SPEC §2.5).
+ *
+ * When the list is at the bottom (or has no layout yet), the last user turn in the window is shown.
+ * When scrolled up, the highest-index user turn at or above [firstVisibleIndex] (adjusted for [leading])
+ * is shown, falling back to the first user turn if the viewport top is above every user turn.
+ *
+ * @param userTurns `(itemIndex, ChatItem.User)` pairs in ascending `itemIndex` order.
+ * @param leading number of synthetic rows before `state.items` (1 when the `Earlier` row is present, 0 otherwise).
+ * @param firstVisibleIndex `LazyListState.firstVisibleItemIndex` when layout has items, or `null`.
+ * @param atBottom whether the list is currently at the tail (`followForced || (!canScrollForward && !pinnedFocus)`).
+ */
+internal fun resolvePinnedUser(
+    userTurns: List<Pair<Int, ChatItem.User>>,
+    leading: Int,
+    firstVisibleIndex: Int?,
+    atBottom: Boolean,
+): ChatItem.User? {
+    if (userTurns.isEmpty()) return null
+    if (atBottom || firstVisibleIndex == null) return userTurns.last().second
+    val itemIndex = firstVisibleIndex - leading
+    return (userTurns.lastOrNull { it.first <= itemIndex } ?: userTurns.first()).second
+}
+
 /**
  * The chat surface (SPEC §2.5): the normalized transcript, newest at the bottom. It follows new messages only while the
  * user is at the bottom; scrolling up keeps the reading position while messages append, and loading an earlier page keeps
  * the first visible message in place. The status banner sits above the list, not in it, so a user at the bottom still sees
- * a failure and its Retry (V9). A detached window offers Jump to latest (V10). A fixed strip above the list pins the last
- * user prompt: tapping it scrolls that prompt to the top and stops following new messages until the user scrolls back to
- * the bottom, so an agent reply cannot pull the reading position away.
+ * a failure and its Retry (V9). A fixed strip above the list pins the most recent user prompt at or above the top of the
+ * viewport (showing the last prompt while at the tail and falling back to the first prompt when scrolled above it):
+ * tapping it scrolls that prompt to the top and stops following new messages until the user scrolls back to the bottom,
+ * so an agent reply cannot pull the reading position away. When scrolled away from the bottom or in a detached history
+ * window (V10), a small floating circular button in the bottom-right corner smoothly and rapidly scrolls back to the tail
+ * and restores following.
  *
  * @param state the chat window and its availability.
  * @param onLoadEarlier loads one bounded page before the oldest loaded message.
@@ -1256,12 +1299,38 @@ internal fun ChatTranscript(
     var listViewportHeight by remember { mutableStateOf(0) }
     var anchor by remember { mutableStateOf<ChatAnchor?>(null) }
     var localAnswering by remember { mutableStateOf(emptySet<Long>()) }
+    val scope = rememberCoroutineScope()
+    var toBottomJob by remember { mutableStateOf<Job?>(null) }
     val activeQuestion = activeQuestionId(state.items)
     val pagination = state.hasEarlier || state.loadingEarlier || state.earlierFailed
     val statusRow = state.availability != ChatAvailability.Ready
     val leading = if (pagination) 1 else 0
     val total = leading + state.items.size
-    val pinnedUser = state.items.lastOrNull { it is ChatItem.User } as? ChatItem.User
+    val currentTotal by rememberUpdatedState(total)
+    val userTurns = remember(state.items) {
+        state.items.mapIndexedNotNull { index, item ->
+            (item as? ChatItem.User)?.let { index to it }
+        }
+    }
+    val pinnedUser by remember(userTurns, leading) {
+        derivedStateOf {
+            val firstVisible = if (listState.layoutInfo.totalItemsCount > 0) {
+                listState.firstVisibleItemIndex
+            } else {
+                null
+            }
+            val atBottom = followForced || (!listState.canScrollForward && !pinnedFocus)
+            resolvePinnedUser(
+                userTurns = userTurns,
+                leading = leading,
+                firstVisibleIndex = firstVisible,
+                atBottom = atBottom,
+            )
+        }
+    }
+    val showToBottom by remember(state.items.isNotEmpty(), state.detached) {
+        derivedStateOf { state.detached || (state.items.isNotEmpty() && listState.canScrollForward) }
+    }
 
     LaunchedEffect(listState) {
         // The room below a focused pin is one viewport, so the last prompt can always reach the top edge. The value is
@@ -1274,6 +1343,8 @@ internal fun ChatTranscript(
         // pin's extra room, so the list returns to its normal content length as soon as the user takes over.
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
+                toBottomJob?.cancel()
+                toBottomJob = null
                 userScrolled = true
                 pinnedFocus = false
                 followForced = false
@@ -1284,6 +1355,8 @@ internal fun ChatTranscript(
     // (OpenCode `/new`) and the session notice both announce that boundary.
     LaunchedEffect(state.items.isEmpty(), state.sessionNotice) {
         if (state.items.isEmpty() || state.sessionNotice) {
+            toBottomJob?.cancel()
+            toBottomJob = null
             followsBottom = true
             followSuspended = false
             userScrolled = false
@@ -1296,6 +1369,7 @@ internal fun ChatTranscript(
     LaunchedEffect(listState) {
         snapshotFlow {
             ChatViewportSample(
+                firstVisibleIndex = if (listState.layoutInfo.totalItemsCount > 0) listState.firstVisibleItemIndex else null,
                 lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
                 totalItems = listState.layoutInfo.totalItemsCount,
                 scrolling = listState.isScrollInProgress,
@@ -1327,6 +1401,8 @@ internal fun ChatTranscript(
     // reply that grows or a tool output that arrives keeps its newest line visible, not only the item's top (V11).
     LaunchedEffect(total, state.items, state.detached) {
         if (state.items.isNotEmpty() && (followsBottom || followForced) && !state.detached) {
+            toBottomJob?.cancel()
+            toBottomJob = null
             listState.scrollToItem(total - 1, Int.MAX_VALUE)
             if (followForced) {
                 followForced = false
@@ -1364,6 +1440,8 @@ internal fun ChatTranscript(
                 PinnedUserMessage(
                     text = pinnedUser.text,
                     onClick = {
+                        toBottomJob?.cancel()
+                        toBottomJob = null
                         followsBottom = false
                         followSuspended = true
                         userScrolled = false
@@ -1413,6 +1491,8 @@ internal fun ChatTranscript(
                         EarlierRow(
                             state = state,
                             onClick = {
+                                toBottomJob?.cancel()
+                                toBottomJob = null
                                 followsBottom = false
                                 pinnedFocus = false
                                 followForced = false
@@ -1472,23 +1552,80 @@ internal fun ChatTranscript(
                 }
             }
         }
-        if (state.detached) {
-            Button(
+        if (showToBottom) {
+            ChatToBottomButton(
                 onClick = {
-                    followsBottom = true
-                    followSuspended = false
-                    userScrolled = false
-                    pinnedFocus = false
-                    followForced = true
-                    onJumpToLatest()
+                    if (state.detached) {
+                        toBottomJob?.cancel()
+                        toBottomJob = null
+                        followsBottom = true
+                        followSuspended = false
+                        userScrolled = false
+                        pinnedFocus = false
+                        followForced = true
+                        pinnedTargetId = null
+                        anchor = null
+                        onJumpToLatest()
+                    } else {
+                        toBottomJob?.cancel()
+                        followSuspended = false
+                        userScrolled = false
+                        pinnedFocus = false
+                        followForced = true
+                        pinnedTargetId = null
+                        anchor = null
+                        val targetIndex = currentTotal - 1
+                        if (targetIndex >= 0) {
+                            var launched: Job? = null
+                            launched = scope.launch {
+                                try {
+                                    val nearTail = (targetIndex - FAST_SCROLL_NEAR_TAIL_ITEMS).coerceAtLeast(0)
+                                    if (listState.firstVisibleItemIndex < nearTail) {
+                                        listState.scrollToItem(nearTail, 0)
+                                    }
+                                    listState.animateScrollToItem(targetIndex)
+                                    if (listState.canScrollForward) {
+                                        val info = listState.layoutInfo
+                                        val lastInfo = info.visibleItemsInfo.lastOrNull { it.index == targetIndex }
+                                        val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+                                        val remaining = if (lastInfo != null) {
+                                            (lastInfo.offset + lastInfo.size) - viewportBottom
+                                        } else {
+                                            0
+                                        }
+                                        if (remaining > 0) {
+                                            listState.animateScrollBy(
+                                                value = remaining.toFloat(),
+                                                animationSpec = tween(
+                                                    durationMillis = FAST_SCROLL_TAIL_MS,
+                                                    easing = FastOutSlowInEasing,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    if (listState.canScrollForward) {
+                                        listState.scrollToItem(targetIndex, Int.MAX_VALUE)
+                                    }
+                                    followForced = false
+                                    followsBottom = true
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } finally {
+                                    if (toBottomJob === launched) {
+                                        toBottomJob = null
+                                    }
+                                }
+                            }
+                            if (launched.isActive) {
+                                toBottomJob = launched
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp)
-                    .testTag(AGENT_CHAT_JUMP_TAG),
-            ) {
-                Text(stringResource(R.string.agent_chat_jump_to_latest))
-            }
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp),
+            )
         }
     }
 }
@@ -1498,6 +1635,7 @@ private data class ChatAnchor(val id: Long, val offset: Int)
 
 /** One layout sample of the list: what the follow rule and the pin suspension read together. */
 private data class ChatViewportSample(
+    val firstVisibleIndex: Int?,
     val lastVisibleIndex: Int?,
     val totalItems: Int,
     val scrolling: Boolean,
@@ -1505,7 +1643,45 @@ private data class ChatViewportSample(
 )
 
 /**
- * The fixed strip that pins the last user prompt above the chat list (SPEC §2.5). The prompt is cropped to two lines so a
+ * Floating circular button in the bottom-right corner of the chat list that smoothly and rapidly
+ * returns to the bottom of the transcript and re-arms tail following (SPEC §2.5).
+ *
+ * @param onClick scrolls to the bottom (or jumps to latest in detached mode).
+ * @param modifier the modifier for the outer 48 dp touch target.
+ */
+@Composable
+private fun ChatToBottomButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val tokens = LocalWhistlTokens.current
+    val description = stringResource(R.string.agent_chat_to_bottom)
+    Box(
+        modifier = modifier
+            .size(MinTouchTarget)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .testTag(AGENT_CHAT_TO_BOTTOM_TAG),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.size(CHAT_TO_BOTTOM_SIZE),
+            shape = CircleShape,
+            color = tokens.field,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The fixed strip that pins the active user prompt above the chat list (SPEC §2.5). The prompt is cropped to two lines so a
  * long request never takes more than a compact bar; tapping it is the accessible way back to that turn.
  *
  * @param text the prompt, with harness wrappers already removed.
