@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-07
+
 ### Added
 
 - **Switch a running agent's model from its own screen.** A model chip above the composer, in both Terminal and Chat,
