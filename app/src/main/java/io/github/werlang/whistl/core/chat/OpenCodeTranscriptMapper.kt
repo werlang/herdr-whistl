@@ -27,17 +27,30 @@ internal class OpenCodeTranscriptMapper {
      * @param messages the rows, oldest first.
      * @return the visible conversation.
      */
-    fun map(messages: List<OpenCodeMessage>): List<ChatItem> {
-        val fold = Fold()
-        messages.sortedBy { it.seq }.forEach(fold::ingest)
-        return fold.items
+    fun map(messages: List<OpenCodeMessage>): List<ChatItem> = mapDetailed(messages).items
+
+    /**
+     * Maps the loaded rows and reports how many items each row contributed, for bounded oldest-row trimming.
+     *
+     * @param messages the rows, in any order.
+     * @return the items and per-row item counts, in `seq` order.
+     */
+    fun mapDetailed(messages: List<OpenCodeMessage>): MappedTranscript {
+        val ordered = messages.sortedBy { it.seq }
+        val fold = Fold(ordered.size)
+        ordered.forEachIndexed { rowIndex, message -> fold.ingest(rowIndex, message) }
+        return MappedTranscript(items = fold.items.toList(), perLine = fold.perLine)
     }
 
     /** One mapper run; all state is discarded when the run ends. */
-    private class Fold {
+    private class Fold(private val lineCount: Int) {
         val items: MutableList<ChatItem> = ArrayList()
+        val perLine: IntArray = IntArray(lineCount)
 
-        fun ingest(message: OpenCodeMessage) {
+        private var rowIndex: Int = 0
+
+        fun ingest(index: Int, message: OpenCodeMessage) {
+            rowIndex = index
             val data = message.data as? JsonObject ?: return
             when (message.type) {
                 "user" -> ingestUser(message.seq, data)
@@ -167,6 +180,7 @@ internal class OpenCodeTranscriptMapper {
         private fun add(item: ChatItem): Boolean {
             if (items.size >= MAX_ITEMS) return false
             items += item
+            perLine[rowIndex]++
             return true
         }
 

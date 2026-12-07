@@ -20,6 +20,11 @@ import kotlinx.coroutines.CancellationException
  * item already on screen. A backwards page puts the window in a paged state: later appends are trimmed against the larger
  * paged caps and, once those are exceeded, the reader detaches instead of dropping the history being read.
  *
+ * A fresh tail (the first read, a session change, a truncation or [latest]) starts at the most recent user prompt in the
+ * bounded tail, so the chat opens on the current turn rather than on the oldest bytes that fit; [hasEarlier] then reports
+ * the turns one [earlier] page away. A tail with no user prompt is shown unchanged instead of being blanked. The initial
+ * trim never applies to a backward page or a live append.
+ *
  * @param terminal the terminal whose foreground PID names the session.
  * @param script the fixed shell body, read from the app's assets.
  * @param exec runs the fixed command on the machine.
@@ -249,6 +254,9 @@ class ClaudeTranscriptReader(
     /**
      * Appends one tail or incremental window and trims the oldest lines to the byte and item caps.
      *
+     * A tail read also applies the minimal initial window (SPEC §2.5); an increment at the cursor never drops the
+     * previous turn.
+     *
      * @param frame the frame whose [ClaudeTranscriptFrame.Read.data] and [ClaudeTranscriptFrame.Read.start] are applied.
      * @param tail `true` for a bounded tail read, which replaces the window, or `false` for an increment at the cursor.
      */
@@ -284,16 +292,33 @@ class ClaudeTranscriptReader(
             cursor = split.cursor
             skippingLongLine = false
         }
-        trimOldest()
+        trimOldest(initialTail = tail)
     }
 
-    /** Drops the oldest lines until the loaded window is within the byte and item caps, mapping at most twice. */
-    private fun trimOldest() {
+    /**
+     * Drops the oldest lines until the loaded window is within the byte and item caps, re-mapping after a drop.
+     *
+     * On a fresh tail the window is first moved to the line holding the most recent user prompt, so the first screen is
+     * the current turn instead of every entry the tail happened to contain.
+     *
+     * @param initialTail whether this is a fresh tail read rather than an increment at the cursor.
+     */
+    private fun trimOldest(initialTail: Boolean) {
         if (lines.isEmpty()) {
             items = emptyList()
             return
         }
-        val mapped = mapper.mapDetailed(lines)
+        var mapped = mapper.mapDetailed(lines)
+        if (initialTail && !paged) {
+            val initialDrop = initialTailDropCount(mapped.items, mapped.perLine)
+            if (initialDrop > 0) {
+                val droppedBytes = lines.subList(0, initialDrop).sumOf { it.bytes.size + 1L }
+                lines.subList(0, initialDrop).clear()
+                rawBytes -= droppedBytes
+                windowStart = lines.first().offset
+                mapped = mapper.mapDetailed(lines)
+            }
+        }
         val byteCap = if (paged) PAGED_WINDOW_BYTES else MAX_WINDOW_BYTES
         val itemCap = if (paged) PAGED_ITEMS else MAX_ITEMS
         if (rawBytes <= byteCap && mapped.items.size <= itemCap) {

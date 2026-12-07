@@ -25,6 +25,11 @@ import kotlinx.coroutines.CancellationException
  * bound by the same 256 KiB command cap; the loaded window has the Claude reader's 200-item/1 MiB tail cap and
  * 600-item/3 MiB paged cap, after which appends pause instead of dropping the history being read.
  *
+ * A fresh tail (the first poll, a session change or [latest]) starts at the row holding the most recent user prompt, so
+ * the chat opens on the current turn rather than on the oldest rows that fit; [hasEarlier] then reports the turns one
+ * [earlier] page away. A tail with no user prompt is shown unchanged instead of being blanked. The initial trim never
+ * applies to a backward page or a live append.
+ *
  * A WAL database with its `-wal`/`-shm` sidecars absent is not opened: the command reports the recoverable
  * [ChatReadStatus.WaitingDatabase] state, because `mode=ro` would otherwise create those files. A missing interpreter
  * (exit 127 on the command, confirmed by [OpenCodeTranscriptCommand.probeArgv]) becomes
@@ -243,35 +248,52 @@ class OpenCodeTranscriptReader(
         // incremental page reports no older information, so keep what the
         // loaded window (or its trim) already established.
         hasEarlierFlag = if (initialFrame || changedSession) frame.hasEarlier else hasEarlierFlag || frame.hasEarlier
-        if (changed) trimAppendWindow()
+        if (changed) trimAppendWindow(initialTail = initialFrame || changedSession)
         return snapshot(ChatReadStatus.Ready, sessionChanged = changedSession)
     }
 
-    /** Drops the oldest rows while the tail window is over its byte/item cap. */
-    private fun trimAppendWindow() {
+    /**
+     * Drops the oldest rows while the tail window is over its byte/item cap.
+     *
+     * A fresh tail first drops every row before the most recent user prompt, so the initial window starts on the current
+     * turn; a live append only applies the caps.
+     *
+     * @param initialTail whether this poll started a fresh tail rather than appended to the loaded window.
+     */
+    private fun trimAppendWindow(initialTail: Boolean) {
         if (messages.isEmpty()) {
             items = emptyList()
             return
         }
-        var mapped = mapper.map(messages.values.toList())
+        var mapped = mapper.mapDetailed(messages.values.toList())
+        if (initialTail && !paged) {
+            val initialDrop = initialTailDropCount(mapped.items, mapped.perLine)
+            if (initialDrop > 0) {
+                repeat(initialDrop) { messages.pollFirstEntry() }
+                oldestSeq = messages.firstKeyOrNull()
+                hasEarlierFlag = true
+                mapped = mapper.mapDetailed(messages.values.toList())
+            }
+        }
         val byteCap = if (paged) PAGED_WINDOW_BYTES else MAX_WINDOW_BYTES
         val itemCap = if (paged) PAGED_ITEMS else MAX_ITEMS
-        if (rawBytes() <= byteCap && mapped.size <= itemCap) {
-            items = mapped
+        if (rawBytes() <= byteCap && mapped.items.size <= itemCap) {
+            items = mapped.items
             return
         }
         if (paged) {
             // The user is reading history: keep the pages loaded and pause the feed.
             detached = true
-            items = mapped
+            items = mapped.items
             return
         }
-        while (messages.size > 1 && (rawBytes() > MAX_WINDOW_BYTES || mapped.size > MAX_ITEMS)) {
+        while (messages.size > 1 && (rawBytes() > MAX_WINDOW_BYTES || mapped.items.size > MAX_ITEMS)) {
             messages.pollFirstEntry()
+            oldestSeq = messages.firstKeyOrNull()
             hasEarlierFlag = true
-            mapped = mapper.map(messages.values.toList())
+            mapped = mapper.mapDetailed(messages.values.toList())
         }
-        items = mapped
+        items = mapped.items
     }
 
     /** Bounds a backwards page, dropping the newest rows and pausing appends once history is very large. */

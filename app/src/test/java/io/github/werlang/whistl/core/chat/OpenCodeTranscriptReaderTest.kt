@@ -109,6 +109,18 @@ class OpenCodeTranscriptReaderTest {
         })
     }
 
+    /** Deletes every `ses_main` row so a test can build an exact transcript from scratch. */
+    private fun clearMessages() {
+        assertEquals(
+            0,
+            store.python(
+                "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); " +
+                    "c.execute(\"delete from session_message where session_id='ses_main'\"); c.commit(); c.close()",
+                store.database.absolutePath,
+            ).first,
+        )
+    }
+
     @Test
     fun aTerminalOnTheOpenCodeHomeScreenNeverAdoptsAnotherTerminalsTitledSession() = runBlocking {
         twoTerminals()
@@ -333,16 +345,16 @@ class OpenCodeTranscriptReaderTest {
 
         assertEquals(ChatReadStatus.Ready, read.status)
         assertEquals("ses_main", read.sessionId)
-        assertEquals(9, read.items.size)
-        assertEquals("hello world", (read.items[0] as ChatItem.User).text)
-        assertEquals("visible prompt", (read.items[1] as ChatItem.User).text)
-        assertEquals(1, (read.items[1] as ChatItem.User).images)
-        assertEquals("check the file first", (read.items[2] as ChatItem.Thought).text)
-        assertEquals("I will inspect it.", (read.items[3] as ChatItem.Assistant).text)
-        assertEquals(ChatToolStatus.Done, (read.items[4] as ChatItem.Tool).status)
-        assertEquals(ChatToolStatus.Failed, (read.items[6] as ChatItem.Tool).status)
-        assertEquals(ChatNoticeKind.Compacted, (read.items[7] as ChatItem.Notice).kind)
-        assertEquals(ChatNoticeKind.Interrupted, (read.items[8] as ChatItem.Notice).kind)
+        assertEquals(8, read.items.size)
+        assertEquals("visible prompt", (read.items[0] as ChatItem.User).text)
+        assertEquals(1, (read.items[0] as ChatItem.User).images)
+        assertEquals("check the file first", (read.items[1] as ChatItem.Thought).text)
+        assertEquals("I will inspect it.", (read.items[2] as ChatItem.Assistant).text)
+        assertEquals(ChatToolStatus.Done, (read.items[3] as ChatItem.Tool).status)
+        assertEquals(ChatToolStatus.Failed, (read.items[5] as ChatItem.Tool).status)
+        assertEquals(ChatNoticeKind.Compacted, (read.items[6] as ChatItem.Notice).kind)
+        assertEquals(ChatNoticeKind.Interrupted, (read.items[7] as ChatItem.Notice).kind)
+        assertTrue(read.hasEarlier)
         assertTrue(machine.calls.single().contains("poll"))
     }
 
@@ -385,10 +397,10 @@ class OpenCodeTranscriptReaderTest {
         for (seq in 8L..20L) {
             store.append(seq, "user", """{"text":"u-$seq","files":[]}""", seq * 1_000L)
         }
-        for (seq in 21L..40L) {
+        for (seq in 21L..41L) {
             store.appendRaw(seq, "assistant", "this row is not JSON", seq * 1_000L)
         }
-        for (seq in 41L..60L) {
+        for (seq in 42L..61L) {
             store.append(seq, "user", """{"text":"u-$seq","files":[]}""", seq * 1_000L)
         }
         val subject = reader()
@@ -396,30 +408,37 @@ class OpenCodeTranscriptReaderTest {
         val tail = subject.refresh()
         assertEquals(ChatReadStatus.Ready, tail.status)
         assertEquals("ses_main", tail.sessionId)
-        assertEquals(20, tail.items.size)
-        assertEquals("u-41", (tail.items.first() as ChatItem.User).text)
+        assertEquals(1, tail.items.size)
+        assertEquals("u-61", (tail.items.first() as ChatItem.User).text)
         assertTrue(tail.hasEarlier)
+
+        val olderUsers = subject.earlier()
+
+        assertEquals(ChatReadStatus.Ready, olderUsers.status)
+        assertEquals(20, olderUsers.items.size)
+        assertEquals("u-42", (olderUsers.items.first() as ChatItem.User).text)
+        assertTrue(olderUsers.hasEarlier)
 
         val corruptPage = subject.earlier()
 
         assertEquals(ChatReadStatus.Ready, corruptPage.status)
         assertEquals("a corrupt page changed the visible window", 20, corruptPage.items.size)
-        assertEquals("u-41", (corruptPage.items.first() as ChatItem.User).text)
+        assertEquals("u-42", (corruptPage.items.first() as ChatItem.User).text)
         assertTrue("the corrupt page did not move to seq 21", corruptPage.hasEarlier)
 
-        val older = subject.earlier()
+        val start = subject.earlier()
 
-        assertEquals(ChatReadStatus.Ready, older.status)
-        assertEquals("hello world", (older.items.first() as ChatItem.User).text)
-        assertTrue(older.items.any { it is ChatItem.User && it.text == "u-8" })
-        assertFalse(older.hasEarlier)
+        assertEquals(ChatReadStatus.Ready, start.status)
+        assertEquals("hello world", (start.items.first() as ChatItem.User).text)
+        assertTrue(start.items.any { it is ChatItem.User && it.text == "u-8" })
+        assertFalse(start.hasEarlier)
     }
 
     @Test
     fun aChangedRowInTheSameSeqReplacesTheLoadedMessage() = runBlocking {
         val subject = reader()
         subject.refresh()
-        store.update(1L, """{"text":"hello again","files":[]}""", 20_000L)
+        store.update(2L, """{"text":"hello again","files":[]}""", 20_000L)
 
         val read = subject.refresh()
 
@@ -439,7 +458,8 @@ class OpenCodeTranscriptReaderTest {
         val newest = tail.items.last() as ChatItem.User
         assertEquals("u-30", newest.text)
 
-        val page = subject.earlier()
+        var page = subject.earlier()
+        while (page.hasEarlier) page = subject.earlier()
 
         assertEquals(ChatReadStatus.Ready, page.status)
         assertEquals("ses_main", page.sessionId)
@@ -447,6 +467,108 @@ class OpenCodeTranscriptReaderTest {
         assertEquals(newest.id, page.items.last().id)
         assertEquals("u-30", (page.items.last() as ChatItem.User).text)
         assertFalse(page.hasEarlier)
+    }
+
+    @Test
+    fun theInitialWindowStartsAtTheMostRecentPromptAndKeepsItsTrailingItems() = runBlocking {
+        val read = reader().refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(8, read.items.size)
+        assertEquals(2L * 4096L, read.items.first().id)
+        assertEquals("visible prompt", (read.items[0] as ChatItem.User).text)
+        assertEquals(1, (read.items[0] as ChatItem.User).images)
+        assertEquals("check the file first", (read.items[1] as ChatItem.Thought).text)
+        assertEquals("I will inspect it.", (read.items[2] as ChatItem.Assistant).text)
+        assertEquals(ChatToolStatus.Done, (read.items[3] as ChatItem.Tool).status)
+        assertEquals("file-a", (read.items[3] as ChatItem.Tool).output)
+        assertEquals("The command printed file-a.", (read.items[4] as ChatItem.Assistant).text)
+        assertEquals(ChatToolStatus.Failed, (read.items[5] as ChatItem.Tool).status)
+        assertEquals(ChatNoticeKind.Compacted, (read.items[6] as ChatItem.Notice).kind)
+        assertEquals(ChatNoticeKind.Interrupted, (read.items[7] as ChatItem.Notice).kind)
+        assertEquals(listOf("visible prompt"), read.items.filterIsInstance<ChatItem.User>().map { it.text })
+        assertTrue(read.hasEarlier)
+    }
+
+    @Test
+    fun earlierPrependsTheOlderPromptAndKeepsTheIdsOfTheInitialWindow() = runBlocking {
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+
+        val page = subject.earlier()
+
+        assertEquals(ChatReadStatus.Ready, page.status)
+        assertEquals("hello world", (page.items.first() as ChatItem.User).text)
+        assertEquals(
+            listOf("hello world", "visible prompt"),
+            page.items.filterIsInstance<ChatItem.User>().map { it.text },
+        )
+        assertEquals(ids, page.items.takeLast(ids.size).map { it.id })
+        assertFalse(page.hasEarlier)
+    }
+
+    @Test
+    fun aTailWithoutAUserPromptIsShownInsteadOfBeingBlanked() = runBlocking {
+        clearMessages()
+        store.append(1, "assistant", """{"content":[{"type":"text","text":"only answer"}]}""", 1_000L)
+        val assistantOnly = reader().refresh()
+
+        assertEquals("only answer", (assistantOnly.items.single() as ChatItem.Assistant).text)
+        assertFalse(assistantOnly.hasEarlier)
+
+        clearMessages()
+        store.append(1, "idle", """{"outcome":"interrupted"}""", 1_000L)
+        val noticeOnly = reader().refresh()
+
+        assertEquals(ChatNoticeKind.Interrupted, (noticeOnly.items.single() as ChatItem.Notice).kind)
+        assertFalse(noticeOnly.hasEarlier)
+    }
+
+    @Test
+    fun aSinglePromptAtTheStartOfTheStoreHasNoEarlierPages() = runBlocking {
+        clearMessages()
+        store.append(1, "user", """{"text":"only prompt","files":[]}""", 1_000L)
+
+        val read = reader().refresh()
+
+        assertEquals(4_096L, read.items.first().id)
+        assertEquals(listOf("only prompt"), read.items.filterIsInstance<ChatItem.User>().map { it.text })
+        assertFalse(read.hasEarlier)
+    }
+
+    @Test
+    fun aLiveAppendKeepsTheInitialTurnAndAddsTheNewPromptAndReply() = runBlocking {
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+        store.append(8, "user", """{"text":"new prompt","files":[]}""", 20_000L)
+        store.append(9, "assistant", """{"content":[{"type":"text","text":"new answer"}]}""", 21_000L)
+
+        val appended = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, appended.status)
+        assertEquals(ids, appended.items.take(ids.size).map { it.id })
+        assertEquals("new prompt", (appended.items[ids.size] as ChatItem.User).text)
+        assertEquals("new answer", (appended.items.last() as ChatItem.Assistant).text)
+        assertEquals(appended.items.size, appended.items.map { it.id }.distinct().size)
+        assertEquals(2, appended.items.filterIsInstance<ChatItem.User>().size)
+    }
+
+    @Test
+    fun latestAfterPagingBackReappliesTheMinimalWindowAtTheLastPrompt() = runBlocking {
+        val subject = reader()
+        val initial = subject.refresh()
+        val paged = subject.earlier()
+        assertEquals("hello world", (paged.items.first() as ChatItem.User).text)
+
+        val latest = subject.latest()
+
+        assertEquals(ChatReadStatus.Ready, latest.status)
+        assertEquals(initial.items.map { it.id }, latest.items.map { it.id })
+        assertEquals("visible prompt", (latest.items.first() as ChatItem.User).text)
+        assertTrue(latest.hasEarlier)
+        assertFalse(latest.detached)
     }
 
     @Test

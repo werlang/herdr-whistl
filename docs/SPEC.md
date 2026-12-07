@@ -261,6 +261,12 @@ and the label **New agent**.
    and no poll runs. A plain shell with no harness identity keeps the generic reason. The header icon and the sheet action
    always switch, so the reason is reachable. The transcript is
    read-only: nothing is written, installed or left behind on the machine.
+   On opening an agent, and after Jump to latest, the initial window starts at the most recent user prompt inside the
+   bounded tail, so Chat opens on the current turn instead of every entry the tail happened to contain; when earlier
+   turns exist, they are one `earlier()` page away and `hasEarlier` is true. That trim applies only to a fresh tail (the
+   first read, a session change, a truncation or Jump to latest), never to a live append or a backward page, so reading
+   history is not cut again. A tail with no user prompt (assistant-only or notice-only) is shown unchanged rather than
+   blanked; an empty tail simply stays empty.
    A backward page keeps the first visible message in place, and the view follows new messages only while it is at
    the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
    a paged mode that keeps its pages (up to 3 MiB and 600 items, then appends pause). The

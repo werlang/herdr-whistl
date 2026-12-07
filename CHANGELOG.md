@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Chat opens on the current turn.** The first transcript window starts at the most recent user prompt instead of every
+  turn the first tail read happened to contain; earlier turns stay one Earlier page away. A tail with no user prompt
+  (assistant-only or notice-only) still shows what it has instead of an empty screen.
+
 ## [0.14.0] - 2026-12-07
 
 ### Added

@@ -95,6 +95,28 @@ class AntigravityTranscriptReaderTest {
     private fun assistantLine(text: String): String =
         """{"type":"PLANNER_RESPONSE","thinking":"","content":"$text","source":"MODEL","status":"DONE","step_index":1}"""
 
+    private fun assistantWithToolLine(thinking: String, callId: String, command: String): String =
+        """{"type":"PLANNER_RESPONSE","thinking":"$thinking","content":"","source":"MODEL","status":"DONE","step_index":1,"tool_calls":[{"id":"$callId","name":"run_command","args":{"command":"$command"}}]}"""
+
+    private fun toolResultLine(callId: String, output: String): String =
+        """{"type":"GENERIC","content":"$output","tool_call_id":"$callId","status":"DONE"}"""
+
+    private fun warningLine(text: String): String =
+        """{"type":"WARNING_MESSAGE","content":"$text"}"""
+
+    private fun userTexts(items: List<ChatItem>): List<String> = items.mapNotNull { (it as? ChatItem.User)?.text }
+
+    private fun streams(items: List<ChatItem>): List<String> = items.map {
+        when (it) {
+            is ChatItem.User -> it.text
+            is ChatItem.Assistant -> it.text
+            is ChatItem.Thought -> it.text
+            is ChatItem.Tool -> it.output
+            is ChatItem.Question -> it.prompt
+            is ChatItem.Notice -> it.kind.name
+        }
+    }
+
     private fun transcript(
         id: String = uuid,
         name: String = "transcript_full.jsonl",
@@ -432,6 +454,123 @@ class AntigravityTranscriptReaderTest {
         assertTrue(earlier.items.size > first.items.size)
         val stillThere = earlier.items.single { it.id == newestId } as ChatItem.User
         assertEquals(newestText, stillThere.text)
+    }
+
+    @Test
+    fun theInitialWindowStartsAtTheMostRecentPromptAndKeepsWhatFollowsIt() = runBlocking {
+        val older = userLine("older prompt") + "\n" + assistantLine("older answer") + "\n"
+        transcript(
+            body = older + userLine("current prompt") + "\n" +
+                assistantLine("current answer") + "\n" +
+                assistantWithToolLine("checking", "call-2", "ls") + "\n" +
+                toolResultLine("call-2", "listed files") + "\n",
+        )
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+
+        val read = reader().refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(older.toByteArray().size.toLong() * 4096L, read.items.first().id)
+        assertEquals("current prompt", (read.items.first() as ChatItem.User).text)
+        assertEquals(
+            listOf("current prompt", "current answer", "checking", "listed files"),
+            streams(read.items),
+        )
+        assertFalse(userTexts(read.items).contains("older prompt"))
+        assertTrue(read.hasEarlier)
+    }
+
+    @Test
+    fun earlierPrependsTheTurnsBeforeTheInitialWindowAndKeepsTheIds() = runBlocking {
+        transcript(
+            body = userLine("older prompt") + "\n" + assistantLine("older answer") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer") + "\n",
+        )
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+
+        val page = subject.earlier()
+
+        assertEquals(ChatReadStatus.Ready, page.status)
+        assertEquals(listOf("older prompt", "current prompt"), userTexts(page.items))
+        assertEquals(ids, page.items.takeLast(ids.size).map { it.id })
+        assertFalse(page.hasEarlier)
+    }
+
+    @Test
+    fun aTailWithoutAUserPromptIsShownInsteadOfBeingBlanked() = runBlocking {
+        transcript(body = assistantLine("only answer") + "\n")
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+        val assistantOnly = reader().refresh()
+
+        assertEquals(listOf("only answer"), streams(assistantOnly.items))
+        assertFalse(assistantOnly.hasEarlier)
+
+        transcript(body = warningLine("careful") + "\n")
+        val noticeOnly = reader().refresh()
+
+        assertEquals("careful", (noticeOnly.items.single() as ChatItem.Notice).detail)
+        assertEquals(ChatNoticeKind.Harness, (noticeOnly.items.single() as ChatItem.Notice).kind)
+        assertFalse(noticeOnly.hasEarlier)
+    }
+
+    @Test
+    fun aSinglePromptAtTheStartOfTheTranscriptHasNoEarlierPages() = runBlocking {
+        transcript(body = userLine("only prompt") + "\n" + assistantLine("only answer") + "\n")
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+
+        val read = reader().refresh()
+
+        assertEquals(0L, read.items.first().id)
+        assertEquals(listOf("only prompt"), userTexts(read.items))
+        assertFalse(read.hasEarlier)
+    }
+
+    @Test
+    fun aLiveAppendKeepsTheInitialTurnAndAddsTheNewPromptAndReply() = runBlocking {
+        val file = transcript(
+            body = userLine("older prompt") + "\n" + assistantLine("older answer") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer") + "\n",
+        )
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+
+        file.appendText(userLine("new prompt") + "\n" + assistantLine("new answer") + "\n")
+        val appended = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, appended.status)
+        assertEquals(
+            listOf("current prompt", "current answer", "new prompt", "new answer"),
+            streams(appended.items),
+        )
+        assertEquals(ids, appended.items.take(ids.size).map { it.id })
+        assertEquals(appended.items.size, appended.items.map { it.id }.distinct().size)
+        assertEquals(2, userTexts(appended.items).size)
+    }
+
+    @Test
+    fun latestAfterPagingBackReappliesTheMinimalWindowAtTheLastPrompt() = runBlocking {
+        transcript(
+            body = userLine("older prompt") + "\n" + assistantLine("older answer") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer") + "\n",
+        )
+        metadata(AntigravityStore.Row(uuid, listOf(uri())))
+        val subject = reader()
+        val initial = subject.refresh()
+        val paged = subject.earlier()
+        assertEquals(listOf("older prompt", "current prompt"), userTexts(paged.items))
+
+        val latest = subject.latest()
+
+        assertEquals(ChatReadStatus.Ready, latest.status)
+        assertEquals(listOf("current prompt"), userTexts(latest.items))
+        assertEquals(initial.items.map { it.id }, latest.items.map { it.id })
+        assertTrue(latest.hasEarlier)
+        assertFalse(latest.detached)
     }
 
     @Test

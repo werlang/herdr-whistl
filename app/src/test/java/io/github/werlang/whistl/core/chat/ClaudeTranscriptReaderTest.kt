@@ -95,6 +95,17 @@ class ClaudeTranscriptReaderTest {
     private fun assistantLine(text: String, id: String = "m1"): String =
         """{"type":"assistant","message":{"id":"$id","content":[{"type":"text","text":"$text"}]}}"""
 
+    private fun assistantPartsLine(text: String, id: String = "m1"): String =
+        """{"type":"assistant","message":{"id":"$id","content":[{"type":"text","text":"$text"},""" +
+            """{"type":"thinking","thinking":"checking"},""" +
+            """{"type":"tool_use","id":"tool-2","name":"Bash","input":{"command":"ls"}}]}}"""
+
+    private fun toolResultLine(toolId: String, output: String): String =
+        """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"$toolId","content":"$output"}]}}"""
+
+    private fun harnessWarning(text: String): String =
+        """{"type":"system","subtype":"api_error","level":"error","error":{"message":"$text"}}"""
+
     private fun userTexts(items: List<ChatItem>): List<String> =
         items.mapNotNull { (it as? ChatItem.User)?.text }
 
@@ -226,8 +237,8 @@ class ClaudeTranscriptReaderTest {
         assertTrue(read.sessionChanged)
         assertEquals("sid2", read.sessionId)
         assertFalse(userTexts(read.items).contains("first session"))
-        assertEquals("new session 99", userTexts(read.items).last())
-        assertEquals(100, read.items.size)
+        assertEquals(listOf("new session 99"), userTexts(read.items))
+        assertTrue(read.hasEarlier)
     }
 
     @Test
@@ -294,7 +305,9 @@ class ClaudeTranscriptReaderTest {
         val file = directFile()
         file.writeText(userLine("old one") + "\n" + userLine("old two") + "\n")
         val subject = reader()
-        assertEquals(2, subject.refresh().items.size)
+        val first = subject.refresh()
+        assertEquals(listOf("old two"), userTexts(first.items))
+        assertTrue(first.hasEarlier)
 
         file.writeText(userLine("new only") + "\n")
         val read = subject.refresh()
@@ -310,7 +323,9 @@ class ClaudeTranscriptReaderTest {
         val file = directFile()
         file.writeText(buildString { repeat(5) { append(userLine("head-$it")); append('\n') } })
         val subject = reader()
-        assertEquals(5, subject.refresh().items.size)
+        val initial = subject.refresh()
+        assertEquals(listOf("head-4"), userTexts(initial.items))
+        assertTrue(initial.hasEarlier)
 
         file.appendText(buildString { repeat(250) { append(userLine("tail-$it")); append('\n') } })
         val trimmed = subject.refresh()
@@ -347,7 +362,7 @@ class ClaudeTranscriptReaderTest {
         assertEquals(ChatReadStatus.Ready, read.status)
         assertTrue(read.hasEarlier)
 
-        repeat(3) { read = subject.earlier() }
+        repeat(5) { read = subject.earlier() }
         assertTrue("the paged window exceeds the live item cap: ${read.items.size}", read.items.size > 200)
         assertFalse(read.detached)
         val oldest = userTexts(read.items).first()
@@ -455,7 +470,8 @@ class ClaudeTranscriptReaderTest {
         assertTrue(resumed.sessionChanged)
         assertEquals("sid2", resumed.sessionId)
         assertTrue(resumed.items.none { it.id in oldIds })
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9).map { "other-$it" }, userTexts(resumed.items))
+        assertEquals(listOf("other-9"), userTexts(resumed.items))
+        assertTrue(resumed.hasEarlier)
     }
 
     @Test
@@ -499,6 +515,124 @@ class ClaudeTranscriptReaderTest {
         assertFalse(latest.detached)
         assertTrue(userTexts(latest.items).contains("fresh-news"))
         assertTrue(latest.items.size <= 200)
+    }
+
+    @Test
+    fun theInitialWindowStartsAtTheMostRecentPromptAndKeepsWhatFollowsIt() = runBlocking {
+        writeSession()
+        val older = userLine("older prompt") + "\n" + assistantLine("older answer", id = "m-old") + "\n"
+        val current = userLine("current prompt") + "\n"
+        directFile().writeText(
+            older + current +
+                assistantPartsLine("current answer", id = "m-current") + "\n" +
+                toolResultLine("tool-2", "listed files") + "\n",
+        )
+
+        val read = reader().refresh()
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(older.toByteArray().size.toLong() * 4096L, read.items.first().id)
+        assertEquals("current prompt", (read.items.first() as ChatItem.User).text)
+        assertEquals(
+            listOf("current prompt", "current answer", "checking", "listed files"),
+            streams(read.items),
+        )
+        assertFalse(userTexts(read.items).contains("older prompt"))
+        assertTrue(read.hasEarlier)
+    }
+
+    @Test
+    fun earlierPrependsTheTurnsBeforeTheInitialWindowAndKeepsTheIds() = runBlocking {
+        writeSession()
+        directFile().writeText(
+            userLine("older prompt") + "\n" + assistantLine("older answer", id = "m-old") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer", id = "m-current") + "\n",
+        )
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+
+        val page = subject.earlier()
+
+        assertEquals(ChatReadStatus.Ready, page.status)
+        assertEquals(listOf("older prompt", "current prompt"), userTexts(page.items))
+        assertEquals(ids, page.items.takeLast(ids.size).map { it.id })
+        assertFalse(page.hasEarlier)
+    }
+
+    @Test
+    fun aTailWithoutAUserPromptIsShownInsteadOfBeingBlanked() = runBlocking {
+        writeSession()
+        directFile().writeText(assistantLine("only answer", id = "m-1") + "\n")
+        val assistantOnly = reader().refresh()
+
+        assertEquals(listOf("only answer"), streams(assistantOnly.items))
+        assertFalse(assistantOnly.hasEarlier)
+
+        directFile().writeText(harnessWarning("careful") + "\n")
+        val noticeOnly = reader().refresh()
+
+        assertEquals("careful", (noticeOnly.items.single() as ChatItem.Notice).detail)
+        assertEquals(ChatNoticeKind.Harness, (noticeOnly.items.single() as ChatItem.Notice).kind)
+        assertFalse(noticeOnly.hasEarlier)
+    }
+
+    @Test
+    fun aSinglePromptAtTheStartOfTheFileHasNoEarlierPages() = runBlocking {
+        writeSession()
+        directFile().writeText(userLine("only prompt") + "\n" + assistantLine("only answer") + "\n")
+
+        val read = reader().refresh()
+
+        assertEquals(0L, read.items.first().id)
+        assertEquals(listOf("only prompt"), userTexts(read.items))
+        assertFalse(read.hasEarlier)
+    }
+
+    @Test
+    fun aLiveAppendKeepsTheInitialTurnAndAddsTheNewPromptAndReply() = runBlocking {
+        writeSession()
+        val file = directFile()
+        file.writeText(
+            userLine("older prompt") + "\n" + assistantLine("older answer", id = "m-old") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer", id = "m-current") + "\n",
+        )
+        val subject = reader()
+        val initial = subject.refresh()
+        val ids = initial.items.map { it.id }
+
+        file.appendText(userLine("new prompt") + "\n" + assistantLine("new answer", id = "m-new") + "\n")
+        val appended = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, appended.status)
+        assertEquals(
+            listOf("current prompt", "current answer", "new prompt", "new answer"),
+            streams(appended.items),
+        )
+        assertEquals(ids, appended.items.take(ids.size).map { it.id })
+        assertEquals(appended.items.size, appended.items.map { it.id }.distinct().size)
+        assertEquals(2, userTexts(appended.items).size)
+    }
+
+    @Test
+    fun latestAfterPagingBackReappliesTheMinimalWindowAtTheLastPrompt() = runBlocking {
+        writeSession()
+        directFile().writeText(
+            userLine("older prompt") + "\n" + assistantLine("older answer", id = "m-old") + "\n" +
+                userLine("current prompt") + "\n" + assistantLine("current answer", id = "m-current") + "\n",
+        )
+        val subject = reader()
+        val initial = subject.refresh()
+        val paged = subject.earlier()
+        assertEquals(listOf("older prompt", "current prompt"), userTexts(paged.items))
+
+        val latest = subject.latest()
+
+        assertEquals(ChatReadStatus.Ready, latest.status)
+        assertEquals(listOf("current prompt"), userTexts(latest.items))
+        assertEquals(initial.items.map { it.id }, latest.items.map { it.id })
+        assertTrue(latest.hasEarlier)
+        assertFalse(latest.detached)
     }
 
     @Test
