@@ -135,9 +135,11 @@ import io.github.werlang.whistl.core.chat.ChatNoticeLevel
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.data.FontSize
+import io.github.werlang.whistl.data.TerminalReach
 import io.github.werlang.whistl.domain.CellColor
 import io.github.werlang.whistl.domain.CellRun
 import io.github.werlang.whistl.domain.CellStyle
+import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.domain.MouseTrackingMode
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.ShortcutKey
@@ -232,6 +234,15 @@ fun AgentScreen(
         onJumpToLatestChat = viewModel::onJumpToLatestChat,
         onAnswerQuestion = viewModel::onAnswerQuestion,
         onCancelQuestion = viewModel::onCancelQuestion,
+        onOpenModelPicker = viewModel::onOpenModelPicker,
+        onCloseModelPicker = viewModel::onCloseModelPicker,
+        onModelSearch = viewModel::onModelSearchChange,
+        onSelectModel = viewModel::onSelectModel,
+        onSelectEffort = viewModel::onSelectEffort,
+        onToggleCustomModel = viewModel::onToggleCustomModel,
+        onCustomModelChange = viewModel::onCustomModelChange,
+        onSubmitCustomModel = viewModel::onSubmitCustomModel,
+        onOpenNativeModelPicker = viewModel::onOpenNativeModelPicker,
         modifier = modifier,
     )
 }
@@ -269,6 +280,15 @@ fun AgentContent(
     onJumpToLatestChat: () -> Unit = {},
     onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
     onCancelQuestion: (Long) -> Unit = {},
+    onOpenModelPicker: () -> Unit = {},
+    onCloseModelPicker: () -> Unit = {},
+    onModelSearch: (String) -> Unit = {},
+    onSelectModel: (String) -> Unit = {},
+    onSelectEffort: (String) -> Unit = {},
+    onToggleCustomModel: () -> Unit = {},
+    onCustomModelChange: (String) -> Unit = {},
+    onSubmitCustomModel: () -> Unit = {},
+    onOpenNativeModelPicker: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycle = LocalLifecycleOwner.current
@@ -338,6 +358,9 @@ fun AgentContent(
                 .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // The model chip belongs to the composer, directly above the input line, so it is shared by Terminal and
+            // Chat and never takes a row from the terminal (SPEC §2.5).
+            ModelChip(state = state, onClick = onOpenModelPicker)
             // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The same
             // composer feeds both surfaces: chat and terminal both send through terminal.send.
             InputRow(
@@ -398,6 +421,98 @@ fun AgentContent(
                 },
             ),
         )
+    }
+    if (state.model.sheetOpen) {
+        ModelPickerSheet(
+            model = state.model,
+            onDismiss = onCloseModelPicker,
+            onSelectModel = onSelectModel,
+            onSelectEffort = onSelectEffort,
+            onSearch = onModelSearch,
+            onToggleCustom = onToggleCustomModel,
+            onCustomChange = onCustomModelChange,
+            onSubmitCustom = onSubmitCustomModel,
+            onNativePicker = onOpenNativeModelPicker,
+        )
+    }
+}
+
+/** The test tag of the model chip above the composer. */
+const val AGENT_MODEL_CHIP_TAG: String = "agent-model-chip"
+
+/**
+ * The model chip (SPEC §2.5): the current model, or "Model", directly above the input line in both surfaces. It
+ * is a 48 dp target, dimmed to 38% and disabled while the machine is offline or the agent is finished or blocked.
+ *
+ * @param state the screen's state.
+ * @param onClick opens the model sheet.
+ */
+@Composable
+private fun ModelChip(state: AgentUiState, onClick: () -> Unit) {
+    val model = state.model
+    if (model.catalog == null) return
+    val tokens = LocalWhistlTokens.current
+    val enabled = model.canSwitch
+    val label = modelChipLabel(model)
+    val text = if (model.phase is ModelSwitchPhase.Pending) {
+        stringResource(R.string.agent_model_pending, label)
+    } else {
+        label
+    }
+    val description = when {
+        !enabled && state.reach == TerminalReach.Offline -> stringResource(R.string.agent_model_chip_description_offline)
+        !enabled && (state.reach == TerminalReach.Gone || !state.live) ->
+            stringResource(R.string.agent_model_chip_description_finished)
+
+        !enabled && state.blockedAgent -> stringResource(R.string.agent_model_chip_description_blocked)
+        model.phase is ModelSwitchPhase.Pending && label != stringResource(R.string.agent_model_chip) ->
+            stringResource(R.string.agent_model_chip_description_pending, label)
+
+        label != stringResource(R.string.agent_model_chip) -> stringResource(R.string.agent_model_chip_description, label)
+        else -> stringResource(R.string.agent_model_chip_description_unknown)
+    }
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .heightIn(min = MinTouchTarget)
+            .widthIn(min = MinTouchTarget)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .clip(shape)
+            .background(tokens.field)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .testTag(AGENT_MODEL_CHIP_TAG)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+            imageVector = Icons.Default.KeyboardArrowDown,
+            contentDescription = null,
+            tint = tokens.muted,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+/** The chip's model name: the pending target, the confirmed/last model, or the localized generic word. */
+@Composable
+private fun modelChipLabel(model: AgentModelUiState): String {
+    val fallback = stringResource(R.string.agent_model_chip)
+    return when (val phase = model.phase) {
+        is ModelSwitchPhase.Pending -> phase.targetLabel.ifBlank { fallback }
+        is ModelSwitchPhase.Confirmed -> phase.detected.label.takeIf { it.isNotBlank() } ?: fallback
+        else -> model.detected?.label?.takeIf { it.isNotBlank() }
+            ?: model.chosen?.label?.takeIf { it.isNotBlank() }
+            ?: fallback
     }
 }
 
@@ -617,6 +732,9 @@ private const val IME_FONT_SCALE: Float = 0.85f
 
 /** The opacity of dim text. */
 private const val DIM_ALPHA: Float = 0.6f
+
+/** The opacity of a disabled control, matching the composer's field (SPEC §2.5, §3). */
+private const val DISABLED_ALPHA: Float = 0.38f
 
 /** How much thicker a heavy box line is drawn than a light one. */
 private const val HEAVY_STROKE_FACTOR: Float = 2f
@@ -1144,7 +1262,8 @@ private fun StatusBar(state: AgentUiState) {
     val sentHint = state.lastKey?.let { key -> stringResource(R.string.agent_key_sent, sentKeyText(key)) }
     val noticeHint = state.notice?.let { notice -> noticeText(notice) }
     val noticeA11y = state.notice?.let { notice -> noticeA11yText(notice, state.machineName) }
-    val message = noticeHint ?: sentHint
+    val modelHint = state.model.flash?.let { flash -> modelFlashText(flash) }
+    val message = noticeHint ?: modelHint ?: sentHint
     LaunchedEffect(message, state.ctrlArmed) {
         flash.value = if (state.ctrlArmed) ctrlHint else message
         if (message != null && !state.ctrlArmed) {
@@ -1198,6 +1317,17 @@ private fun StatusBar(state: AgentUiState) {
             modifier = a11yModifier,
         )
     }
+}
+
+/** The words for a model status-bar flash (SPEC §2.5). */
+@Composable
+private fun modelFlashText(flash: ModelFlash): String = when (flash) {
+    is ModelFlash.PickerOpened -> stringResource(R.string.agent_model_flash_opened, flash.command)
+    is ModelFlash.ModelSet -> stringResource(R.string.agent_model_flash_set, flash.label)
+    is ModelFlash.EffortSet -> stringResource(
+        R.string.agent_model_flash_effort,
+        stringResource(effortLabelRes(flash.label)),
+    )
 }
 
 /** The test tag of the chat transcript list. */

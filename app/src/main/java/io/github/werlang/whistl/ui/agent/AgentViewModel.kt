@@ -30,10 +30,18 @@ import io.github.werlang.whistl.data.TerminalRepository
 import io.github.werlang.whistl.data.TerminalScreen
 import io.github.werlang.whistl.data.canReconnect
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.DetectedModel
 import io.github.werlang.whistl.domain.Keystrokes
 import io.github.werlang.whistl.domain.KeyAction
+import io.github.werlang.whistl.domain.ModelCatalog
+import io.github.werlang.whistl.domain.ModelSwitchCommand
+import io.github.werlang.whistl.domain.ModelSwitchFailure
+import io.github.werlang.whistl.domain.ModelSwitchKind
+import io.github.werlang.whistl.domain.ModelSwitchPhase
+import io.github.werlang.whistl.domain.ModelSwitcher
 import io.github.werlang.whistl.domain.ShortcutKey
 import io.github.werlang.whistl.domain.TerminalFrame
+import io.github.werlang.whistl.domain.TerminalModelParser
 import io.github.werlang.whistl.domain.TerminalMouse
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.domain.action
@@ -114,6 +122,62 @@ enum class AgentStatusLabel {
 }
 
 /**
+ * The short status-bar flash a model action shows (SPEC §2.5). The screen maps each case to a localized string.
+ */
+sealed interface ModelFlash {
+    /**
+     * The harness's own picker was opened.
+     *
+     * @property command the command that was sent.
+     */
+    data class PickerOpened(val command: String) : ModelFlash
+
+    /**
+     * A model switch was confirmed by the terminal.
+     *
+     * @property label the model's product name.
+     */
+    data class ModelSet(val label: String) : ModelFlash
+
+    /**
+     * An effort change was confirmed by the terminal.
+     *
+     * @property label the effort level's name.
+     */
+    data class EffortSet(val label: String) : ModelFlash
+}
+
+/**
+ * What the model switcher shows on the Agent screen (SPEC §2.5). An empty catalog means no chip: the terminal is
+ * a plain shell or a program the switcher does not know.
+ *
+ * @property catalog the harness's curated catalog, or `null` when the chip is not shown.
+ * @property detected the model the terminal footer last showed.
+ * @property chosen the model selected locally, kept when the footer cannot confirm it.
+ * @property phase the switch state machine.
+ * @property canSwitch whether a new command may be sent now.
+ * @property sheetOpen whether the picker sheet is open.
+ * @property search the search field's text.
+ * @property customOpen whether "Other model…" is expanded.
+ * @property customId the custom model id being typed.
+ * @property effort the effort selected in the sheet.
+ * @property flash the short status-bar message, or `null`.
+ */
+data class AgentModelUiState(
+    val catalog: ModelCatalog? = null,
+    val detected: DetectedModel? = null,
+    val chosen: DetectedModel? = null,
+    val phase: ModelSwitchPhase = ModelSwitchPhase.Idle,
+    val canSwitch: Boolean = false,
+    val sheetOpen: Boolean = false,
+    val search: String = "",
+    val customOpen: Boolean = false,
+    val customId: String = "",
+    val effort: String? = null,
+    val flash: ModelFlash? = null,
+)
+
+/**
  * What the Agent screen shows.
  *
  * @property name the agent's name.
@@ -182,6 +246,8 @@ data class AgentUiState(
      * instead of disabling the control (SPEC §2.5).
      */
     val chatEnabled: Boolean = true,
+    /** The model switcher's chip and sheet (SPEC §2.5). */
+    val model: AgentModelUiState = AgentModelUiState(),
 )
 
 /**
@@ -216,6 +282,19 @@ private data class Interaction(
     val mode: AgentViewMode = AgentViewMode.Terminal,
     /** Question item ids that have already sent a tap answer or cancellation, preventing double-send. */
     val answeringQuestions: Set<Long> = emptySet(),
+    /** The model switcher's catalog for the terminal's harness, or `null` when the chip is hidden. */
+    val modelCatalog: ModelCatalog? = null,
+    val modelSheetOpen: Boolean = false,
+    val modelSearch: String = "",
+    val modelCustomOpen: Boolean = false,
+    val modelCustomId: String = "",
+    val modelEffort: String? = null,
+    val modelPhase: ModelSwitchPhase = ModelSwitchPhase.Idle,
+    val detectedModel: DetectedModel? = null,
+    val chosenModel: DetectedModel? = null,
+    val modelFlash: ModelFlash? = null,
+    /** The visible tail when a switch was sent: the same footer is not read again as fresh output. */
+    val modelBaseline: String? = null,
 )
 
 /**
@@ -296,6 +375,15 @@ class AgentViewModel(
 
     /** The timer that hides the session-changed notice after [SESSION_NOTICE_MS]. */
     private var sessionNoticeJob: Job? = null
+
+    /** The terminal/PID + harness the remembered model belongs to (SPEC §2.5). */
+    private var modelFingerprint: ModelFingerprint? = null
+
+    /** The timer that settles an unconfirmed model switch after [ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS]. */
+    private var modelTimeoutJob: Job? = null
+
+    /** The timer that hides a model status-bar flash. */
+    private var modelFlashJob: Job? = null
 
     /** The key the pin is stored under, the same one the Agents list and the Space detail use. */
     private val pinKey: String = PinnedAgents.key(machineId, address)
@@ -505,6 +593,15 @@ class AgentViewModel(
                     }
                 }
             }
+        }
+        // The model chip follows the terminal's visible footer, and its catalog follows the same foreground
+        // precedence as the Chat. A frame that no longer names a model keeps the last one, so a dialog or a
+        // sheet covering the footer never empties the chip (SPEC §2.5).
+        viewModelScope.launch {
+            screen.collect { output -> observeModel(output) }
+        }
+        viewModelScope.launch {
+            agents.agents.collect { observeModel(null) }
         }
         // A connection only needs a read when it comes back: offline and connecting keep the items and stop the reads (V5).
         viewModelScope.launch {
@@ -975,6 +1072,371 @@ class AgentViewModel(
         interaction.value = interaction.value.copy(menuOpen = false)
     }
 
+    /**
+     * Opens the model sheet for the terminal's harness. A plain shell has no catalog, so there is nothing to open.
+     */
+    fun onOpenModelPicker() {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch || current.model.phase is ModelSwitchPhase.Pending) return
+        val selected = interaction.value.modelEffort
+            ?: interaction.value.detectedModel?.effort
+            ?: defaultEffort(catalog)
+        interaction.update {
+            it.copy(
+                modelSheetOpen = true,
+                menuOpen = false,
+                modelSearch = "",
+                modelCustomOpen = false,
+                modelCustomId = "",
+                modelEffort = selected,
+            )
+        }
+    }
+
+    /** Closes the model sheet without changing anything. */
+    fun onCloseModelPicker() {
+        interaction.update { it.copy(modelSheetOpen = false, modelCustomOpen = false) }
+    }
+
+    /** @param text what the user typed into the model search field. */
+    fun onModelSearchChange(text: String) {
+        interaction.update { it.copy(modelSearch = text) }
+    }
+
+    /** Expands or collapses the custom model id field. */
+    fun onToggleCustomModel() {
+        interaction.update { it.copy(modelCustomOpen = !it.modelCustomOpen) }
+    }
+
+    /** @param text the custom model id being typed. */
+    fun onCustomModelChange(text: String) {
+        interaction.update { it.copy(modelCustomId = text) }
+    }
+
+    /**
+     * Selects a curated model row. One command goes out: `/model <id>` or, for an effort family, the variant id
+     * that carries the selected effort. The sheet closes with the pending chip (SPEC §2.5).
+     *
+     * @param modelId the base id of the row.
+     */
+    fun onSelectModel(modelId: String) {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch) return
+        val option = catalog.optionFor(modelId) ?: return
+        val effort = interaction.value.modelEffort
+            ?: interaction.value.detectedModel?.effort
+            ?: defaultEffort(catalog)
+        val variant = catalog.variantFor(modelId, effort)
+        val command = ModelSwitchCommand.model(catalog, variant) ?: return
+        sendModelCommand(
+            command = command,
+            targetId = variant,
+            targetLabel = option.label,
+            targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
+            kind = ModelSwitchKind.Model,
+        )
+    }
+
+    /**
+     * Selects an effort. Claude Code sends `/effort <level>` as its own command; Antigravity records the level
+     * and applies it to the family row the user picks next, because its command carries the variant id.
+     *
+     * @param level the effort level, such as `high`.
+     */
+    fun onSelectEffort(level: String) {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch || level !in catalog.efforts) return
+        if (catalog.effortCommand == null) {
+            if (interaction.value.modelPhase is ModelSwitchPhase.Pending) return
+            interaction.update { it.copy(modelEffort = level) }
+            return
+        }
+        val command = ModelSwitchCommand.effort(catalog, level) ?: return
+        val detected = interaction.value.detectedModel
+        sendModelCommand(
+            command = command,
+            targetId = detected?.id.orEmpty(),
+            targetLabel = detected?.label.orEmpty(),
+            targetEffort = level,
+            kind = ModelSwitchKind.Effort,
+        )
+    }
+
+    /**
+     * Sends the custom model id from the sheet. An id the sanitizer refuses is not sent.
+     */
+    fun onSubmitCustomModel() {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch || !catalog.supportsCustomId) return
+        val id = ModelSwitchCommand.sanitizeModelId(interaction.value.modelCustomId) ?: return
+        val option = catalog.optionFor(id)
+        val effort = interaction.value.modelEffort
+            ?: interaction.value.detectedModel?.effort
+            ?: defaultEffort(catalog)
+        val variant = catalog.variantFor(id, effort)
+        val command = ModelSwitchCommand.model(catalog, variant) ?: return
+        sendModelCommand(
+            command = command,
+            targetId = variant,
+            targetLabel = option?.label ?: variant,
+            targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
+            kind = ModelSwitchKind.Model,
+        )
+    }
+
+    /**
+     * Opens the harness's own picker (`/model` or `/models`). In Chat the screen returns to Terminal, where the
+     * picker is visible; the command itself is the one the harness knows.
+     */
+    fun onOpenNativeModelPicker() {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch) return
+        sendModelCommand(
+            command = catalog.nativePickerCommand,
+            targetId = catalog.nativePickerCommand,
+            targetLabel = catalog.nativePickerCommand,
+            targetEffort = null,
+            kind = ModelSwitchKind.NativePicker,
+        )
+    }
+
+    /**
+     * The one place a model command is sent. The phase is set before the coroutine starts and the switch is
+     * refused while another one is [ModelSwitchPhase.Pending], so a double tap sends exactly one command.
+     */
+    private fun sendModelCommand(
+        command: String,
+        targetId: String,
+        targetLabel: String,
+        targetEffort: String?,
+        kind: ModelSwitchKind,
+    ) {
+        val pending = ModelSwitchPhase.Pending(
+            targetId = targetId,
+            targetLabel = targetLabel,
+            targetEffort = targetEffort,
+            command = command,
+            startedAtMs = System.nanoTime() / 1_000_000,
+            kind = kind,
+        )
+        val baseline = TerminalModelParser.tail(state.value.frame).joinToString("\n") // i18n-ok: a newline separator, not visible
+        val previous = interaction.getAndUpdate { own ->
+            if (own.modelPhase is ModelSwitchPhase.Pending) {
+                own
+            } else {
+                own.copy(
+                    modelPhase = pending,
+                    modelBaseline = baseline,
+                    modelSheetOpen = false,
+                    modelCustomOpen = false,
+                    modelFlash = null,
+                    refusal = null,
+                    lastKey = null,
+                    modelEffort = targetEffort ?: own.modelEffort,
+                )
+            }
+        }
+        if (previous.modelPhase is ModelSwitchPhase.Pending) return
+        modelTimeoutJob?.cancel()
+        viewModelScope.launch {
+            val outcome = handle.value?.send(command, force = false) ?: TerminalAction.Offline
+            when (outcome) {
+                TerminalAction.Done -> when (kind) {
+                    ModelSwitchKind.NativePicker -> {
+                        modelTimeoutJob?.cancel()
+                        interaction.update {
+                            if (it.modelPhase == pending) {
+                                it.copy(modelPhase = ModelSwitchPhase.Idle, chosenModel = null, modelBaseline = null)
+                            } else {
+                                it
+                            }
+                        }
+                        if (interaction.value.mode == AgentViewMode.Chat) onMode(AgentViewMode.Terminal)
+                        showModelFlash(ModelFlash.PickerOpened(command))
+                    }
+
+                    else -> {
+                        interaction.update {
+                            if (it.modelPhase == pending) {
+                                it.copy(
+                                    // An effort switch with no known current model must not replace the remembered
+                                    // choice with an empty label: keep it, and let the chip fall back to "Model".
+                                    chosenModel = if (targetId.isBlank()) {
+                                        it.chosenModel
+                                    } else {
+                                        DetectedModel(targetId, targetLabel, targetEffort)
+                                    },
+                                    detectedModel = null,
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                        if (interaction.value.modelPhase == pending) scheduleModelTimeout(pending)
+                    }
+                }
+
+                else -> {
+                    val failure = outcome.modelFailure()
+                    interaction.update {
+                        if (it.modelPhase == pending) {
+                            it.copy(
+                                modelPhase = ModelSwitchPhase.Failed(targetLabel, failure),
+                                refusal = outcome.notice(),
+                                modelBaseline = null,
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Settles a pending switch as [ModelSwitchPhase.SentUnverified] after the confirmation window. */
+    private fun scheduleModelTimeout(pending: ModelSwitchPhase.Pending) {
+        modelTimeoutJob?.cancel()
+        modelTimeoutJob = viewModelScope.launch {
+            delay(ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS)
+            interaction.update {
+                if (it.modelPhase == pending) {
+                    it.copy(modelPhase = ModelSwitchPhase.SentUnverified, modelBaseline = null)
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    /** Shows [flash] in the status bar for a short moment. */
+    private fun showModelFlash(flash: ModelFlash) {
+        modelFlashJob?.cancel()
+        interaction.update { it.copy(modelFlash = flash) }
+        modelFlashJob = viewModelScope.launch {
+            delay(MODEL_FLASH_MS)
+            interaction.update { if (it.modelFlash == flash) it.copy(modelFlash = null) else it }
+        }
+    }
+
+    /**
+     * Reads the terminal footer for the model switcher, keeps the last model across a covered footer, and
+     * confirms a pending switch when the footer matches it. A change of foreground PID or harness clears the
+     * remembered model (SPEC §2.5).
+     *
+     * @param output the newest screen, or `null` to re-read only the terminal metadata.
+     */
+    private fun observeModel(output: TerminalScreen?) {
+        val terminal = currentTerminal()
+        val catalog = ModelSwitcher.catalogFor(terminal)
+        val frame = output?.frame
+        val previous = interaction.getAndUpdate { own -> applyModelState(own, terminal, catalog, frame) }
+        val now = interaction.value
+        if (previous.modelPhase is ModelSwitchPhase.Pending && now.modelPhase !is ModelSwitchPhase.Pending) {
+            modelTimeoutJob?.cancel()
+            val pending = previous.modelPhase
+            val confirmed = now.modelPhase as? ModelSwitchPhase.Confirmed
+            if (confirmed != null && pending.kind != ModelSwitchKind.NativePicker) {
+                showModelFlash(
+                    when (pending.kind) {
+                        ModelSwitchKind.Effort -> ModelFlash.EffortSet(pending.targetEffort ?: pending.targetLabel)
+                        else -> ModelFlash.ModelSet(confirmed.detected.label)
+                    },
+                )
+            }
+        }
+    }
+
+    /** The pure part of [observeModel]: the next interaction state for a terminal, catalog and frame. */
+    private fun applyModelState(
+        own: Interaction,
+        terminal: io.github.werlang.whistl.domain.Terminal?,
+        catalog: ModelCatalog?,
+        frame: TerminalFrame?,
+    ): Interaction {
+        if (catalog == null) {
+            // A terminal that is merely gone/offline keeps the last catalog so its disabled chip stays visible.
+            // A terminal that now runs a plain shell or an unknown harness loses the chip.
+            return if (terminal != null && own.modelCatalog != null) {
+                modelFingerprint = null
+                own.copy(
+                    modelCatalog = null,
+                    detectedModel = null,
+                    chosenModel = null,
+                    modelPhase = ModelSwitchPhase.Idle,
+                    modelBaseline = null,
+                    modelSheetOpen = false,
+                    modelCustomOpen = false,
+                    modelFlash = null,
+                )
+            } else {
+                own
+            }
+        }
+        val fingerprint = ModelFingerprint(terminal?.foreground?.pid, catalog.id)
+        var next = own
+        if (fingerprint != modelFingerprint) {
+            modelFingerprint = fingerprint
+            next = own.copy(
+                modelCatalog = catalog,
+                detectedModel = null,
+                chosenModel = null,
+                modelPhase = ModelSwitchPhase.Idle,
+                modelBaseline = null,
+                modelSheetOpen = false,
+                modelSearch = "",
+                modelCustomOpen = false,
+                modelCustomId = "",
+                modelEffort = null,
+                modelFlash = null,
+            )
+        } else if (next.modelCatalog?.id != catalog.id) {
+            next = next.copy(modelCatalog = catalog)
+        }
+        if (frame == null) return next
+        val tail = TerminalModelParser.tail(frame).joinToString("\n") // i18n-ok: a newline separator, not visible
+        if (next.modelBaseline != null) {
+            if (tail == next.modelBaseline) return next
+            next = next.copy(modelBaseline = null)
+        }
+        val detected = TerminalModelParser.detect(frame, catalog) ?: return next
+        val phase = next.modelPhase
+        return when (phase) {
+            is ModelSwitchPhase.Pending -> {
+                val matches = if (phase.kind == ModelSwitchKind.Effort) {
+                    phase.targetId.isEmpty() || TerminalModelParser.matchesTarget(detected, phase.targetId, catalog)
+                } else {
+                    TerminalModelParser.matchesTarget(detected, phase.targetId, catalog)
+                }
+                if (matches) {
+                    next.copy(
+                        modelPhase = ModelSwitchPhase.Confirmed(detected),
+                        detectedModel = detected,
+                        chosenModel = detected,
+                    )
+                } else {
+                    next
+                }
+            }
+
+            else -> next.copy(
+                detectedModel = detected,
+                chosenModel = if (phase is ModelSwitchPhase.SentUnverified) detected else next.chosenModel,
+            )
+        }
+    }
+
+    /** The effort a family row starts at, or `null` for a harness whose effort is separate. */
+    private fun defaultEffort(catalog: ModelCatalog): String? = when {
+        catalog.supportsFamilies -> ModelCatalog.DEFAULT_EFFORT
+        else -> null
+    }
+
     /** The screen closes: the terminal stops being read and the machine's lease is given back. */
     fun onLeave() {
         stopChatLoop()
@@ -1101,6 +1563,15 @@ class AgentViewModel(
         val title: String?,
         val harnessId: String?,
     )
+
+    /**
+     * What the remembered model belongs to: the foreground process and the harness. A change in either means the
+     * old footer described another program, so the chip starts unknown again.
+     *
+     * @property pid the foreground process id, or `null` when the core reports none.
+     * @property harnessId the model catalog's stable harness id.
+     */
+    private data class ModelFingerprint(val pid: Long?, val harnessId: String)
 
     private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature = ChatSignature(
         state = terminal.state,
@@ -1421,6 +1892,8 @@ class AgentViewModel(
         val canType = derived == null && output.reach == TerminalReach.Connected
         val status = terminal?.status
         val input = own.input
+        val catalog = own.modelCatalog ?: ModelSwitcher.catalogFor(current?.agent?.terminal)
+        val blockedSwitch = status == AgentStatus.Blocked && live
         return AgentUiState(
             name = current?.displayName ?: address,
             address = address,
@@ -1458,6 +1931,20 @@ class AgentViewModel(
             mode = own.mode,
             chat = chatWindow.copy(answeringQuestionIds = own.answeringQuestions),
             chatEnabled = terminal != null && chat?.identify(terminal) is ChatHarnessIdentity.Supported,
+            model = AgentModelUiState(
+                catalog = catalog,
+                detected = own.detectedModel,
+                chosen = own.chosenModel,
+                phase = own.modelPhase,
+                canSwitch = catalog != null && derived == null && output.reach == TerminalReach.Connected &&
+                    live && !blockedSwitch,
+                sheetOpen = own.modelSheetOpen,
+                search = own.modelSearch,
+                customOpen = own.modelCustomOpen,
+                customId = own.modelCustomId,
+                effort = own.modelEffort,
+                flash = own.modelFlash,
+            ),
         )
     }
 
@@ -1509,6 +1996,9 @@ class AgentViewModel(
         /** How long the "new session" notice stays unless the user interacts first. */
         const val SESSION_NOTICE_MS: Long = 10_000L
 
+        /** How long a model status-bar flash stays, matching the screen's short notices. */
+        const val MODEL_FLASH_MS: Long = 2_000L
+
         /** One transcript read is bounded; a slow machine never holds the loop forever. */
         const val CHAT_READ_TIMEOUT_MS: Long = 8_000L
 
@@ -1531,6 +2021,15 @@ private fun TerminalAction.notice(): AgentNotice? = when (this) {
     TerminalAction.Gone -> AgentNotice.Gone
     TerminalAction.Blocked -> AgentNotice.Blocked
     TerminalAction.Refused -> AgentNotice.Refused
+}
+
+/** The state-machine failure a refused model command reports. */
+private fun TerminalAction.modelFailure(): ModelSwitchFailure = when (this) {
+    TerminalAction.Done -> ModelSwitchFailure.Refused
+    TerminalAction.Offline -> ModelSwitchFailure.Offline
+    TerminalAction.Gone -> ModelSwitchFailure.Gone
+    TerminalAction.Blocked -> ModelSwitchFailure.Blocked
+    TerminalAction.Refused -> ModelSwitchFailure.Refused
 }
 
 /**

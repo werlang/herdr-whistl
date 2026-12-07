@@ -302,6 +302,31 @@ and the label **New agent**.
    host without `python3` (Unsupported with its own reason, no Retry), and finished; a session change shows a transient
    notice, and earlier pagination has its own loading and retry states. The session and its file or store are resolved
    and read by the fixed `machine.exec` command described in §5.
+   The **model chip** sits in the composer, directly above the input line, in both Terminal and Chat; it never takes
+   a row above the terminal. It is shown only when the terminal resolves to a harness with a curated model catalog and
+   names the last model the visible screen showed, or the localized word "Model"/"Modelo", while it is unknown. The
+   harness identity follows the same foreground precedence as Chat (§5): a foreground process, unwrapped through
+   shells, launchers and runtimes, owns the identity; otherwise `status.app` and the terminal's `argv` stand in. The
+   Whistl name and the dynamic title are never a harness identity. A plain shell or an unrecognised program gets no
+   chip. The chip is at least 48 dp, is dimmed to 38% and disabled while the machine is offline, the terminal is gone
+   or finished, or the agent is blocked; it stays visible with the last known model so the state is explainable.
+   Tapping it opens the model sheet: a title and harness name, an optional search field (only for catalogs larger
+   than eight rows), an optional effort row, the curated rows with their localized notes and a checked current row, an
+   optional "Other model…"/"Outro modelo…" id field, and "More models…"/"Mais modelos…" for the harness's own picker.
+   The curated catalogs are Claude Code (`default`, `sonnet`, `opus`, `haiku`, `opusplan`; effort `low`–`max` through
+   `/effort`), Codex (`gpt-5.4`, `gpt-5.3-codex`, `gpt-5.2-codex`, `o3`, `o4-mini`), Antigravity (`gemini-4-neon`
+   and `gemini-3.1-pro` with `-low`/`-medium`/`-high` variants, plus `claude-sonnet-4-6` and
+   `claude-opus-4-6-thinking`), Gemini CLI (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`), and
+   OpenCode, which opens `/models`. Other known agents offer `/model`, with a custom id for Copilot and Aider only.
+   A model or effort sends exactly one `terminal.send` command (`/model <id>` or `/effort <level>`); a second tap
+   while the switch is pending sends nothing. A custom id is trimmed and refused when blank, over 128 characters or
+   containing whitespace or an ISO control character. A native picker closes the sheet, returns Chat to Terminal so
+   the picker is visible, and flashes the opened command. A model command shows the target on the chip while pending;
+   when the terminal's confirmation line or harness footer names the target within six seconds, the chip shows the
+   confirmed model and the status bar flashes it. A footer that stays covered or unreadable settles into a remembered
+   choice after six seconds instead of leaving the chip pending, and a later screen reading takes precedence. A
+   refusal (offline, gone, blocked or refused) shows the existing notice and leaves the chip ready for a clean retry.
+   None of this adds a `machine.exec` call or writes anything on the machine.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
    Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
    also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.

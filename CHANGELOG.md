@@ -5,6 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Switch a running agent's model from its own screen.** A model chip above the composer, in both Terminal and Chat,
+  opens a curated catalog for Claude Code, Codex, Antigravity, Gemini CLI and OpenCode, with an effort row where the
+  harness supports it, guarded custom ids for the harnesses that accept them, and a shortcut to each harness's own
+  picker. The switch sends one command, waits up to six seconds for the terminal footer to confirm it, and keeps the
+  last known model visible while a dialog covers the footer; offline, finished and blocked agents keep the chip but
+  cannot switch.
+
 ### Changed
 
 - **Chat opens on the current turn.** The first transcript window starts at the most recent user prompt instead of every

@@ -123,6 +123,40 @@
         <item quantity="other">%1$d imagens</item>
     </plurals>
     <string name="agent_chat_image_attachment">Imagem</string>
+
+    <!-- Model switcher (SPEC §2.5). Model and harness names are product names and are not translated. -->
+    <string name="agent_model_title">Trocar modelo</string>
+    <string name="agent_model_more">Mais modelos…</string>
+    <string name="agent_model_other">Outro modelo…</string>
+    <string name="agent_model_custom_label">ID do modelo</string>
+    <string name="agent_model_custom_switch">Trocar</string>
+    <string name="agent_model_custom_invalid">Este ID de modelo não pode ser enviado.</string>
+    <string name="agent_model_search">Buscar modelos</string>
+    <string name="agent_model_search_clear">Limpar busca</string>
+    <string name="agent_model_effort">Esforço</string>
+    <string name="agent_model_chip">Modelo</string>
+    <string name="agent_model_pending">%1$s · …</string>
+    <string name="agent_model_chip_description">Modelo: %1$s. Trocar modelo.</string>
+    <string name="agent_model_chip_description_unknown">Trocar modelo.</string>
+    <string name="agent_model_chip_description_pending">Trocando para %1$s.</string>
+    <string name="agent_model_chip_description_offline">Trocar modelo fica desligado enquanto a máquina está offline.</string>
+    <string name="agent_model_chip_description_finished">Trocar modelo fica desligado porque o agente terminou.</string>
+    <string name="agent_model_chip_description_blocked">Trocar modelo fica desligado enquanto o agente espera você.</string>
+    <string name="agent_model_flash_opened">Abriu %1$s</string>
+    <string name="agent_model_flash_set">Modelo: %1$s</string>
+    <string name="agent_model_flash_effort">Esforço: %1$s</string>
+    <string name="agent_model_note_default">Padrão</string>
+    <string name="agent_model_note_balanced">Equilibrado</string>
+    <string name="agent_model_note_deep_reasoning">Raciocínio profundo</string>
+    <string name="agent_model_note_fastest">Mais rápido</string>
+    <string name="agent_model_note_plan_with_opus">Plano com Opus</string>
+    <string name="agent_model_note_flagship">Principal</string>
+    <string name="agent_model_note_coding">Código</string>
+    <string name="agent_model_note_compact">Compacto</string>
+    <string name="agent_model_effort_low">Baixo</string>
+    <string name="agent_model_effort_medium">Médio</string>
+    <string name="agent_model_effort_high">Alto</string>
+    <string name="agent_model_effort_max">Máximo</string>
     <!-- Nomes das teclas de atalho, para acessibilidade. Os glifos nas teclas não são traduzidos. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>
