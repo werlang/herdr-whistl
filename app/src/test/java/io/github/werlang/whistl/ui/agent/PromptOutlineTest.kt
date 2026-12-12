@@ -21,6 +21,13 @@ class PromptOutlineTest {
     )
 
     @Test
+    fun aPastedNoBreakSpaceOrLineSeparatorBecomesOneSpace() {
+        // JavaScript's \s covers U+00A0 and U+2028; Kotlin's does not, and the mod collapses both to one space.
+        val pasted = listOf(ChatItem.User(1, "rode o\u00A0teste\u2028agora"))
+        assertEquals(listOf("rode o teste agora"), promptOutline(pasted, currentId = null).map { it.label })
+    }
+
+    @Test
     fun threePromptsAreListedNewestFirstNumberedInReadingOrder() {
         val outline = promptOutline(items, currentId = 3)
         assertEquals(listOf(5L, 3L, 1L), outline.map { it.id })

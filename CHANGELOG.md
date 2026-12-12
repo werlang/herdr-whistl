@@ -14,6 +14,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 - **New replies type out.** A reply that arrives while you read the live tail is revealed a few words at a time instead
   of jumping in as a block; anything already seen, or read away from the tail, appears whole.
 
+### Fixed
+
+- A Codex `apply_patch` no longer appears twice (the call and the file-change event), and its row no longer claims
+  "Changed 1 file" whatever the patch touched.
+- A tool that writes an empty `patch` or `diff` beside its old and new text now counts that text, as the desktop does.
+- A tool whose subject is its own name no longer repeats it ("mcp__board__get_item · mcp__board__get_item").
+- A prompt pasted with a no-break space or a line separator is listed on one line, and a long prompt no longer wraps
+  the prompt list to two lines.
+
 ### Changed
 
 - **Tool rows say what the call did.** "Ran 1 command", "Changed 2 files", "Searched code 1 time", in the present tense

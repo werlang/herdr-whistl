@@ -560,6 +560,10 @@ class AgentViewModel(
                     currentTerminal()?.let { chatReader?.updateTarget(it) }
                     openCodeTitleSignal = "OpenCode"
                     clearSessionNotice()
+                    // The window is dropped: a reveal of a reply it held must not outlive it, and the next read is a
+                    // first read, which shows its text whole.
+                    finishReveal()
+                    revealPrimed = false
                     chatState.update {
                         it.copy(
                             availability = ChatAvailability.WaitingMetadata,

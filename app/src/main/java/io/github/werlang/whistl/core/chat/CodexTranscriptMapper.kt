@@ -369,7 +369,7 @@ internal class CodexTranscriptMapper {
 
         val DONE_STATUSES: Set<String> = setOf("completed", "done", "success", "succeeded")
         /** response_item names whose tool is already represented by an event_msg item. */
-        val EVENT_MIRROR_TOOLS: Set<String> = setOf("exec", "exec_command")
+        val EVENT_MIRROR_TOOLS: Set<String> = setOf("exec", "exec_command", "apply_patch")
         val FAILED_STATUSES: Set<String> = setOf("failed", "error", "errored", "cancelled", "canceled")
         const val REQUEST_CANCELLED: String = "request_user_input was cancelled before receiving a response"
         val IMAGE_TYPES: Set<String> = setOf("image", "local_image", "input_image")

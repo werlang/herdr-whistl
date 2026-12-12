@@ -77,9 +77,16 @@ the mod's JavaScript on the same inputs.
   it builds the `ChatItem.Tool`, and the item keeps only the action and its per-file `changes`, not the input: a
   whole-file write would otherwise stay in memory on every poll. `ChatItem.Tool`'s `action` defaults to a
   classification by name and title, so a mapper or a test that has only text still gets one. A Codex `apply_patch`
-  `custom_tool_call` is classified as an edit but counts nothing: its `FileChange` event carries the same edit and
-  counting both would double it (the mod reads only the events). A Codex `FileChange` with a `failed` or `declined`
-  status is now `Failed`, so its file stays out of the summary.
+  `custom_tool_call` is mirrored, like `exec`: its `FileChange` event carries the same edit, the mod reads only the
+  events, and showing both put two rows for one patch with the call's row claiming "Changed 1 file" whatever the
+  patch touched. A Codex `FileChange` with a `failed` or `declined` status is `Failed`, so its file stays out of the
+  summary and the failure still shows when no call row survives.
+- **Where the port knowingly reads more than the mod.** `ChangeStats.codexFileChanges` also accepts Codex's
+  `{"kind":{"type":"…"}}` shape beside `{"type":"…"}`; the mod reads only `type`, so a delete written with `kind`
+  counts its lines as removed here and as added there. The event's own shape is the authority, and a delete that
+  carries `content` is rare enough that the divergence was kept rather than reproduced. Everything else is compared
+  against the mod's own JavaScript (an oracle of 29 generated cases, plus fuzz runs), and an empty `patch`/`diff`
+  string is treated as absent, as the mod's truthiness test does.
 - **Where the turn summary is attached.** Mappers never fill `ChatItem.Assistant.changes`; the view model passes each
   window through `withTurnChanges` (live read, earlier page, Jump to latest), which merges the turn's non-failed edits
   and puts them on the turn's last reply. A failure that arrives with the result is honoured because the summary is

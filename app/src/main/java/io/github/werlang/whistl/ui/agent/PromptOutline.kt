@@ -8,7 +8,24 @@ const val PROMPT_OUTLINE_LABEL_CHARS: Int = 160
 /** The outline is offered once the window holds this many prompts: with one, the pinned strip already is the outline. */
 const val PROMPT_OUTLINE_MIN_PROMPTS: Int = 2
 
-private val WHITESPACE = Regex("\\s+")
+/**
+ * The prompt on one line: a run of JavaScript's whitespace becomes one space, as the mod's `/\s+/g`. Kotlin's own `\s`
+ * is the ASCII set, so a pasted no-break space or a line separator would otherwise survive and wrap the row.
+ */
+private fun oneLine(text: String): String {
+    val out = StringBuilder(text.length)
+    var pendingSpace = false
+    for (c in text) {
+        if (isJsSpace(c)) {
+            pendingSpace = true
+            continue
+        }
+        if (pendingSpace && out.isNotEmpty()) out.append(' ')
+        pendingSpace = false
+        out.append(c)
+    }
+    return out.toString()
+}
 
 /**
  * One prompt in the conversation's outline.
@@ -32,7 +49,7 @@ fun promptOutline(items: List<ChatItem>, currentId: Long?): List<PromptOutlineEn
     val prompts = mutableListOf<PromptOutlineEntry>()
     for (item in items) {
         if (item !is ChatItem.User) continue
-        val text = item.text.replace(WHITESPACE, " ").trim()
+        val text = oneLine(item.text)
         if (text.isEmpty()) continue
         val label = if (text.length > PROMPT_OUTLINE_LABEL_CHARS) {
             text.take(PROMPT_OUTLINE_LABEL_CHARS - 1).trimEnd() + "…" // i18n-ok: an ellipsis glyph, not a word

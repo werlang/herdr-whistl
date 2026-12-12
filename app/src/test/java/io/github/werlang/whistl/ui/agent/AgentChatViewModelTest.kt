@@ -1352,8 +1352,9 @@ class AgentChatViewModelTest {
         advanceTimeBy(61)
         runCurrent()
         assertTrue("the poll kept the reveal going", fake.refreshCount >= 3)
-        val after = vm.state.value.chat.reveal?.shown ?: long.length
-        assertTrue("never restarted: $before then $after", after >= before)
+        // Still revealing, and further along: ending it here would be a restart too.
+        val after = vm.state.value.chat.reveal?.shown ?: error("the poll ended the reveal")
+        assertTrue("never restarted: $before then $after", after > before)
     }
 
     @Test

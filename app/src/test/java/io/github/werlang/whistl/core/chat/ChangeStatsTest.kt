@@ -33,6 +33,14 @@ class ChangeStatsTest {
     }
 
     @Test
+    fun anEmptyPatchIsAbsentAndTheOldAndNewStringsStillCount() {
+        // The mod tests `if (patch)`, so "" is falsy and its old/new text counts; a tool that writes an empty diff
+        // beside real strings must not report zero.
+        val input = json("""{"file_path":"a.kt","patch":"","old_string":"a","new_string":"b"}""")
+        assertEquals(listOf(ChatFileChange("a.kt", 1, 1)), toolChanges(input))
+    }
+
+    @Test
     fun wholeFileWriteCountsEveryLineAsAdded() {
         val input = json("""{"file_path":"n.js","content":"l1\nl2\n"}""")
         assertEquals(listOf(ChatFileChange("n.js", 2, 0)), toolChanges(input))

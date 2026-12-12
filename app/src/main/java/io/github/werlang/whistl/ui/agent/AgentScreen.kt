@@ -2279,7 +2279,8 @@ private fun ToolRow(item: ChatItem.Tool) {
     val label = action.count?.let { pluralStringResource(action.res, it, it) } ?: stringResource(action.res)
     val labelColour = if (item.status == ChatToolStatus.Running) tokens.working else MaterialTheme.colorScheme.onSurface
     // A known action already says what the call is; an unknown tool keeps its own name beside its subject.
-    val subject = if (item.action == ChatToolAction.Other && item.title != null) {
+    // A call whose subject is its own name (an MCP tool with no string argument) says it once.
+    val subject = if (item.action == ChatToolAction.Other && item.title != null && item.title != item.name) {
         "${item.name} · ${item.title}" // i18n-ok: harness names joined by a separator, no words of the app
     } else {
         item.title ?: item.name
@@ -2527,7 +2528,7 @@ private fun PromptOutlineButton(
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (entry.current) accent else MaterialTheme.colorScheme.onSurface,
                             fontWeight = if (entry.current) FontWeight.SemiBold else null,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     },

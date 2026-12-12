@@ -171,7 +171,8 @@ fun toolChanges(input: JsonObject?, changedFiles: List<String> = emptyList()): L
         if (out.isNotEmpty()) return mergeChanges(out)
     }
     val envelope = input?.stringAt("input")?.takeIf { raw -> raw.lineSequence().any { it.startsWith("*** Begin Patch") } }
-    val patch = input.firstString("patch", "diff") ?: envelope
+    // An empty string is absent, as the mod's truthiness test treats it: the tool's old/new text still counts.
+    val patch = (input.firstString("patch", "diff") ?: envelope)?.takeIf { it.isNotEmpty() }
     if (patch != null) return patchChanges(patch, file)
     if (file.isEmpty()) return emptyList()
 

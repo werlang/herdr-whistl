@@ -312,14 +312,16 @@ and the label **New agent**.
    sections, so the mod's group headers ("Worked for 12s", two clauses joined by "and") have no place to go; the
    per-call wording is their localized equivalent. Under the **last reply of a turn** (prompt to prompt), when the turn
    edited files, a line says "Edited N files +A −R" with a pencil, then one chip per file (its basename and its own
-   "+a −r"), the first five, then "+N more". The counts come from the edit tools' own inputs (old and new strings,
-   multi-edits, whole-file writes, unified diffs and `apply_patch` envelopes, Codex file changes) as a multiset
-   difference of lines, the mod's `change-stats.js`; a failed edit counts nothing and its file is left out; a file an
+   "+a −r"), the first five, then "+N more". The counts come from the edit tools' own inputs, the mod's `change-stats.js`: an
+   old/new pair (or the chunks of a multi-edit) is a multiset difference of lines, a unified diff or an `apply_patch`
+   envelope counts its `+`/`-` lines, and a whole-file write counts every line as added because what it replaced is not
+   recorded; a failed edit counts nothing and its file is left out; a file an
    edit named without its text gets a chip with no numbers, never "+0 −0"; "+" uses the theme's success colour and
    "−" its error colour. With two or more prompts loaded, a **prompt list** button sits beside the pinned strip; it
    lists every loaded prompt, newest first, numbered from the first loaded one, on one line of at most 160 characters,
    the prompt the strip names marked as current; picking one jumps to it exactly as tapping the strip does. When a
-   **new reply** arrives on the live tail, it types out: every 60 ms a step shows 1/20 of what is still hidden, at least
+   **new reply** arrives on the live tail, it types out: the read that brings it draws its first step at once and each
+   later step lands 60 ms after the previous one, showing 1/20 of what is still hidden, at least
    6 and at most 120 characters, a cut finishing its word when the word ends within 24 characters, never splitting an
    emoji; more than 2,400 hidden characters jump to their last stretch, and a reply over 24,000 characters appears at
    once. A poll during the reveal continues it from what is on screen, never restarting it. Nothing is revealed again:

@@ -32,7 +32,7 @@ private const val WORD_SNAP: Int = 24
  * JavaScript's `\s`, so a cut lands where the mod's would: Kotlin's own whitespace test differs on a few code points
  * (U+FEFF, the U+001C..U+001F separators).
  */
-private fun isJsSpace(c: Char): Boolean = when (c.code) {
+internal fun isJsSpace(c: Char): Boolean = when (c.code) {
     0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF -> true
     else -> c.code in 0x2000..0x200A
 }

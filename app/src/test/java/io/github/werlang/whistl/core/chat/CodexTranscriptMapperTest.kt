@@ -16,6 +16,10 @@ import org.junit.Test
  */
 class CodexTranscriptMapperTest {
 
+    /** Splits synthetic JSON lines; the splitter only ends a line at a newline, so the text ends with one. */
+    private fun jsonLines(json: String): List<ClaudeTranscriptLine> =
+        splitTranscriptLines(0, (json.trimEnd() + "\n").toByteArray(), dropLeadingPartial = false).lines
+
     private fun lines(name: String): List<ClaudeTranscriptLine> {
         val file = File(Fixtures.repoRoot(), "app/src/test/resources/codex/$name")
         val bytes = file.readBytes()
@@ -114,6 +118,42 @@ class CodexTranscriptMapperTest {
         assertEquals(1, tools.count { it.name == "send_message" })
         assertFalse(tools.any { it.toolId == "call-mirror" })
         assertEquals(1, items.count { it is ChatItem.Assistant })
+    }
+
+    /**
+     * A patch arrives twice in a rollout: as the call and as the `FileChange` event that carries its diffs. The call is
+     * mirrored, so one row stands for the edit and its count comes from the event — the mod reads only the events.
+     */
+    @Test
+    fun aPatchCallIsShownOnceAndCountsTheEvent() {
+        val mapped = CodexTranscriptMapper().mapDetailed(
+            jsonLines(
+                """
+                {"type":"response_item","payload":{"type":"custom_tool_call","id":"c1","call_id":"call-p","name":"apply_patch","input":"*** Begin Patch\n*** Update File: A.kt\n@@\n-a\n+b\n*** Update File: B.kt\n@@\n-c\n+d\n*** Update File: C.kt\n@@\n-e\n+f\n*** End Patch","status":"completed"}}
+                {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"i1","changes":{"/w/A.kt":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"},"/w/B.kt":{"type":"update","unified_diff":"@@ -1 +1 @@\n-c\n+d"},"/w/C.kt":{"type":"update","unified_diff":"@@ -1 +1 @@\n-e\n+f"}}}}}
+                """.trimIndent(),
+            ),
+        )
+        val patches = mapped.items.filterIsInstance<ChatItem.Tool>().filter { it.name == "apply_patch" }
+        assertEquals("one row per patch, the call is mirrored", 1, patches.size)
+        assertEquals("the count comes from the FileChange", 3, patches.single().changes.size)
+    }
+
+    /** A declined patch changed nothing: it is a failed row and its files stay out of the turn's summary. */
+    @Test
+    fun aDeclinedPatchIsAFailedRowWithNoCounts() {
+        val mapped = CodexTranscriptMapper().mapDetailed(
+            jsonLines(
+                """
+                {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"i2","status":"declined","changes":{"/w/A.kt":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"}}}}}
+                """.trimIndent(),
+            ),
+        )
+        val patch = mapped.items.filterIsInstance<ChatItem.Tool>().single { it.name == "apply_patch" }
+        assertEquals(ChatToolStatus.Failed, patch.status)
+        // The row keeps what the event said; what a declined patch must not do is reach the turn's summary.
+        val reply = withTurnChanges(mapped.items + ChatItem.Assistant(9L, "done")).last() as ChatItem.Assistant
+        assertTrue("a declined patch counts nothing", reply.changes.isEmpty())
     }
 
     private fun label(item: ChatItem): String = when (item) {

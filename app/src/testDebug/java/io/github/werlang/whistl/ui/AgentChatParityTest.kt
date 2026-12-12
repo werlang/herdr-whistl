@@ -133,6 +133,11 @@ class AgentChatParityTest : ScreenHarness() {
             ChatUiState(availability = ChatAvailability.Ready, items = items, reveal = ChatReveal(2, full, 10)),
         )
         showChat(host)
+        // The cut itself is on screen: the first ten characters are drawn and the rest is not.
+        composeRule.onNode(
+            hasTestTag(AGENT_CHAT_TAG) and hasAnyDescendant(hasText(full.take(10), substring = true)),
+            useUnmergedTree = true,
+        ).assertExists()
         composeRule.onNode(hasTestTag(AGENT_CHAT_TAG) and hasAnyDescendant(hasText(full)), useUnmergedTree = true)
             .assertDoesNotExist()
         host.state = host.state.copy(reveal = null)
