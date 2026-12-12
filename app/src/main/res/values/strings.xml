@@ -117,22 +117,10 @@
         <item quantity="one">%1$d image</item>
         <item quantity="other">%1$d images</item>
     </plurals>
-    <plurals name="agent_chat_action_read_done">
-        <item quantity="one">Read %1$d file</item>
-        <item quantity="other">Read %1$d files</item>
-    </plurals>
-    <plurals name="agent_chat_action_read_live">
-        <item quantity="one">Reading %1$d file</item>
-        <item quantity="other">Reading %1$d files</item>
-    </plurals>
-    <plurals name="agent_chat_action_list_done">
-        <item quantity="one">Listed %1$d directory</item>
-        <item quantity="other">Listed %1$d directories</item>
-    </plurals>
-    <plurals name="agent_chat_action_list_live">
-        <item quantity="one">Listing %1$d directory</item>
-        <item quantity="other">Listing %1$d directories</item>
-    </plurals>
+    <string name="agent_chat_action_read_done">Read 1 file</string>
+    <string name="agent_chat_action_read_live">Reading 1 file</string>
+    <string name="agent_chat_action_list_done">Listed 1 directory</string>
+    <string name="agent_chat_action_list_live">Listing 1 directory</string>
     <plurals name="agent_chat_action_edit_done">
         <item quantity="one">Changed %1$d file</item>
         <item quantity="other">Changed %1$d files</item>
@@ -141,54 +129,18 @@
         <item quantity="one">Changing %1$d file</item>
         <item quantity="other">Changing %1$d files</item>
     </plurals>
-    <plurals name="agent_chat_action_command_done">
-        <item quantity="one">Ran %1$d command</item>
-        <item quantity="other">Ran %1$d commands</item>
-    </plurals>
-    <plurals name="agent_chat_action_command_live">
-        <item quantity="one">Running %1$d command</item>
-        <item quantity="other">Running %1$d commands</item>
-    </plurals>
-    <plurals name="agent_chat_action_code_search_done">
-        <item quantity="one">Searched code %1$d time</item>
-        <item quantity="other">Searched code %1$d times</item>
-    </plurals>
-    <plurals name="agent_chat_action_code_search_live">
-        <item quantity="one">Searching code</item>
-        <item quantity="other">Searching code %1$d times</item>
-    </plurals>
-    <plurals name="agent_chat_action_search_done">
-        <item quantity="one">Searched the web %1$d time</item>
-        <item quantity="other">Searched the web %1$d times</item>
-    </plurals>
-    <plurals name="agent_chat_action_search_live">
-        <item quantity="one">Searching the web</item>
-        <item quantity="other">Searching the web %1$d times</item>
-    </plurals>
-    <plurals name="agent_chat_action_agent_done">
-        <item quantity="one">Ran %1$d agent</item>
-        <item quantity="other">Ran %1$d agents</item>
-    </plurals>
-    <plurals name="agent_chat_action_agent_live">
-        <item quantity="one">Running %1$d agent</item>
-        <item quantity="other">Running %1$d agents</item>
-    </plurals>
-    <plurals name="agent_chat_action_plan_done">
-        <item quantity="one">Updated the plan</item>
-        <item quantity="other">Updated the plan %1$d times</item>
-    </plurals>
-    <plurals name="agent_chat_action_plan_live">
-        <item quantity="one">Updating the plan</item>
-        <item quantity="other">Updating the plan</item>
-    </plurals>
-    <plurals name="agent_chat_action_other_done">
-        <item quantity="one">Used %1$d tool</item>
-        <item quantity="other">Used %1$d tools</item>
-    </plurals>
-    <plurals name="agent_chat_action_other_live">
-        <item quantity="one">Using %1$d tool</item>
-        <item quantity="other">Using %1$d tools</item>
-    </plurals>
+    <string name="agent_chat_action_command_done">Ran 1 command</string>
+    <string name="agent_chat_action_command_live">Running 1 command</string>
+    <string name="agent_chat_action_code_search_done">Searched code 1 time</string>
+    <string name="agent_chat_action_code_search_live">Searching code</string>
+    <string name="agent_chat_action_search_done">Searched the web 1 time</string>
+    <string name="agent_chat_action_search_live">Searching the web</string>
+    <string name="agent_chat_action_agent_done">Ran 1 agent</string>
+    <string name="agent_chat_action_agent_live">Running 1 agent</string>
+    <string name="agent_chat_action_plan_done">Updated the plan</string>
+    <string name="agent_chat_action_plan_live">Updating the plan</string>
+    <string name="agent_chat_action_other_done">Used 1 tool</string>
+    <string name="agent_chat_action_other_live">Using 1 tool</string>
     <plurals name="agent_chat_edited_files">
         <item quantity="one">Edited %1$d file</item>
         <item quantity="other">Edited %1$d files</item>

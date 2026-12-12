@@ -87,9 +87,11 @@ the mod's JavaScript on the same inputs.
   turn as it arrives, as the mod's `lastReply` does.
 - **No group cards.** The mod groups consecutive tools into a section with "Ran 3 commands and read 2 files" or
   "Worked for 12s"/"Working". The Chat draws one `ToolRow` per call, and this round did not add grouping: the localized
-  action label (`R.plurals.agent_chat_action_*_done`/`_live`) goes on each row, and the turn summary is where the
-  counts appear. An edit row counts the files the call changed. The Portuguese "one" forms carry the number because
-  `one` also matches 0 in `pt` and lint's `ImpliedQuantity` is an error.
+  action label (`agent_chat_action_*_done`/`_live`) goes on each row, and the turn summary is where the counts appear.
+  A row is one call, so only an edit's count varies (the files the call changed) and only it is a plural; every other
+  action is a plain string in the mod's singular form ("Ran 1 command", "Searching code"). Plurals for those would
+  need the number in Portuguese `one` (it also matches 0, and lint's `ImpliedQuantity` is an error) and then, by
+  `StringsParityTest`, in English too, where the mod has none.
 - **Prompt list.** `ui/agent/PromptOutline.kt` is the pure `promptOutline`. The button lives beside the pinned strip
   (not floating over the list, as in the mod), so it never covers a message. Picking a prompt calls the same
   `jumpToPrompt` lambda as the strip, which sets `pinnedTargetId` and the pin's focus state; there is no second scroll

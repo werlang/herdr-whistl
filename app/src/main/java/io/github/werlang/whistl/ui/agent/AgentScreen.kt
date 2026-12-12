@@ -2275,8 +2275,8 @@ private fun ToolRow(item: ChatItem.Tool) {
     val tokens = LocalWhistlTokens.current
     val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
     // The action in its tense says whether the call still runs ("Running 1 command"); only a failure needs a word more.
-    val (labelRes, count) = toolActionLabel(item)
-    val label = pluralStringResource(labelRes, count, count)
+    val action = toolActionLabel(item)
+    val label = action.count?.let { pluralStringResource(action.res, it, it) } ?: stringResource(action.res)
     val labelColour = if (item.status == ChatToolStatus.Running) tokens.working else MaterialTheme.colorScheme.onSurface
     // A known action already says what the call is; an unknown tool keeps its own name beside its subject.
     val subject = if (item.action == ChatToolAction.Other && item.title != null) {

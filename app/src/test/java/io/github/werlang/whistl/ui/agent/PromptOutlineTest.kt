@@ -41,13 +41,19 @@ class PromptOutlineTest {
     @Test
     fun aToolIsWordedByItsActionAndTense() {
         val running = ChatItem.Tool(1, "t", "Bash", "make", "", ChatToolStatus.Running)
-        assertEquals(R.plurals.agent_chat_action_command_live to 1, toolActionLabel(running))
-        assertEquals(R.plurals.agent_chat_action_command_done to 1, toolActionLabel(running.copy(status = ChatToolStatus.Done)))
+        assertEquals(ToolActionLabel(R.string.agent_chat_action_command_live, null), toolActionLabel(running))
+        assertEquals(
+            ToolActionLabel(R.string.agent_chat_action_command_done, null),
+            toolActionLabel(running.copy(status = ChatToolStatus.Done)),
+        )
         val patch = ChatItem.Tool(
             2, "t", "apply_patch", null, "", ChatToolStatus.Done, ChatToolAction.Edit,
             listOf(ChatFileChange("a.kt", 1, 0), ChatFileChange("b.kt", 2, 1)),
         )
-        assertEquals(R.plurals.agent_chat_action_edit_done to 2, toolActionLabel(patch))
-        assertEquals(R.plurals.agent_chat_action_list_done to 1, toolActionLabel(ChatItem.Tool(3, "t", "LS", "src", "", ChatToolStatus.Done)))
+        assertEquals(ToolActionLabel(R.plurals.agent_chat_action_edit_done, 2), toolActionLabel(patch))
+        assertEquals(
+            ToolActionLabel(R.string.agent_chat_action_list_done, null),
+            toolActionLabel(ChatItem.Tool(3, "t", "LS", "src", "", ChatToolStatus.Done)),
+        )
     }
 }

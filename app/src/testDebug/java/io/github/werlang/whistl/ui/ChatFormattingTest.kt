@@ -111,7 +111,8 @@ class ChatFormattingTest : ScreenHarness() {
         )
 
         // Expand the tool_result row and verify zero characters or lines are lost in the markdown code block inside it.
-        composeRule.onNodeWithText("Read").performClick()
+        // The row is worded by its action: a Read call is "Leu 1 arquivo" in this Portuguese configuration.
+        composeRule.onNodeWithText("Leu 1 arquivo").performClick()
         val toolOutputNode = composeRule.onNodeWithText(expectedToolOutput)
         toolOutputNode.assertIsDisplayed()
         val renderedToolOutput = toolOutputNode.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
@@ -209,7 +210,7 @@ class ChatFormattingTest : ScreenHarness() {
         val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
         composeRule.onNodeWithText("Thought").assert(isButton)
         composeRule.onNodeWithContentDescription("Show thought").assertIsDisplayed()
-        composeRule.onNodeWithText("Bash").assert(isButton)
+        composeRule.onNodeWithText("Ran 1 command").assert(isButton)
         composeRule.onNodeWithContentDescription("Show output").assertIsDisplayed()
 
         val markerNode = composeRule.onNodeWithText("10. ")
