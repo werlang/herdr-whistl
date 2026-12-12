@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-12
+
 ### Added
 
 - **See what a turn changed.** Under the reply that ends a turn, "Edited 3 files +42 −7" and a chip per file with its own
