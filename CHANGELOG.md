@@ -5,6 +5,20 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **See what a turn changed.** Under the reply that ends a turn, "Edited 3 files +42 −7" and a chip per file with its own
+  counts, read from the edit tools' inputs as the Herdr desktop's agent-chat mod does; failed edits count nothing.
+- **Jump between prompts.** With two or more prompts loaded, a button beside the pinned prompt lists them all, newest
+  first and numbered, the current one marked; picking one jumps to it.
+- **New replies type out.** A reply that arrives while you read the live tail is revealed a few words at a time instead
+  of jumping in as a block; anything already seen, or read away from the tail, appears whole.
+
+### Changed
+
+- **Tool rows say what the call did.** "Ran 1 command", "Changed 2 files", "Searched code 1 time", in the present tense
+  while the call runs, instead of the raw tool name and a running/done word.
+
 ## [0.15.0] - 2026-12-07
 
 ### Added

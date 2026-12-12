@@ -302,6 +302,31 @@ and the label **New agent**.
    host without `python3` (Unsupported with its own reason, no Retry), and finished; a session change shows a transient
    notice, and earlier pagination has its own loading and retry states. The session and its file or store are resolved
    and read by the fixed `machine.exec` command described in §5.
+   The Chat follows the agent-chat mod of the Herdr desktop (its 11 Dec 2026 changes) in how it words tools, sums a
+   turn's changes, lists prompts and reveals replies. Each tool call has an **action** — read, list, edit, command,
+   code search, web search, agent, plan or other — decided from its name with the mod's tables (`ls` lists, `task`
+   starts an agent, `todowrite` writes the plan, `write_to_file` edits, `glob` searches code, `read_url_content`
+   searches the web) and, for a name the tables do not know, from its title (`Listed…`, `Searched code…`). Its row says
+   what it did in its tense: "Ran 1 command" once it ended, "Running 1 command" while it runs, "Changed 2 files" for
+   an edit that touched two; only a failure adds a word ("failed"). The Chat draws one row per call, not grouped
+   sections, so the mod's group headers ("Worked for 12s", two clauses joined by "and") have no place to go; the
+   per-call wording is their localized equivalent. Under the **last reply of a turn** (prompt to prompt), when the turn
+   edited files, a line says "Edited N files +A −R" with a pencil, then one chip per file (its basename and its own
+   "+a −r"), the first five, then "+N more". The counts come from the edit tools' own inputs (old and new strings,
+   multi-edits, whole-file writes, unified diffs and `apply_patch` envelopes, Codex file changes) as a multiset
+   difference of lines, the mod's `change-stats.js`; a failed edit counts nothing and its file is left out; a file an
+   edit named without its text gets a chip with no numbers, never "+0 −0"; "+" uses the theme's success colour and
+   "−" its error colour. With two or more prompts loaded, a **prompt list** button sits beside the pinned strip; it
+   lists every loaded prompt, newest first, numbered from the first loaded one, on one line of at most 160 characters,
+   the prompt the strip names marked as current; picking one jumps to it exactly as tapping the strip does. When a
+   **new reply** arrives on the live tail, it types out: every 60 ms a step shows 1/20 of what is still hidden, at least
+   6 and at most 120 characters, a cut finishing its word when the word ends within 24 characters, never splitting an
+   emoji; more than 2,400 hidden characters jump to their last stretch, and a reply over 24,000 characters appears at
+   once. A poll during the reveal continues it from what is on screen, never restarting it. Nothing is revealed again:
+   the first read, an earlier page, Jump to latest, a new reader or session, Terminal mode, leaving the screen or the
+   app, and scrolling above the tail all show the text whole, and a reveal in progress finishes at once. The reply's
+   text is whole in the conversation the whole time; only the drawing is cut, so selecting and copying use what is
+   shown and the text is never altered.
    The **model chip** sits in the composer, directly above the input line, in both Terminal and Chat; it never takes
    a row above the terminal. It is shown only when the terminal resolves to a harness with a curated model catalog and
    names the last model the visible screen showed, or the localized word "Model"/"Modelo", while it is unknown. The

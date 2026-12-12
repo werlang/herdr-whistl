@@ -66,6 +66,49 @@ The foreground PID comes from the core's optional `foreground` object (`terminal
 observed `foreground` event). It is never obtained with an `hc get` subprocess or a targeted metadata poll. Codex uses
 the same object's `cwd`, `argv` (for `codex resume <uuid>`) and `pid` (for the Linux open-descriptor hint).
 
+### Parity with the agent-chat mod (Dec 2026)
+
+The reference is the mod's uncommitted 11 Dec 2026 changes (`change-stats.js`, `transcript-blocks.js`,
+`paced-reveal.js`, `prompt-outline.js`). The ports keep its numbers: the unit tests assert values produced by running
+the mod's JavaScript on the same inputs.
+
+- **Where the action and the counts live.** `core/chat/ChatToolAction.kt` holds the mod's name tables and title
+  fallbacks; `core/chat/ChangeStats.kt` is `change-stats.js`. A mapper calls `toolFacts(name, input, title)` once, when
+  it builds the `ChatItem.Tool`, and the item keeps only the action and its per-file `changes`, not the input: a
+  whole-file write would otherwise stay in memory on every poll. `ChatItem.Tool`'s `action` defaults to a
+  classification by name and title, so a mapper or a test that has only text still gets one. A Codex `apply_patch`
+  `custom_tool_call` is classified as an edit but counts nothing: its `FileChange` event carries the same edit and
+  counting both would double it (the mod reads only the events). A Codex `FileChange` with a `failed` or `declined`
+  status is now `Failed`, so its file stays out of the summary.
+- **Where the turn summary is attached.** Mappers never fill `ChatItem.Assistant.changes`; the view model passes each
+  window through `withTurnChanges` (live read, earlier page, Jump to latest), which merges the turn's non-failed edits
+  and puts them on the turn's last reply. A failure that arrives with the result is honoured because the summary is
+  recomputed from the window on every read, not stored at call time. The summary moves to a newer reply of the same
+  turn as it arrives, as the mod's `lastReply` does.
+- **No group cards.** The mod groups consecutive tools into a section with "Ran 3 commands and read 2 files" or
+  "Worked for 12s"/"Working". The Chat draws one `ToolRow` per call, and this round did not add grouping: the localized
+  action label (`R.plurals.agent_chat_action_*_done`/`_live`) goes on each row, and the turn summary is where the
+  counts appear. An edit row counts the files the call changed. The Portuguese "one" forms carry the number because
+  `one` also matches 0 in `pt` and lint's `ImpliedQuantity` is an error.
+- **Prompt list.** `ui/agent/PromptOutline.kt` is the pure `promptOutline`. The button lives beside the pinned strip
+  (not floating over the list, as in the mod), so it never covers a message. Picking a prompt calls the same
+  `jumpToPrompt` lambda as the strip, which sets `pinnedTargetId` and the pin's focus state; there is no second scroll
+  path. The Chat reads oldest to newest, so the list's "newest first" is the mod's order and numbering.
+- **Paced reveal.** `ui/agent/PacedReveal.kt` is the pure part (`nextRevealLength`, `revealStart`); `\s` is matched
+  with JavaScript's own whitespace set so a cut lands where the mod's would. The view model owns the state
+  (`ChatUiState.reveal`: item id, whole text, shown length) and a clock in `viewModelScope` that steps every 60 ms and
+  stops itself when the reply is whole. A reveal starts only when the read is a live, attached, same-session `Ready`
+  refresh, the previous read of this Chat activation was one too (`revealPrimed`), and the screen reports that the
+  reader follows the tail (`onChatReadingTail`). The first step is drawn with the poll's own state, so a new reply never
+  shows an empty frame. The poll builds its state synchronously after its last suspension, so it cannot overwrite a
+  step the clock just took; a poll that brings the same reply continues from `reveal.shown`. `stopChatLoop` (Terminal
+  mode, leaving the screen, ON_STOP), `discardChatReader`, `clearOpenCodeWindow`, an earlier page and Jump to latest
+  finish the reveal and, except the last two, clear `revealPrimed`. The items always hold the whole text: the list draws
+  `reveal.visible` for that one row, and its follow effect is keyed on `reveal.shown` so the growing reply stays in view.
+- **Not ported.** The mod's byte-offset JSONL tail and folder watch (`jsonl-tail.js`) stay out: the app reads by line
+  with `tail -n +N`/`sed` on purpose, for busybox hosts. The mod's screen parser has no counterpart here (the Chat
+  never parses the terminal screen), so its failed-edit rule has nothing to apply to.
+
 ### Codex
 
 `app/src/main/assets/chat/codex-transcript.sh` is one fixed POSIX `sh` body with two positional modes. `locate` scans
