@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,11 +50,15 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -103,6 +108,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -129,7 +136,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.werlang.whistl.R
+import io.github.werlang.whistl.core.chat.ChatFileChange
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatToolAction
+import io.github.werlang.whistl.core.chat.changeTotals
 import io.github.werlang.whistl.core.chat.ChatNoticeKind
 import io.github.werlang.whistl.core.chat.ChatNoticeLevel
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
@@ -232,6 +242,7 @@ fun AgentScreen(
         onRetryChat = viewModel::onRetryChat,
         onLoadEarlierChat = viewModel::onLoadEarlierChat,
         onJumpToLatestChat = viewModel::onJumpToLatestChat,
+        onChatReadingTail = viewModel::onChatReadingTail,
         onAnswerQuestion = viewModel::onAnswerQuestion,
         onCancelQuestion = viewModel::onCancelQuestion,
         onOpenModelPicker = viewModel::onOpenModelPicker,
@@ -278,6 +289,7 @@ fun AgentContent(
     onRetryChat: () -> Unit = {},
     onLoadEarlierChat: () -> Unit = {},
     onJumpToLatestChat: () -> Unit = {},
+    onChatReadingTail: (Boolean) -> Unit = {},
     onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
     onCancelQuestion: (Long) -> Unit = {},
     onOpenModelPicker: () -> Unit = {},
@@ -343,6 +355,7 @@ fun AgentContent(
                     onLoadEarlier = onLoadEarlierChat,
                     onRetry = onRetryChat,
                     onJumpToLatest = onJumpToLatestChat,
+                    onReadingTail = onChatReadingTail,
                     canAnswerQuestions = state.canType,
                     onAnswerQuestion = onAnswerQuestion,
                     onCancelQuestion = onCancelQuestion,
@@ -1342,6 +1355,15 @@ const val AGENT_CHAT_TO_BOTTOM_TAG: String = "agent-chat-to-bottom"
 /** The test tag of the fixed strip that pins a user prompt above the chat list. */
 const val AGENT_CHAT_PINNED_TAG: String = "agent-chat-pinned"
 
+/** The test tag of the button that opens the prompt outline. */
+const val AGENT_CHAT_OUTLINE_TAG: String = "agent-chat-outline"
+
+/** The test tag prefix of one prompt in the outline; the prompt's item id follows it. */
+const val AGENT_CHAT_OUTLINE_ROW_TAG: String = "agent-chat-outline-row-"
+
+/** The test tag of a turn's change summary. */
+const val AGENT_CHAT_CHANGES_TAG: String = "agent-chat-changes"
+
 /** The test tag of the transient "new session" notice. */
 const val AGENT_CHAT_NOTICE_TAG: String = "agent-chat-notice"
 
@@ -1412,9 +1434,12 @@ internal fun ChatTranscript(
     canAnswerQuestions: Boolean = false,
     onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
     onCancelQuestion: (Long) -> Unit = {},
+    onReadingTail: (Boolean) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var followsBottom by remember { mutableStateOf(true) }
+    var outlineOpen by remember { mutableStateOf(false) }
+    val currentOnReadingTail by rememberUpdatedState(onReadingTail)
     // A pin jump parks the viewport at the prompt, which may still show the tail of a short conversation. Following is
     // suspended until a real drag of the list settles at the true end; otherwise the next reply would silently restore it.
     var followSuspended by remember { mutableStateOf(false) }
@@ -1528,7 +1553,8 @@ internal fun ChatTranscript(
     }
     // Follow new messages only while the user is at the bottom. `Int.MAX_VALUE` lands on the end of the last item, so a
     // reply that grows or a tool output that arrives keeps its newest line visible, not only the item's top (V11).
-    LaunchedEffect(total, state.items, state.detached) {
+    // A paced reveal grows the newest reply without changing the items, so each step is followed as well.
+    LaunchedEffect(total, state.items, state.detached, state.reveal?.shown) {
         if (state.items.isNotEmpty() && (followsBottom || followForced) && !state.detached) {
             toBottomJob?.cancel()
             toBottomJob = null
@@ -1558,6 +1584,24 @@ internal fun ChatTranscript(
         }
     }
 
+    // The view model paces the newest reply only while the reader follows the tail; reading above freezes it.
+    val readingTail = followsBottom && !followSuspended && !state.detached
+    LaunchedEffect(readingTail) { currentOnReadingTail(readingTail) }
+
+    // The one way to jump to a prompt: the pinned strip and the prompt outline both park the viewport at that turn and
+    // suspend following until the user drags back to the tail.
+    val jumpToPrompt: (Long) -> Unit = { id ->
+        toBottomJob?.cancel()
+        toBottomJob = null
+        followsBottom = false
+        followSuspended = true
+        userScrolled = false
+        pinnedFocus = true
+        followForced = false
+        anchor = null
+        pinnedTargetId = id
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1566,22 +1610,29 @@ internal fun ChatTranscript(
     ) {
         Column(Modifier.fillMaxSize()) {
             val currentPinned = pinnedUser
+            val outline = remember(state.items, currentPinned?.id) { promptOutline(state.items, currentPinned?.id) }
+            val outlineShown = currentPinned != null && outline.size >= PROMPT_OUTLINE_MIN_PROMPTS
+            LaunchedEffect(outlineShown) { if (!outlineShown) outlineOpen = false }
             if (currentPinned != null) {
-                PinnedUserMessage(
-                    text = currentPinned.text,
-                    onClick = {
-                        toBottomJob?.cancel()
-                        toBottomJob = null
-                        followsBottom = false
-                        followSuspended = true
-                        userScrolled = false
-                        pinnedFocus = true
-                        followForced = false
-                        anchor = null
-                        pinnedTargetId = currentPinned.id
-                    },
+                Row(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    PinnedUserMessage(
+                        text = currentPinned.text,
+                        onClick = { jumpToPrompt(currentPinned.id) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (outlineShown) {
+                        PromptOutlineButton(
+                            outline = outline,
+                            open = outlineOpen,
+                            onOpen = { outlineOpen = it },
+                            onPick = jumpToPrompt,
+                        )
+                    }
+                }
             }
             if (statusRow) {
                 ChatStatusBanner(
@@ -1658,7 +1709,7 @@ internal fun ChatTranscript(
                             },
                         )
                     } else {
-                        ChatItemRow(item)
+                        ChatItemRow(item, revealed = state.reveal?.takeIf { it.itemId == item.id }?.visible)
                     }
                 }
                 if (state.availability == ChatAvailability.Ready && state.items.isEmpty()) {
@@ -1920,9 +1971,13 @@ private fun EarlierRow(state: ChatUiState, onClick: () -> Unit) {
     }
 }
 
-/** One normalized conversation item, in plain text and with a light markdown subset for the assistant (V13). */
+/**
+ * One normalized conversation item, in plain text and with a light markdown subset for the assistant (V13).
+ *
+ * @param revealed the part of an assistant reply the paced reveal shows now, or `null` to show it whole.
+ */
 @Composable
-internal fun ChatItemRow(item: ChatItem) {
+internal fun ChatItemRow(item: ChatItem, revealed: String? = null) {
     when (item) {
         is ChatItem.User -> ChatBubble(
             label = stringResource(R.string.agent_chat_user),
@@ -1931,12 +1986,25 @@ internal fun ChatItemRow(item: ChatItem) {
             images = item.images,
         )
 
-        is ChatItem.Assistant -> ChatBubble(
-            label = stringResource(R.string.agent_chat_assistant),
-            text = item.text,
-            accent = false,
-            markdown = true,
-        )
+        is ChatItem.Assistant -> if (item.changes.isEmpty()) {
+            ChatBubble(
+                label = stringResource(R.string.agent_chat_assistant),
+                text = revealed ?: item.text,
+                accent = false,
+                markdown = true,
+            )
+        } else {
+            // The turn's change summary sits under the reply that closes it, as in the agent-chat mod.
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ChatBubble(
+                    label = stringResource(R.string.agent_chat_assistant),
+                    text = revealed ?: item.text,
+                    accent = false,
+                    markdown = true,
+                )
+                TurnChanges(item.changes)
+            }
+        }
 
         is ChatItem.Thought -> ThoughtRow(item)
         is ChatItem.Tool -> ToolRow(item)
@@ -2206,15 +2274,15 @@ private fun ToolRow(item: ChatItem.Tool) {
     var expanded by remember(item.id) { mutableStateOf(false) }
     val tokens = LocalWhistlTokens.current
     val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
-    val status = when (item.status) {
-        ChatToolStatus.Running -> stringResource(R.string.agent_chat_tool_running)
-        ChatToolStatus.Done -> stringResource(R.string.agent_chat_tool_done)
-        ChatToolStatus.Failed -> stringResource(R.string.agent_chat_tool_failed)
-    }
-    val statusColour = when (item.status) {
-        ChatToolStatus.Running -> tokens.working
-        ChatToolStatus.Done -> tokens.muted
-        ChatToolStatus.Failed -> MaterialTheme.colorScheme.error
+    // The action in its tense says whether the call still runs ("Running 1 command"); only a failure needs a word more.
+    val (labelRes, count) = toolActionLabel(item)
+    val label = pluralStringResource(labelRes, count, count)
+    val labelColour = if (item.status == ChatToolStatus.Running) tokens.working else MaterialTheme.colorScheme.onSurface
+    // A known action already says what the call is; an unknown tool keeps its own name beside its subject.
+    val subject = if (item.action == ChatToolAction.Other && item.title != null) {
+        "${item.name} · ${item.title}" // i18n-ok: harness names joined by a separator, no words of the app
+    } else {
+        item.title ?: item.name
     }
     Column(
         modifier = Modifier
@@ -2237,25 +2305,28 @@ private fun ToolRow(item: ChatItem.Tool) {
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = item.name,
+                    text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    fontFamily = WhistlMono,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = labelColour,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                item.title?.let { title ->
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = WhistlMono,
-                        color = tokens.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = subject,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = WhistlMono,
+                    color = tokens.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(text = status, style = MaterialTheme.typography.labelSmall, color = statusColour)
+            if (item.status == ChatToolStatus.Failed) {
+                Text(
+                    text = stringResource(R.string.agent_chat_tool_failed),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (item.output.isNotEmpty()) {
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -2284,6 +2355,194 @@ private fun ToolRow(item: ChatItem.Tool) {
                         softWrap = false,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Chips the change summary shows before folding the rest into "+N more". */
+private const val CHANGE_CHIPS_MAX: Int = 5
+
+/**
+ * What a turn changed, under its last reply: "Edited 3 files +42 −7" and a chip per file (its basename and its own
+ * counts), the first [CHANGE_CHIPS_MAX] of them. A count of zero is not drawn, so a file named without its text shows
+ * no numbers rather than "+0 −0".
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TurnChanges(changes: List<ChatFileChange>) {
+    val tokens = LocalWhistlTokens.current
+    val totals = changeTotals(changes)
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp)
+            .testTag(AGENT_CHAT_CHANGES_TAG),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = null,
+                tint = tokens.dim,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = pluralStringResource(R.plurals.agent_chat_edited_files, totals.files, totals.files),
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.dim,
+            )
+            ChangeCounts(totals.added, totals.removed)
+        }
+        changes.take(CHANGE_CHIPS_MAX).forEach { change ->
+            FileChangeChip(change, Modifier.align(Alignment.CenterVertically))
+        }
+        val more = changes.size - CHANGE_CHIPS_MAX
+        if (more > 0) {
+            Text(
+                text = pluralStringResource(R.plurals.agent_chat_more_files, more, more),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.dim,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
+    }
+}
+
+/** One changed file: its basename, and its own counts when the edit carried its text. */
+@Composable
+private fun FileChangeChip(change: ChatFileChange, modifier: Modifier = Modifier) {
+    val tokens = LocalWhistlTokens.current
+    val name = change.file.substringAfterLast('/').substringAfterLast('\\')
+    val counted = change.added > 0 || change.removed > 0
+    val description = stringResource(R.string.agent_chat_changes_description, name, change.added, change.removed)
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(tokens.field)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+            .then(if (counted) Modifier.semantics(mergeDescendants = true) { contentDescription = description } else Modifier)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = WhistlMono,
+            color = tokens.dim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp),
+        )
+        ChangeCounts(change.added, change.removed)
+    }
+}
+
+/** "+A −R" in the theme's success and error colours; a zero side is left out. */
+@Composable
+private fun ChangeCounts(added: Int, removed: Int) {
+    if (added <= 0 && removed <= 0) return
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (added > 0) {
+            Text(
+                text = stringResource(R.string.agent_chat_change_added, added),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = WhistlMono,
+                color = LocalWhistlTokens.current.done,
+            )
+        }
+        if (removed > 0) {
+            Text(
+                text = stringResource(R.string.agent_chat_change_removed, removed),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = WhistlMono,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/**
+ * The button beside the pinned strip that lists every loaded prompt, newest first, numbered in reading order, the one the
+ * strip names marked as current. Picking one jumps to it the way the strip does, so the two share one scroll path.
+ */
+@Composable
+private fun PromptOutlineButton(
+    outline: List<PromptOutlineEntry>,
+    open: Boolean,
+    onOpen: (Boolean) -> Unit,
+    onPick: (Long) -> Unit,
+) {
+    val tokens = LocalWhistlTokens.current
+    val accent = MaterialTheme.colorScheme.primary
+    val description = pluralStringResource(R.plurals.agent_chat_outline_open, outline.size, outline.size)
+    val currentLabel = stringResource(R.string.agent_chat_outline_current)
+    Box {
+        Box(
+            modifier = Modifier
+                .size(MinTouchTarget)
+                .clickable(role = Role.Button) { onOpen(!open) }
+                .semantics { contentDescription = description }
+                .testTag(AGENT_CHAT_OUTLINE_TAG),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.size(CHAT_TO_BOTTOM_SIZE),
+                shape = CircleShape,
+                color = tokens.field,
+                border = BorderStroke(1.dp, if (open) accent else MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.List,
+                        contentDescription = null,
+                        tint = if (open) accent else tokens.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { onOpen(false) },
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.agent_chat_outline_title),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+            outline.forEach { entry ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.agent_chat_outline_row, entry.number, entry.label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (entry.current) accent else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (entry.current) FontWeight.SemiBold else null,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = {
+                        onOpen(false)
+                        onPick(entry.id)
+                    },
+                    modifier = Modifier
+                        .then(if (entry.current) Modifier.background(tokens.field) else Modifier)
+                        .semantics {
+                            selected = entry.current
+                            if (entry.current) stateDescription = currentLabel
+                        }
+                        .testTag(AGENT_CHAT_OUTLINE_ROW_TAG + entry.id),
+                )
             }
         }
     }
