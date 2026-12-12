@@ -132,13 +132,17 @@ internal class OpenCodeTranscriptMapper {
                     else -> question
                 }
             }
+            val title = toolTitle(name, input)
+            val (action, changes) = toolFacts(name, input, title)
             return ChatItem.Tool(
                 id = itemId,
                 toolId = part.string("id") ?: state?.string("itemId"),
                 name = name,
-                title = toolTitle(name, input),
+                title = title,
                 output = clip(output),
                 status = status,
+                action = action,
+                changes = changes,
             )
         }
 

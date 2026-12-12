@@ -31,11 +31,18 @@ sealed interface ChatItem {
      *
      * @property text the reply as text; the screen renders its light markdown subset (bold, inline code, fenced code
      *   and list lines).
+     * @property changes what the turn changed, per file in first-seen order, when this is the turn's last reply; empty
+     *   otherwise. Mappers leave it empty; [withTurnChanges] fills it from the turn's edit calls, so the summary sits
+     *   where the turn's answer ends.
      */
     data class Assistant(
         override val id: Long,
         val text: String,
-    ) : ChatItem
+        val changes: List<ChatFileChange> = emptyList(),
+    ) : ChatItem {
+        /** The files the turn changed, in first-seen order: the chips under the reply. */
+        val changedFiles: List<String> get() = changes.map { it.file }
+    }
 
     /**
      * The assistant's thinking. It is public transcript content but is collapsed by default in the UI.
@@ -55,6 +62,10 @@ sealed interface ChatItem {
      * @property title a short, human-readable subject, for example the command or the file.
      * @property output the result text, bounded.
      * @property status whether the call is still running, finished, or failed.
+     * @property action what the call does. A mapper with the call's input passes [toolFacts]; the default classifies by
+     *   [name] and [title] alone, which is all a text-only mapper knows.
+     * @property changes for an edit, what it changed per file, read from its input when the mapper had one; files it
+     *   named without their text count +0 −0. It is recorded whatever the [status]: a failed edit is left out per turn.
      */
     data class Tool(
         override val id: Long,
@@ -63,7 +74,12 @@ sealed interface ChatItem {
         val title: String?,
         val output: String,
         val status: ChatToolStatus,
-    ) : ChatItem
+        val action: ChatToolAction = classifyTool(name, title = title).action,
+        val changes: List<ChatFileChange> = emptyList(),
+    ) : ChatItem {
+        /** The files this call changed: the chips it adds to its turn's summary unless it failed. */
+        val changedFiles: List<String> get() = changes.map { it.file }
+    }
 
     /**
      * A tool asking the person for input. The result updates this item in place, preserving its call-site id.
@@ -95,6 +111,46 @@ sealed interface ChatItem {
         val kind: ChatNoticeKind,
         val detail: String? = null,
     ) : ChatItem
+}
+
+/**
+ * The window with each turn's change summary on its last reply. A turn runs from one prompt to the next; its edits that
+ * did not fail are merged per file and attached to the last [ChatItem.Assistant] of the turn, as the agent-chat mod does,
+ * so the summary reads under the answer that closes the work. A turn without a reply yet shows none, and any other reply
+ * carries none, so a summary moves to the newest reply as the turn goes on. Item ids are untouched.
+ *
+ * @param items the window as a reader produced it.
+ * @return the same items, with [ChatItem.Assistant.changes] set on each turn's last reply.
+ */
+fun withTurnChanges(items: List<ChatItem>): List<ChatItem> {
+    val out = items.toMutableList()
+    var turnTools = mutableListOf<ChatItem.Tool>()
+    var lastReply = -1
+    fun finishTurn() {
+        if (lastReply >= 0) {
+            val reply = out[lastReply] as ChatItem.Assistant
+            val changes = summarizeChanges(turnTools)
+            if (reply.changes != changes) out[lastReply] = reply.copy(changes = changes)
+        }
+        turnTools = mutableListOf()
+        lastReply = -1
+    }
+    items.forEachIndexed { index, item ->
+        when (item) {
+            is ChatItem.User -> finishTurn()
+            is ChatItem.Tool -> turnTools += item
+            is ChatItem.Assistant -> {
+                // An earlier reply of the turn loses a summary a previous window gave it.
+                if (lastReply >= 0 && (out[lastReply] as ChatItem.Assistant).changes.isNotEmpty()) {
+                    out[lastReply] = (out[lastReply] as ChatItem.Assistant).copy(changes = emptyList())
+                }
+                lastReply = index
+            }
+            else -> Unit
+        }
+    }
+    finishTurn()
+    return out
 }
 
 /** Whether the transcript is still waiting for input, has an answer, or ended the request. */

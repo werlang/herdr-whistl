@@ -136,14 +136,20 @@ internal class AntigravityTranscriptMapper {
             val input = parseArguments(arguments)
             val callId = call.string("id")?.takeIf { it.isNotBlank() }
             val itemId = id(offset, partIndex++)
-            val tool = transcriptQuestion(itemId, name, input) ?: ChatItem.Tool(
-                id = itemId,
-                toolId = callId,
-                name = name,
-                title = toolTitle(name, input),
-                output = "",
-                status = ChatToolStatus.Running,
-            )
+            val tool = transcriptQuestion(itemId, name, input) ?: run {
+                val title = toolTitle(name, input)
+                val (action, changes) = toolFacts(name, input, title)
+                ChatItem.Tool(
+                    id = itemId,
+                    toolId = callId,
+                    name = name,
+                    title = title,
+                    output = "",
+                    status = ChatToolStatus.Running,
+                    action = action,
+                    changes = changes,
+                )
+            }
             if (!add(tool)) return
             if (callId != null) {
                 toolsById[callId] = items.lastIndex

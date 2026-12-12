@@ -204,14 +204,22 @@ internal class CodexTranscriptMapper {
             val question = transcriptQuestion(itemId, name, input)
             val tool = if (question != null) {
                 if (failed) question.finish(failed = true) else question
-            } else ChatItem.Tool(
-                id = itemId,
-                toolId = callId,
-                name = name,
-                title = toolTitle(name, input, raw),
-                output = "",
-                status = if (payload.string("status")?.lowercase() in FAILED_STATUSES) ChatToolStatus.Failed else ChatToolStatus.Running,
-            )
+            } else {
+                val title = toolTitle(name, input, raw)
+                // A patch call's FileChange event carries the same edit; counting both would double it, so the lines
+                // come from the event alone, as in the agent-chat mod (which reads only the events).
+                val (action, changes) = toolFacts(name, input, title)
+                ChatItem.Tool(
+                    id = itemId,
+                    toolId = callId,
+                    name = name,
+                    title = title,
+                    output = "",
+                    status = if (payload.string("status")?.lowercase() in FAILED_STATUSES) ChatToolStatus.Failed else ChatToolStatus.Running,
+                    action = action,
+                    changes = if (action == ChatToolAction.Edit) emptyList() else changes,
+                )
+            }
             if (add(tool)) tools[callId] = items.lastIndex
         }
 
@@ -252,17 +260,23 @@ internal class CodexTranscriptMapper {
         }
 
         private fun fileChangeTool(item: JsonObject): ChatItem.Tool {
-            val paths = (item["changes"] as? JsonArray)?.mapNotNull { change ->
-                (change as? JsonObject)?.string("path")
-            }.orEmpty()
+            val changes = codexFileChanges(item["changes"])
+            val paths = changes.mapNotNull { (it as? JsonObject)?.string("path") }
             val title = paths.firstOrNull()?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            // The diffs stay in the input only long enough to count lines per file.
+            val input = JsonObject(mapOf("paths" to JsonArray(paths.map { JsonPrimitive(it) }), "changes" to changes))
+            val (action, counted) = toolFacts("apply_patch", input, title)
+            // A failed or declined patch changed nothing, so its turn summary leaves it out.
+            val failed = item.string("status")?.lowercase().let { it in FAILED_STATUSES || it == "declined" }
             return ChatItem.Tool(
                 id = 0L,
                 toolId = item.string("id"),
                 name = "apply_patch",
                 title = title,
                 output = clip(outputText(item["diff"] ?: item["output"])),
-                status = ChatToolStatus.Done,
+                status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Done,
+                action = action,
+                changes = counted,
             )
         }
 
@@ -270,13 +284,17 @@ internal class CodexTranscriptMapper {
             val name = item.string("tool") ?: item.string("name") ?: "mcp"
             val input = item["arguments"] as? JsonObject
             val failed = item["error"] != null && item["error"] !is JsonNull
+            val title = toolTitle(name, input, null)
+            val (action, changes) = toolFacts(name, input, title)
             return ChatItem.Tool(
                 id = 0L,
                 toolId = item.string("id"),
                 name = name,
-                title = toolTitle(name, input, null),
+                title = title,
                 output = clip(if (failed) outputText(item["error"]) else outputText(item["result"])),
                 status = if (failed) ChatToolStatus.Failed else ChatToolStatus.Done,
+                action = action,
+                changes = changes,
             )
         }
 

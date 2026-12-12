@@ -231,14 +231,20 @@ internal class ClaudeTranscriptMapper {
                         val name = obj.string("name") ?: return@forEachIndexed
                         val input = obj["input"] as? JsonObject
                         val itemId = id(offset, partIndex)
-                        val tool = transcriptQuestion(itemId, name, input) ?: ChatItem.Tool(
-                            id = itemId,
-                            toolId = toolId,
-                            name = name,
-                            title = toolTitle(name, input),
-                            output = "",
-                            status = ChatToolStatus.Running,
-                        )
+                        val tool = transcriptQuestion(itemId, name, input) ?: run {
+                            val title = toolTitle(name, input)
+                            val (action, changes) = toolFacts(name, input, title)
+                            ChatItem.Tool(
+                                id = itemId,
+                                toolId = toolId,
+                                name = name,
+                                title = title,
+                                output = "",
+                                status = ChatToolStatus.Running,
+                                action = action,
+                                changes = changes,
+                            )
+                        }
                         if (add(tool) && toolId != null) toolItems[toolId] = items.lastIndex
                     }
                 }
