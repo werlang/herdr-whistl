@@ -33,19 +33,25 @@ enum class ModelNote {
 }
 
 /**
- * One curated model choice.
+ * One model choice.
  *
  * @property id the value sent after the harness's model command. It is never interpolated into a shell command.
  * @property label the product name shown on the row and on the chip.
  * @property note a short description, or `null` when the name says enough.
  * @property aliases extra names a harness footer may print for the same model.
+ * @property provider the provider metadata, when the harness supplies it.
  */
 data class ModelOption(
     val id: String,
     val label: String,
     val note: ModelNote? = null,
     val aliases: List<String> = emptyList(),
+    val provider: ModelProvider? = null,
 )
+
+data class ModelProvider(val id: String, val label: String)
+
+data class ModelGroup(val provider: ModelProvider?, val models: List<ModelOption>)
 
 /**
  * One effort variant of a model family (Antigravity: `gemini-4-neon-low`, …).
@@ -75,11 +81,11 @@ data class ModelFamily(
  * unrecognised program) gets no model chip at all.
  *
  * @property id the catalog's stable harness identity.
- * @property harnessName the product name shown in the sheet header.
+ * @property harnessName the product name used by the native picker action.
  * @property models the curated choices, in display order.
  * @property families the model families whose ids carry an effort level.
  * @property efforts the effort levels the harness accepts.
- * @property supportsCustomId whether the sheet offers "Other model…".
+ * @property supportsCustomId whether the popover offers "Other model…".
  * @property modelCommand the command prefix for a model id, without the id.
  * @property effortCommand the command prefix for an effort level, or `null` when effort is part of the model id.
  * @property nativePickerCommand the command that opens the harness's own picker.
@@ -100,6 +106,19 @@ data class ModelCatalog(
 
     /** Whether the model list has effort families. */
     val supportsFamilies: Boolean get() = families.isNotEmpty()
+
+    /** The current provider comes first, even if its active model has fallen out of the catalog. */
+    fun modelGroups(currentId: String?): List<ModelGroup> {
+        val currentProvider = currentId?.let { optionFor(it)?.provider?.id ?: it.substringBefore('/', "") }
+        return models.groupBy { it.provider?.id }.values.map { entries ->
+            val provider = entries.first().provider
+            ModelGroup(provider, if (provider == null) entries else entries.sortedBy { it.label.lowercase() })
+        }.sortedWith(
+            compareBy<ModelGroup> { it.provider == null }
+                .thenBy { it.provider?.id != currentProvider }
+                .thenBy { it.provider?.label?.lowercase() },
+        )
+    }
 
     /**
      * The family whose base id is [id], or `null`.
@@ -148,7 +167,7 @@ data class ModelCatalog(
 
     companion object {
         /** Above this many curated rows the picker shows its search field. */
-        const val SEARCH_THRESHOLD: Int = 8
+        const val SEARCH_THRESHOLD: Int = 6
 
         /** The effort a family uses when the user has not chosen one. */
         const val DEFAULT_EFFORT: String = "medium"

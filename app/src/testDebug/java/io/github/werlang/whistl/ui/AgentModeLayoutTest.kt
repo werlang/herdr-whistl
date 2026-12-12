@@ -29,8 +29,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.WindowInsets as TestWindowInsets
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -38,6 +41,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -51,13 +56,22 @@ import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.FontSize
 import io.github.werlang.whistl.data.TerminalReach
 import io.github.werlang.whistl.domain.AgentStatus
+import io.github.werlang.whistl.domain.DetectedModel
+import io.github.werlang.whistl.domain.ModelSwitcher
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.TerminalFrame
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_HEADER_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_INPUT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_CHIP_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_OTHER_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_POPOVER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_OUTPUT_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_SCREEN_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_SEND_TAG
 import io.github.werlang.whistl.ui.agent.AgentContent
+import io.github.werlang.whistl.ui.agent.AgentModelUiState
 import io.github.werlang.whistl.ui.agent.AgentStatusLabel
 import io.github.werlang.whistl.ui.agent.AgentUiState
 import io.github.werlang.whistl.ui.agent.AgentViewMode
@@ -423,13 +437,126 @@ class AgentModeLayoutTest : ScreenHarness() {
         )
     }
 
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun terminalModelPickerUsesTheExistingInputRow() = measureModelPicker(AgentViewMode.Terminal)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun chatModelPickerUsesTheExistingInputRow() = measureModelPicker(AgentViewMode.Chat)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h570dp-xxhdpi")
+    fun theCompactPickerFitsAboveTheComposerEvenWithTheIme() = measureModelPicker(AgentViewMode.Chat, compact = true)
+
+    private fun measureModelPicker(mode: AgentViewMode, compact: Boolean = false) {
+        val state = measuredState().copy(mode = mode)
+        val catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" }
+        val model = AgentModelUiState(
+            catalog = catalog,
+            detected = DetectedModel("sonnet", "Claude Sonnet"),
+            canSwitch = true,
+            effort = "medium",
+        )
+        val paneTag = if (mode == AgentViewMode.Terminal) AGENT_OUTPUT_TAG else AGENT_CHAT_TAG
+        val resizes = CopyOnWriteArrayList<Resize>()
+        var modelState by mutableStateOf(AgentModelUiState())
+        var imeInsets by mutableStateOf(noImeInsets())
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(density = SHOT_DENSITY, fontScale = 1f)) {
+                WhistlTheme(darkTheme = true) {
+                    DeviceConfigurationOverride(DeviceConfigurationOverride.TestWindowInsets(imeInsets)) {
+                        Box(Modifier.fillMaxSize().imePadding()) {
+                            AgentContent(
+                                state = state.copy(model = modelState),
+                                onBack = {},
+                                onKey = {},
+                                onInputChange = {},
+                                onSend = {},
+                                onSendKeys = {},
+                                onOpenMenu = {},
+                                onCloseMenu = {},
+                                onInterrupt = {},
+                                onAskClose = {},
+                                onCancelClose = {},
+                                onConfirmClose = {},
+                                onPaneSize = { cols, rows -> resizes += Resize(cols, rows) },
+                                onOpenModelPicker = { modelState = modelState.copy(pickerOpen = true) },
+                                onCloseModelPicker = { modelState = modelState.copy(pickerOpen = false) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        fun measure(phase: String): Pair<Panel, Resize?> {
+            composeRule.waitForIdle()
+            composeRule.mainClock.advanceTimeBy(RESIZE_SETTLE_MS + 100L)
+            composeRule.waitForIdle()
+            val viewport = panel(paneTag)
+            val resize = resizes.lastOrNull()
+            val reported = resize?.let { "${it.cols}x${it.rows}" } ?: "none"
+            println("AgentModelLayout mode=$mode compact=$compact phase=$phase panel=${viewport.heightDp}dp resize=$reported")
+            return viewport to resize
+        }
+
+        fun bounds(tag: String) = composeRule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val trigger = composeRule.onNodeWithTag(AGENT_MODEL_CHIP_TAG)
+        val popover = composeRule.onNodeWithTag(AGENT_MODEL_POPOVER_TAG)
+        listOf(false, true).forEach { ime ->
+            composeRule.runOnIdle {
+                imeInsets = if (ime) keyboardInsets(IME_BOTTOM) else noImeInsets()
+                modelState = AgentModelUiState()
+            }
+            val scale = if (ime) "85%-IME" else "100%"
+            val withoutChip = measure("$scale without-chip")
+            composeRule.runOnIdle { modelState = model }
+            assertEquals(withoutChip, measure("$scale with-chip"))
+            val input = bounds(AGENT_INPUT_TAG)
+            val chip = bounds(AGENT_MODEL_CHIP_TAG)
+            val send = bounds(AGENT_SEND_TAG)
+            assertEquals(input.center.y, chip.center.y, 0.5f)
+            assertEquals(send.center.y, chip.center.y, 0.5f)
+            assertTrue(input.right <= chip.left && chip.right <= send.left)
+            trigger.assertHeightIsAtLeast(MinTouchTarget).assertWidthIsAtLeast(MinTouchTarget)
+            val effort = RuntimeEnvironment.getApplication().getString(R.string.agent_model_effort_medium)
+            val app = RuntimeEnvironment.getApplication()
+            val modelAndEffort = app.getString(R.string.agent_model_chip_with_effort, "Claude Sonnet", effort)
+            trigger.assertContentDescriptionContains(app.getString(R.string.agent_model_chip_description, modelAndEffort))
+            if (compact) composeRule.onNodeWithText("Claude Sonnet").assertDoesNotExist()
+            else composeRule.onNodeWithText("Claude Sonnet").assertExists()
+
+            val resizeCount = resizes.size
+            trigger.performTouchInput { click() }
+            popover.assertExists()
+            assertEquals(withoutChip, measure("$scale with-open-popover"))
+            assertEquals(resizeCount, resizes.size)
+            if (mode == AgentViewMode.Chat) assertTrue(resizes.isEmpty())
+            val menu = bounds(AGENT_MODEL_POPOVER_TAG)
+            val screen = bounds(AGENT_SCREEN_TAG)
+            assertTrue(menu.height > 0 && menu.height <= 420 * SHOT_DENSITY)
+            assertTrue(menu.bottom < input.top && menu.top >= screen.top)
+            assertTrue(menu.left >= screen.left && menu.right <= screen.right)
+            assertEquals(chip.right, menu.right, 0.5f)
+            if (compact && ime) composeRule.onNodeWithTag(AGENT_MODEL_OTHER_TAG).performScrollTo().assertIsDisplayed()
+
+            trigger.performTouchInput { click() }
+            popover.assertDoesNotExist()
+            trigger.performTouchInput { click() }
+            popover.assertExists()
+            composeRule.onNodeWithTag(AGENT_INPUT_TAG).performTouchInput { click() }
+            popover.assertDoesNotExist()
+        }
+    }
+
     /**
      * The terminal pane as the semantics tree reports it. The tag sits on the same viewport node that onSizeChanged
      * feeds, before the scroll and the padding, so [androidx.compose.ui.semantics.SemanticsNode.boundsInRoot] is the
      * rectangle the core is told about, not the taller content inside the scroll.
      */
-    private fun panel(): Panel {
-        val node = composeRule.onNodeWithTag(AGENT_OUTPUT_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    private fun panel(tag: String = AGENT_OUTPUT_TAG): Panel {
+        val node = composeRule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
         val bounds = node.boundsInRoot
         return Panel(
             topDp = bounds.top / SHOT_DENSITY,

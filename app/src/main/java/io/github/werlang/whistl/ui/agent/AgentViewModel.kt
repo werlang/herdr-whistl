@@ -157,11 +157,11 @@ sealed interface ModelFlash {
  * @property chosen the model selected locally, kept when the footer cannot confirm it.
  * @property phase the switch state machine.
  * @property canSwitch whether a new command may be sent now.
- * @property sheetOpen whether the picker sheet is open.
+ * @property pickerOpen whether the popover is open.
  * @property search the search field's text.
  * @property customOpen whether "Other model…" is expanded.
  * @property customId the custom model id being typed.
- * @property effort the effort selected in the sheet.
+ * @property effort the effort selected in the popover.
  * @property flash the short status-bar message, or `null`.
  */
 data class AgentModelUiState(
@@ -170,7 +170,7 @@ data class AgentModelUiState(
     val chosen: DetectedModel? = null,
     val phase: ModelSwitchPhase = ModelSwitchPhase.Idle,
     val canSwitch: Boolean = false,
-    val sheetOpen: Boolean = false,
+    val pickerOpen: Boolean = false,
     val search: String = "",
     val customOpen: Boolean = false,
     val customId: String = "",
@@ -285,7 +285,7 @@ private data class Interaction(
     val answeringQuestions: Set<Long> = emptySet(),
     /** The model switcher's catalog for the terminal's harness, or `null` when the chip is hidden. */
     val modelCatalog: ModelCatalog? = null,
-    val modelSheetOpen: Boolean = false,
+    val modelPickerOpen: Boolean = false,
     val modelSearch: String = "",
     val modelCustomOpen: Boolean = false,
     val modelCustomId: String = "",
@@ -1010,7 +1010,7 @@ class AgentViewModel(
 
     /** Opens the overflow menu. */
     fun onOpenMenu() {
-        interaction.value = interaction.value.copy(menuOpen = true)
+        interaction.update { it.copy(menuOpen = true, modelPickerOpen = false, modelCustomOpen = false) }
     }
 
     /**
@@ -1025,7 +1025,13 @@ class AgentViewModel(
     fun onStartRename() {
         val current = interaction.value
         val draft = current.renameDraft.ifBlank { state.value.name }
-        interaction.value = current.copy(renaming = true, renameDraft = draft, menuOpen = true)
+        interaction.value = current.copy(
+            renaming = true,
+            renameDraft = draft,
+            menuOpen = true,
+            modelPickerOpen = false,
+            modelCustomOpen = false,
+        )
     }
 
     /** @param text what the user typed as the new name. */
@@ -1106,7 +1112,7 @@ class AgentViewModel(
     }
 
     /**
-     * Opens the model sheet for the terminal's harness. A plain shell has no catalog, so there is nothing to open.
+     * Opens the model popover for the terminal's harness. A plain shell has no catalog, so there is nothing to open.
      */
     fun onOpenModelPicker() {
         val current = state.value
@@ -1117,8 +1123,10 @@ class AgentViewModel(
             ?: defaultEffort(catalog)
         interaction.update {
             it.copy(
-                modelSheetOpen = true,
+                modelPickerOpen = true,
                 menuOpen = false,
+                confirmingClose = false,
+                renaming = false,
                 modelSearch = "",
                 modelCustomOpen = false,
                 modelCustomId = "",
@@ -1127,9 +1135,9 @@ class AgentViewModel(
         }
     }
 
-    /** Closes the model sheet without changing anything. */
+    /** Closes the model popover without changing anything. */
     fun onCloseModelPicker() {
-        interaction.update { it.copy(modelSheetOpen = false, modelCustomOpen = false) }
+        interaction.update { it.copy(modelPickerOpen = false, modelCustomOpen = false) }
     }
 
     /** @param text what the user typed into the model search field. */
@@ -1149,7 +1157,7 @@ class AgentViewModel(
 
     /**
      * Selects a curated model row. One command goes out: `/model <id>` or, for an effort family, the variant id
-     * that carries the selected effort. The sheet closes with the pending chip (SPEC §2.5).
+     * that carries the selected effort. The popover closes with the pending chip (SPEC §2.5).
      *
      * @param modelId the base id of the row.
      */
@@ -1199,7 +1207,7 @@ class AgentViewModel(
     }
 
     /**
-     * Sends the custom model id from the sheet. An id the sanitizer refuses is not sent.
+     * Sends the custom model id from the popover. An id the sanitizer refuses is not sent.
      */
     fun onSubmitCustomModel() {
         val current = state.value
@@ -1265,7 +1273,7 @@ class AgentViewModel(
                 own.copy(
                     modelPhase = pending,
                     modelBaseline = baseline,
-                    modelSheetOpen = false,
+                    modelPickerOpen = false,
                     modelCustomOpen = false,
                     modelFlash = null,
                     refusal = null,
@@ -1320,6 +1328,7 @@ class AgentViewModel(
                         if (it.modelPhase == pending) {
                             it.copy(
                                 modelPhase = ModelSwitchPhase.Failed(targetLabel, failure),
+                                modelEffort = previous.modelEffort,
                                 refusal = outcome.notice(),
                                 modelBaseline = null,
                             )
@@ -1403,7 +1412,7 @@ class AgentViewModel(
                     chosenModel = null,
                     modelPhase = ModelSwitchPhase.Idle,
                     modelBaseline = null,
-                    modelSheetOpen = false,
+                    modelPickerOpen = false,
                     modelCustomOpen = false,
                     modelFlash = null,
                 )
@@ -1421,7 +1430,7 @@ class AgentViewModel(
                 chosenModel = null,
                 modelPhase = ModelSwitchPhase.Idle,
                 modelBaseline = null,
-                modelSheetOpen = false,
+                modelPickerOpen = false,
                 modelSearch = "",
                 modelCustomOpen = false,
                 modelCustomId = "",
@@ -2033,7 +2042,7 @@ class AgentViewModel(
                 phase = own.modelPhase,
                 canSwitch = catalog != null && derived == null && output.reach == TerminalReach.Connected &&
                     live && !blockedSwitch,
-                sheetOpen = own.modelSheetOpen,
+                pickerOpen = own.modelPickerOpen,
                 search = own.modelSearch,
                 customOpen = own.modelCustomOpen,
                 customId = own.modelCustomId,

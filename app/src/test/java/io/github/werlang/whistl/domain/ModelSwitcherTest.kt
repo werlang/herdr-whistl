@@ -46,6 +46,32 @@ class ModelSwitcherTest {
     private fun frame(text: String): TerminalFrame = TerminalFrame.plain(text)
 
     @Test
+    fun openCodeGroupsByReportedProviderWithTheActiveProviderFirst() {
+        val openCode = ModelSwitcher.catalogFor(terminal(argv = listOf("opencode")))!!
+        val alpha = ModelProvider("a", "Alpha")
+        val middle = ModelProvider("m", "Middle")
+        val last = ModelProvider("z", "Zeta")
+        val catalog = openCode.copy(
+            models = listOf(
+                ModelOption("m/model", "Model", provider = middle),
+                ModelOption("z/second", "Second", provider = last),
+                ModelOption("a/model", "Model", provider = alpha),
+                ModelOption("z/first", "First", provider = last),
+                ModelOption("unassigned", "Unassigned"),
+            ),
+        )
+
+        val groups = catalog.modelGroups("z/unlisted")
+        assertEquals(listOf(last, alpha, middle, null), groups.map { it.provider })
+        assertEquals(listOf("z/first", "z/second"), groups.first().models.map { it.id })
+        assertEquals(listOf(alpha, middle, last, null), catalog.modelGroups(null).map { it.provider })
+        assertEquals(middle, catalog.modelGroups("m/model").first().provider)
+
+        val flat = catalog.copy(models = catalog.models.map { it.copy(provider = null) })
+        assertEquals(listOf(ModelGroup(null, flat.models)), flat.modelGroups("z/first"))
+    }
+
+    @Test
     fun claudeCatalogBuildsItsModelAndEffortCommands() {
         val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
         assertEquals("Claude Code", catalog.harnessName)
@@ -187,8 +213,7 @@ class ModelSwitcherTest {
 
     @Test
     fun searchStartsAboveTheCatalogThreshold() {
-        assertEquals(8, ModelCatalog.SEARCH_THRESHOLD)
-        assertTrue(ModelSwitcher.catalogs.all { it.models.size <= ModelCatalog.SEARCH_THRESHOLD })
+        assertEquals(6, ModelCatalog.SEARCH_THRESHOLD)
     }
 
     @Test

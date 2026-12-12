@@ -25,6 +25,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Model selection stays in the composer.** The model and effort chip sits beside Send in Chat and Terminal.
+  Its anchored popover shows catalog notes and current selections, with search for catalogs above six models.
+  Opening it leaves the conversation at its existing height.
 - **Tool rows say what the call did.** "Ran 1 command", "Changed 2 files", "Searched code 1 time", in the present tense
   while the call runs, instead of the raw tool name and a running/done word.
 
