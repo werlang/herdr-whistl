@@ -1,6 +1,5 @@
 package io.github.werlang.whistl.ui
 
-import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
@@ -35,9 +35,9 @@ import io.github.werlang.whistl.ui.agent.AGENT_MODEL_NATIVE_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_OTHER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_SEARCH_CLEAR_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_SEARCH_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODEL_SHEET_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_POPOVER_TAG
 import io.github.werlang.whistl.ui.agent.AgentModelUiState
-import io.github.werlang.whistl.ui.agent.ModelPickerSheet
+import io.github.werlang.whistl.ui.agent.ModelPickerPopover
 import io.github.werlang.whistl.ui.agent.modelEffortTag
 import io.github.werlang.whistl.ui.agent.modelOptionTag
 import io.github.werlang.whistl.ui.components.MinTouchTarget
@@ -58,9 +58,9 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Visual evidence for the model picker in both themes, both locales and the 1.3× font scale (SPEC §2.5).
  *
- * The test renders the real [ModelPickerSheet] over [WhistlTheme], checks its localized labels and every 48 dp
+ * The test renders the real [ModelPickerPopover] over [WhistlTheme], checks its localized labels and every 48 dp
  * target, and writes a PNG per variant under `app/build/outputs/model-picker-previews/`. The final test compares
- * the recorded frames, so a dark sheet cannot silently render like the light one or an English sheet like the
+ * the recorded frames, so a dark popover cannot silently render like the light one or an English popover like the
  * Portuguese one. The class name deliberately avoids "ScreenshotTest": these are build evidence, not goldens.
  */
 @OptIn(ExperimentalTestApi::class, ExperimentalRoborazziApi::class)
@@ -72,40 +72,30 @@ class ModelPickerVisualTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    /** A Claude Code sheet with Sonnet marked current, the same content in every rendering. */
+    /** A Claude Code popover with Sonnet marked current, the same content in every rendering. */
     private fun claudeModel(): AgentModelUiState = AgentModelUiState(
         catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" },
         detected = DetectedModel("sonnet", "Claude Sonnet"),
         phase = ModelSwitchPhase.Confirmed(DetectedModel("sonnet", "Claude Sonnet")),
         canSwitch = true,
-        sheetOpen = true,
+        pickerOpen = true,
         effort = "medium",
     )
 
-    /** The nine-row catalog that makes the search field appear. */
+    /** The seven-row catalog just above the search threshold. */
     private fun largeCatalog(): ModelCatalog = ModelCatalog(
         id = "test-agent",
         harnessName = "Test Agent",
-        models = (1..9).map { ModelOption("model-$it", "Model $it") },
+        models = (1..7).map { ModelOption("model-$it", "Model $it") },
         supportsCustomId = true,
     )
 
     private fun show(model: AgentModelUiState, dark: Boolean, fontScale: Float = 1f) {
-        if (fontScale != 1f) {
-            // ModalBottomSheet composes in a dialog window of its own. LocalDensity reaches the caller's composition but
-            // not necessarily that window, so the same scale is applied to the activity resources the dialog is built from.
-            val resources = composeRule.activity.resources
-            val configuration = Configuration(resources.configuration)
-            configuration.fontScale = fontScale
-            @Suppress("DEPRECATION")
-            resources.updateConfiguration(configuration, resources.displayMetrics)
-        }
         composeRule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density = SHOT_DENSITY, fontScale = fontScale)) {
                 WhistlTheme(darkTheme = dark) {
-                    ModelPickerSheet(
+                    ModelPickerPopover(
                         model = model,
-                        onDismiss = {},
                         onSelectModel = {},
                         onSelectEffort = {},
                         onSearch = {},
@@ -117,14 +107,14 @@ class ModelPickerVisualTest {
                 }
             }
         }
-        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_SHEET_TAG), timeoutMillis = 5_000)
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_POPOVER_TAG), timeoutMillis = 5_000)
         composeRule.waitForIdle()
     }
 
-    private fun assertLocalizedClaudeSheet() {
+    private fun assertLocalizedClaudePopover() {
         val app = RuntimeEnvironment.getApplication()
-        composeRule.onNodeWithText(app.getString(R.string.agent_model_title)).assertExists()
-        composeRule.onNodeWithText("Claude Code").assertExists()
+        composeRule.onNodeWithTag(modelOptionTag("sonnet")).assertIsSelected()
+        composeRule.onNodeWithTag(modelEffortTag("medium")).assertIsSelected()
         composeRule.onNodeWithText(app.getString(R.string.agent_model_note_balanced)).assertExists()
         composeRule.onNodeWithText(app.getString(R.string.agent_model_effort_medium)).assertExists()
         composeRule.onNodeWithText(app.getString(R.string.agent_model_other)).assertExists()
@@ -153,13 +143,13 @@ class ModelPickerVisualTest {
 
     private fun capture(name: String, dark: Boolean, fontScale: Float) {
         show(claudeModel(), dark = dark, fontScale = fontScale)
-        assertLocalizedClaudeSheet()
+        assertLocalizedClaudePopover()
         assertAllTargets()
 
         val directory = File(Fixtures.repoRoot(), "app/build/outputs/model-picker-previews")
         check(directory.isDirectory || directory.mkdirs()) { "cannot create ${directory.absolutePath}" }
         val file = File(directory, "$name.png")
-        composeRule.onNodeWithTag(AGENT_MODEL_SHEET_TAG, useUnmergedTree = true)
+        composeRule.onNodeWithTag(AGENT_MODEL_POPOVER_TAG, useUnmergedTree = true)
             .captureRoboImage(file, RoborazziOptions(RoborazziTaskType.Record))
         val bytes = file.readBytes()
         assertTrue("$name: the evidence PNG is empty", bytes.size > 4 * 1024)
@@ -212,19 +202,19 @@ class ModelPickerVisualTest {
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
     fun b1TheSearchAppearsOnlyAboveTheThreshold() {
         val catalog = largeCatalog()
+        var models by mutableStateOf(catalog.models.take(6))
         composeRule.setContent {
             var query by remember { mutableStateOf("") }
             WhistlTheme(darkTheme = true) {
-                ModelPickerSheet(
+                ModelPickerPopover(
                     model = AgentModelUiState(
-                        catalog = catalog,
+                        catalog = catalog.copy(models = models),
                         detected = DetectedModel("model-3", "Model 3"),
                         phase = ModelSwitchPhase.Confirmed(DetectedModel("model-3", "Model 3")),
                         canSwitch = true,
-                        sheetOpen = true,
+                        pickerOpen = true,
                         search = query,
                     ),
-                    onDismiss = {},
                     onSelectModel = {},
                     onSelectEffort = {},
                     onSearch = { query = it },
@@ -235,13 +225,19 @@ class ModelPickerVisualTest {
                 )
             }
         }
-        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_SHEET_TAG), timeoutMillis = 5_000)
-        composeRule.waitForIdle()
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_POPOVER_TAG), timeoutMillis = 5_000)
+        composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG).assertDoesNotExist()
+        models.forEach { composeRule.onNodeWithTag(modelOptionTag(it.id)).assertExists() }
+        composeRule.runOnIdle { models = catalog.models }
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG, useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG, useUnmergedTree = true).performTextInput("5")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Model 5").assertExists()
         composeRule.onNodeWithText("Model 1").assertDoesNotExist()
+        composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG, useUnmergedTree = true).performTextInput("xyz")
+        composeRule.onNodeWithText(
+            RuntimeEnvironment.getApplication().getString(R.string.agent_model_search_empty, "5xyz"),
+        ).assertExists()
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_CLEAR_TAG, useUnmergedTree = true)
             .assertHeightIsAtLeast(MinTouchTarget)
             .assertWidthIsAtLeast(MinTouchTarget)
@@ -256,7 +252,7 @@ class ModelPickerVisualTest {
         show(claudeModel(), dark = true)
         val density = SHOT_DENSITY
         val nodes = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
-        assertTrue("no clickable node found in the model sheet", nodes.isNotEmpty())
+        assertTrue("no clickable node found in the model popover", nodes.isNotEmpty())
         nodes.forEachIndexed { index, node ->
             val width = node.size.width / density
             val height = node.size.height / density

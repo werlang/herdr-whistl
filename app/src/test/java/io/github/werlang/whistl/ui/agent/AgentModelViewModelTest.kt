@@ -85,7 +85,7 @@ class AgentModelViewModelTest {
 
         vm.onOpenModelPicker()
         runCurrent()
-        assertTrue(vm.state.value.model.sheetOpen)
+        assertTrue(vm.state.value.model.pickerOpen)
 
         vm.onSelectModel("opus")
         runCurrent()
@@ -98,7 +98,7 @@ class AgentModelViewModelTest {
         assertEquals("opus", pending.targetId)
         assertEquals("Claude Opus", pending.targetLabel)
         assertEquals(ModelSwitchKind.Model, pending.kind)
-        assertFalse(vm.state.value.model.sheetOpen)
+        assertFalse(vm.state.value.model.pickerOpen)
     }
 
     @Test
@@ -253,7 +253,7 @@ class AgentModelViewModelTest {
     }
 
     @Test
-    fun openingTheModelPickerClosesTheActionSheet() = runTest {
+    fun theModelPickerAndActionSheetAreMutuallyExclusive() = runTest {
         val (_, vm, _) = openClaude()
         vm.onOpenMenu()
         runCurrent()
@@ -263,7 +263,24 @@ class AgentModelViewModelTest {
         runCurrent()
 
         assertFalse(vm.state.value.menuOpen)
-        assertTrue(vm.state.value.model.sheetOpen)
+        assertTrue(vm.state.value.model.pickerOpen)
+        vm.onModelSearchChange("sonnet")
+        vm.onToggleCustomModel()
+
+        vm.onOpenMenu()
+        runCurrent()
+
+        assertTrue(vm.state.value.menuOpen)
+        assertFalse(vm.state.value.model.pickerOpen)
+        assertFalse(vm.state.value.model.customOpen)
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertEquals("", vm.state.value.model.search)
+        vm.onCloseModelPicker()
+        runCurrent()
+        assertFalse(vm.state.value.model.pickerOpen)
+        assertFalse(vm.state.value.menuOpen)
     }
 
     @Test
@@ -361,7 +378,7 @@ class AgentModelViewModelTest {
         assertFalse(vm.state.value.model.canSwitch)
         vm.onOpenModelPicker()
         runCurrent()
-        assertFalse(vm.state.value.model.sheetOpen)
+        assertFalse(vm.state.value.model.pickerOpen)
         assertTrue(h.sent("terminal.send").isEmpty())
     }
 }

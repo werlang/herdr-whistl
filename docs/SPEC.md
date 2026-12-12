@@ -329,17 +329,25 @@ and the label **New agent**.
    app, and scrolling above the tail all show the text whole, and a reveal in progress finishes at once. The reply's
    text is whole in the conversation the whole time; only the drawing is cut, so selecting and copying use what is
    shown and the text is never altered.
-   The **model chip** sits in the composer, directly above the input line, in both Terminal and Chat; it never takes
-   a row above the terminal. It is shown only when the terminal resolves to a harness with a curated model catalog and
-   names the last model the visible screen showed, or the localized word "Model"/"Modelo", while it is unknown. The
-   harness identity follows the same foreground precedence as Chat (§5): a foreground process, unwrapped through
-   shells, launchers and runtimes, owns the identity; otherwise `status.app` and the terminal's `argv` stand in. The
-   Whistl name and the dynamic title are never a harness identity. A plain shell or an unrecognised program gets no
-   chip. The chip is at least 48 dp, is dimmed to 38% and disabled while the machine is offline, the terminal is gone
-   or finished, or the agent is blocked; it stays visible with the last known model so the state is explainable.
-   Tapping it opens the model sheet: a title and harness name, an optional search field (only for catalogs larger
-   than eight rows), an optional effort row, the curated rows with their localized notes and a checked current row, an
-   optional "Other model…"/"Outro modelo…" id field, and "More models…"/"Mais modelos…" for the harness's own picker.
+   The **model chip** sits beside Send in the input row in both Terminal and Chat. Its 28 dp face shows the model
+   (ellipsized), the effort when known, an effort glyph and a chevron, within a 48 dp touch target that adds no
+   height to the composer. On narrow screens the chip shows only its glyph and chevron, with the full model
+   name available to accessibility services and in the picker. An unknown model is labeled "Model"/"Modelo".
+   The chip appears only for harnesses with a model catalog. Identity follows the same foreground precedence
+   as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns the identity;
+   otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never harness
+   identities. The chip stays visible with the last known model, dimmed to 38% and disabled while the machine is
+   offline, the terminal is gone or finished, or the agent is blocked.
+   Tapping the chip toggles a popover anchored above the composer. Opening it closes the agent action sheet,
+   and opening that sheet closes the popover. The popover overlays the conversation and scrolls internally,
+   with height capped at 420 dp and by the available space above the composer. Rows have a 48 dp minimum
+   touch target, a model name, an optional catalog note, and a check on the current model. Search appears
+   above six models and shows the query when no models match. An OpenCode catalog with provider metadata
+   groups by provider, with the current provider first and the others alphabetical. Antigravity uses one row
+   per family, with the existing variants behind the family choice. Claude Code and Codex show flat catalogs
+   with their notes. A separate effort section follows the model rows and checks the current effort. The
+   custom id field ("Other model…"/"Outro modelo…") and the native picker action ("More models…"/"Mais modelos…")
+   keep their existing harness support. Claude Code's native picker action is the last item in its model list.
    The curated catalogs are Claude Code (`default`, `sonnet`, `opus`, `haiku`, `opusplan`; effort `low`–`max` through
    `/effort`), Codex (`gpt-5.4`, `gpt-5.3-codex`, `gpt-5.2-codex`, `o3`, `o4-mini`), Antigravity (`gemini-4-neon`
    and `gemini-3.1-pro` with `-low`/`-medium`/`-high` variants, plus `claude-sonnet-4-6` and
@@ -347,7 +355,7 @@ and the label **New agent**.
    OpenCode, which opens `/models`. Other known agents offer `/model`, with a custom id for Copilot and Aider only.
    A model or effort sends exactly one `terminal.send` command (`/model <id>` or `/effort <level>`); a second tap
    while the switch is pending sends nothing. A custom id is trimmed and refused when blank, over 128 characters or
-   containing whitespace or an ISO control character. A native picker closes the sheet, returns Chat to Terminal so
+   containing whitespace or an ISO control character. A native picker closes the popover, returns Chat to Terminal so
    the picker is visible, and flashes the opened command. A model command shows the target on the chip while pending;
    when the terminal's confirmation line or harness footer names the target within six seconds, the chip shows the
    confirmed model and the status bar flashes it. A footer that stays covered or unreadable settles into a remembered

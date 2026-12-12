@@ -169,6 +169,10 @@
     <string name="agent_model_custom_switch">Switch</string>
     <string name="agent_model_custom_invalid">This model ID cannot be sent.</string>
     <string name="agent_model_search">Search models</string>
+    <string name="agent_model_search_empty">No models match \"%1$s\".</string>
+    <string name="agent_model_native_note">Open %1$s with %2$s</string>
+    <string name="agent_model_chip_with_effort">%1$s · %2$s</string>
+    <string name="agent_model_chip_description_disabled">%1$s. %2$s</string>
     <string name="agent_model_search_clear">Clear search</string>
     <string name="agent_model_effort">Effort</string>
     <string name="agent_model_chip">Model</string>

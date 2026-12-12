@@ -1,5 +1,6 @@
 package io.github.werlang.whistl.ui.agent
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -11,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -41,6 +43,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,6 +76,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,6 +101,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -149,7 +155,6 @@ import io.github.werlang.whistl.data.TerminalReach
 import io.github.werlang.whistl.domain.CellColor
 import io.github.werlang.whistl.domain.CellRun
 import io.github.werlang.whistl.domain.CellStyle
-import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.domain.MouseTrackingMode
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.ShortcutKey
@@ -324,68 +329,120 @@ fun AgentContent(
     // still following the bottom (SPEC §2.5).
     val terminalScroll = rememberScrollState()
     var terminalFollowsBottom by remember { mutableStateOf(true) }
-    Column(modifier = modifier.fillMaxSize().testTag(AGENT_SCREEN_TAG)) {
-        AgentHeader(
-            state = state,
-            onBack = onBack,
-            onReconnect = onReconnect,
-            onOptions = onOpenMenu,
-            onMode = onMode,
-        )
-        when (state.mode) {
-            AgentViewMode.Terminal -> TerminalOutput(
-                state = state,
-                onPaneSize = onPaneSize,
-                onPage = { forward -> onKey(if (forward) ShortcutKey.PG_DN else ShortcutKey.PG_UP) },
-                onTap = {
-                    keyboardRequest++
-                    onTerminalTap()
-                },
-                onTerminalClick = onTerminalClick,
-                onCopySelection = onCopySelection,
-                scroll = terminalScroll,
-                followsBottom = terminalFollowsBottom,
-                onFollowsBottomChange = { terminalFollowsBottom = it },
-                modifier = Modifier.weight(1f),
-            )
-
-            AgentViewMode.Chat -> key(state.machineId, state.address) {
-                ChatTranscript(
-                    state = state.chat,
-                    onLoadEarlier = onLoadEarlierChat,
-                    onRetry = onRetryChat,
-                    onJumpToLatest = onJumpToLatestChat,
-                    onReadingTail = onChatReadingTail,
-                    canAnswerQuestions = state.canType,
-                    onAnswerQuestion = onAnswerQuestion,
-                    onCancelQuestion = onCancelQuestion,
-                    modifier = Modifier.weight(1f),
-                )
+    val pickerOpen = state.model.pickerOpen && state.model.catalog != null
+    val pickerBounds = remember { ModelPickerBounds() }
+    val dismissPicker by rememberUpdatedState(onCloseModelPicker)
+    var composerHeight by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = pickerOpen) { dismissPicker() }
+    val outsideDismiss = if (pickerOpen) {
+        Modifier.pointerInput(pickerBounds) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                // Leave the press available to the action it hit, including the agent's menu.
+                if (pickerBounds.isOutside(down.position)) dismissPicker()
             }
         }
-        StatusBar(state = state)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // The model chip belongs to the composer, directly above the input line, so it is shared by Terminal and
-            // Chat and never takes a row from the terminal (SPEC §2.5).
-            ModelChip(state = state, onClick = onOpenModelPicker)
-            // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The same
-            // composer feeds both surfaces: chat and terminal both send through terminal.send.
-            InputRow(
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier.fillMaxSize().testTag(AGENT_SCREEN_TAG)
+            .onGloballyPositioned { pickerBounds.screen = it }
+            .then(outsideDismiss),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            AgentHeader(
                 state = state,
-                onInput = onInputChange,
-                onSend = onSend,
-                onSendKeys = onSendKeys,
-                keyboardRequest = keyboardRequest,
+                onBack = onBack,
+                onReconnect = onReconnect,
+                onOptions = onOpenMenu,
+                onMode = onMode,
             )
-            // Shortcuts and VT gestures belong to the terminal surface only (SPEC §2.5).
-            if (state.mode == AgentViewMode.Terminal) {
-                KeyBar(state = state, onKey = onKey)
+            when (state.mode) {
+                AgentViewMode.Terminal -> TerminalOutput(
+                    state = state,
+                    onPaneSize = onPaneSize,
+                    onPage = { forward -> onKey(if (forward) ShortcutKey.PG_DN else ShortcutKey.PG_UP) },
+                    onTap = {
+                        keyboardRequest++
+                        onTerminalTap()
+                    },
+                    onTerminalClick = onTerminalClick,
+                    onCopySelection = onCopySelection,
+                    scroll = terminalScroll,
+                    followsBottom = terminalFollowsBottom,
+                    onFollowsBottomChange = { terminalFollowsBottom = it },
+                    modifier = Modifier.weight(1f),
+                )
+
+                AgentViewMode.Chat -> key(state.machineId, state.address) {
+                    ChatTranscript(
+                        state = state.chat,
+                        onLoadEarlier = onLoadEarlierChat,
+                        onRetry = onRetryChat,
+                        onJumpToLatest = onJumpToLatestChat,
+                        onReadingTail = onChatReadingTail,
+                        canAnswerQuestions = state.canType,
+                        onAnswerQuestion = onAnswerQuestion,
+                        onCancelQuestion = onCancelQuestion,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            StatusBar(state = state)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .onSizeChanged { composerHeight = it.height }
+                    .padding(start = COMPOSER_GUTTER, end = COMPOSER_GUTTER, top = 8.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The same
+                // composer feeds both surfaces: chat and terminal both send through terminal.send.
+                InputRow(
+                    state = state,
+                    onInput = onInputChange,
+                    onSend = onSend,
+                    onSendKeys = onSendKeys,
+                    keyboardRequest = keyboardRequest,
+                    modelTrigger = if (state.model.catalog == null) null else { width ->
+                        ModelPickerTrigger(
+                            state = state,
+                            maxWidth = width,
+                            onClick = if (pickerOpen) onCloseModelPicker else onOpenModelPicker,
+                            modifier = Modifier.onGloballyPositioned { pickerBounds.trigger = it },
+                        )
+                    },
+                )
+                // Shortcuts and VT gestures belong to the terminal surface only (SPEC §2.5).
+                if (state.mode == AgentViewMode.Terminal) {
+                    KeyBar(state = state, onKey = onKey)
+                }
+            }
+        }
+        if (pickerOpen && composerHeight > 0) {
+            val composerHeightDp = with(LocalDensity.current) { composerHeight.toDp() }
+            Box(
+                modifier = Modifier.matchParentSize().padding(
+                    start = COMPOSER_GUTTER,
+                    top = 8.dp,
+                    end = COMPOSER_GUTTER + INPUT_HEIGHT + INPUT_SEND_GAP,
+                    bottom = composerHeightDp + 6.dp,
+                ),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                ModelPickerPopover(
+                    model = state.model,
+                    onSelectModel = onSelectModel,
+                    onSelectEffort = onSelectEffort,
+                    onSearch = onModelSearch,
+                    onToggleCustom = onToggleCustomModel,
+                    onCustomChange = onCustomModelChange,
+                    onSubmitCustom = onSubmitCustomModel,
+                    onNativePicker = onOpenNativeModelPicker,
+                    modifier = Modifier.onGloballyPositioned { pickerBounds.popover = it },
+                )
             }
         }
     }
@@ -435,97 +492,18 @@ fun AgentContent(
             ),
         )
     }
-    if (state.model.sheetOpen) {
-        ModelPickerSheet(
-            model = state.model,
-            onDismiss = onCloseModelPicker,
-            onSelectModel = onSelectModel,
-            onSelectEffort = onSelectEffort,
-            onSearch = onModelSearch,
-            onToggleCustom = onToggleCustomModel,
-            onCustomChange = onCustomModelChange,
-            onSubmitCustom = onSubmitCustomModel,
-            onNativePicker = onOpenNativeModelPicker,
-        )
-    }
 }
 
-/** The test tag of the model chip above the composer. */
-const val AGENT_MODEL_CHIP_TAG: String = "agent-model-chip"
+private class ModelPickerBounds {
+    var screen: LayoutCoordinates? = null
+    var trigger: LayoutCoordinates? = null
+    var popover: LayoutCoordinates? = null
 
-/**
- * The model chip (SPEC §2.5): the current model, or "Model", directly above the input line in both surfaces. It
- * is a 48 dp target, dimmed to 38% and disabled while the machine is offline or the agent is finished or blocked.
- *
- * @param state the screen's state.
- * @param onClick opens the model sheet.
- */
-@Composable
-private fun ModelChip(state: AgentUiState, onClick: () -> Unit) {
-    val model = state.model
-    if (model.catalog == null) return
-    val tokens = LocalWhistlTokens.current
-    val enabled = model.canSwitch
-    val label = modelChipLabel(model)
-    val text = if (model.phase is ModelSwitchPhase.Pending) {
-        stringResource(R.string.agent_model_pending, label)
-    } else {
-        label
-    }
-    val description = when {
-        !enabled && state.reach == TerminalReach.Offline -> stringResource(R.string.agent_model_chip_description_offline)
-        !enabled && (state.reach == TerminalReach.Gone || !state.live) ->
-            stringResource(R.string.agent_model_chip_description_finished)
-
-        !enabled && state.blockedAgent -> stringResource(R.string.agent_model_chip_description_blocked)
-        model.phase is ModelSwitchPhase.Pending && label != stringResource(R.string.agent_model_chip) ->
-            stringResource(R.string.agent_model_chip_description_pending, label)
-
-        label != stringResource(R.string.agent_model_chip) -> stringResource(R.string.agent_model_chip_description, label)
-        else -> stringResource(R.string.agent_model_chip_description_unknown)
-    }
-    val shape = RoundedCornerShape(50)
-    Row(
-        modifier = Modifier
-            .heightIn(min = MinTouchTarget)
-            .widthIn(min = MinTouchTarget)
-            .alpha(if (enabled) 1f else DISABLED_ALPHA)
-            .clip(shape)
-            .background(tokens.field)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .testTag(AGENT_MODEL_CHIP_TAG)
-            .semantics { contentDescription = description }
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Icon(
-            imageVector = Icons.Default.KeyboardArrowDown,
-            contentDescription = null,
-            tint = tokens.muted,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
-/** The chip's model name: the pending target, the confirmed/last model, or the localized generic word. */
-@Composable
-private fun modelChipLabel(model: AgentModelUiState): String {
-    val fallback = stringResource(R.string.agent_model_chip)
-    return when (val phase = model.phase) {
-        is ModelSwitchPhase.Pending -> phase.targetLabel.ifBlank { fallback }
-        is ModelSwitchPhase.Confirmed -> phase.detected.label.takeIf { it.isNotBlank() } ?: fallback
-        else -> model.detected?.label?.takeIf { it.isNotBlank() }
-            ?: model.chosen?.label?.takeIf { it.isNotBlank() }
-            ?: fallback
+    fun isOutside(position: Offset): Boolean {
+        val parent = screen?.takeIf { it.isAttached } ?: return false
+        return listOf(trigger, popover).none { child ->
+            child != null && child.isAttached && parent.localBoundingBoxOf(child).contains(position)
+        }
     }
 }
 
@@ -2794,7 +2772,8 @@ private fun InputRow(
     onInput: (TextFieldValue) -> Unit,
     onSend: () -> Unit,
     onSendKeys: () -> Unit,
-    keyboardRequest: Int = 0,
+    keyboardRequest: Int,
+    modelTrigger: (@Composable (Dp) -> Unit)?,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -2814,87 +2793,94 @@ private fun InputRow(
     LaunchedEffect(state.canType) { if (state.canType) openKeyboard() }
     LaunchedEffect(keyboardRequest) { if (keyboardRequest > 0) openKeyboard() }
 
-    // Compact by design: one line of text and one button, right under the status bar. It used to be a row of icons and a
-    // hidden sink; a field the user can see is what the screen is for (0.6.0).
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        BasicTextField(
-            value = state.input,
-            onValueChange = onInput,
-            enabled = state.canType,
-            // The keyboard's Return breaks the line, as it would in any editor: the line is sent by the button alone, so a
-            // long prompt can be written before it goes (0.6.3).
-            singleLine = false,
-            maxLines = INPUT_MAX_LINES,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                fontFamily = WhistlMono,
-                color = if (state.canType) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                },
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            // A terminal takes the keys it is given: no auto-capitalisation, no smart punctuation (0.5.9).
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Default,
-                keyboardType = KeyboardType.Ascii,
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = INPUT_HEIGHT)
-                .testTag(AGENT_INPUT_TAG)
-                .focusRequester(focus)
-                .drawBehind {
-                    drawRoundRect(
-                        color = fieldColor,
-                        cornerRadius = CornerRadius(INPUT_RADIUS.toPx()),
-                    )
-                }
-                .padding(horizontal = 12.dp),
-            decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (state.input.text.isEmpty()) {
-                        // Idle and empty: the field says whose line it is.
-                        Text(
-                            text = state.user,
-                            fontFamily = WhistlMono,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (state.canType) tokens.muted else tokens.muted.copy(alpha = 0.38f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep room for typing before giving the model trigger the remaining width.
+        val triggerWidth = (maxWidth - INPUT_HEIGHT - INPUT_SEND_GAP - 4.dp - 144.dp)
+            .coerceIn(MinTouchTarget, 172.dp)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            BasicTextField(
+                value = state.input,
+                onValueChange = onInput,
+                enabled = state.canType,
+                // The keyboard's Return breaks the line, as it would in any editor: the line is sent by the button alone, so a
+                // long prompt can be written before it goes (0.6.3).
+                singleLine = false,
+                maxLines = INPUT_MAX_LINES,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = WhistlMono,
+                    color = if (state.canType) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    },
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                // A terminal takes the keys it is given: no auto-capitalisation, no smart punctuation (0.5.9).
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Default,
+                    keyboardType = KeyboardType.Ascii,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = INPUT_HEIGHT)
+                    .testTag(AGENT_INPUT_TAG)
+                    .focusRequester(focus)
+                    .drawBehind {
+                        drawRoundRect(
+                            color = fieldColor,
+                            cornerRadius = CornerRadius(INPUT_RADIUS.toPx()),
                         )
                     }
-                    inner()
-                }
-            },
-        )
-        Spacer(Modifier.width(8.dp))
-        // Tap sends the line with Return; holding it sends the same text as keys, without Return — the way a TUI asks
-        // for one key after a leader such as Ctrl+X (0.6.1).
-        Box(
-            modifier = Modifier
-                .size(INPUT_HEIGHT)
-                .clip(CircleShape)
-                .combinedClickable(
-                    enabled = state.canSend,
-                    onClick = onSend,
-                    onLongClick = onSendKeys,
-                )
-                .testTag(AGENT_SEND_TAG)
-                .semantics { contentDescription = sendLabel },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_send),
-                contentDescription = null,
-                tint = when {
-                    state.canSend -> MaterialTheme.colorScheme.primary
-                    state.canType -> tokens.muted
-                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    .padding(horizontal = 12.dp),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (state.input.text.isEmpty()) {
+                            // Idle and empty: the field says whose line it is.
+                            Text(
+                                text = state.user,
+                                fontFamily = WhistlMono,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (state.canType) tokens.muted else tokens.muted.copy(alpha = 0.38f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
                 },
             )
+            if (modelTrigger != null) {
+                Spacer(Modifier.width(4.dp))
+                modelTrigger(triggerWidth)
+            }
+            Spacer(Modifier.width(INPUT_SEND_GAP))
+            // Tap sends the line with Return; holding it sends the same text as keys, without Return — the way a TUI asks
+            // for one key after a leader such as Ctrl+X (0.6.1).
+            Box(
+                modifier = Modifier
+                    .size(INPUT_HEIGHT)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        enabled = state.canSend,
+                        onClick = onSend,
+                        onLongClick = onSendKeys,
+                    )
+                    .testTag(AGENT_SEND_TAG)
+                    .semantics { contentDescription = sendLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_send),
+                    contentDescription = null,
+                    tint = when {
+                        state.canSend -> MaterialTheme.colorScheme.primary
+                        state.canType -> tokens.muted
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    },
+                )
+            }
         }
     }
 }
@@ -2906,7 +2892,9 @@ const val AGENT_INPUT_TAG: String = "agent-input"
 const val AGENT_SEND_TAG: String = "agent-send"
 
 /** The height of the input row: one compact line, and no smaller than a touch target. */
-private val INPUT_HEIGHT: Dp = 48.dp
+private val INPUT_HEIGHT: Dp = MinTouchTarget
+private val INPUT_SEND_GAP: Dp = 8.dp
+private val COMPOSER_GUTTER: Dp = 8.dp
 
 /** The corner radius of the input field. */
 private val INPUT_RADIUS: Dp = 10.dp

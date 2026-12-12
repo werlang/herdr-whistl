@@ -3,6 +3,26 @@
 Where the implementation had to choose something the spec does not pin down. Read this with
 `SPEC.md`.
 
+## Chat composer model picker
+
+The model popover is an overlay in the Agent screen. Its scrollable height follows the space above the
+composer, including when the IME reduces that space. The trigger shares the existing input row with Send.
+The Agent screen has an action sheet and no session picker.
+
+The app resolves its curated model catalog from the foreground harness and reads the current choice from the
+terminal footer. Antigravity already has labeled family rows linked to explicit variant ids. Its effort choice
+still applies to the next family selection. Claude Code has curated notes and harness-wide effort levels.
+The Claude transcript reader reads session metadata and JSONL, so it cannot supply the per-model notes and
+efforts that the mod gets from the CLI's stream-JSON initialization. The `/model` command remains the native
+picker. Codex uses localized curated notes. Its JSONL reader does not query app-server `model/list`, which
+would supply display names, descriptions and per-model reasoning levels.
+
+OpenCode's SQLite transcript reader reads the session, messages and parts, and its footer can identify a
+current model. It has no provider inventory, so the shipped picker offers the native `/models` action.
+The grouping code uses provider metadata when it is supplied on a catalog row. The mod's read-only
+`/api/model` query supplies model ids and provider ids, and `/api/provider` supplies provider display names.
+Wiring those discovery requests into the Android catalog is separate from this presentation change.
+
 ## Chat transcripts
 
 The chat surface reads each harness's own transcript or store rather than reconstructing the conversation from the
