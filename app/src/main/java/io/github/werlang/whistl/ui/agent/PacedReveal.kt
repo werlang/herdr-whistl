@@ -72,7 +72,7 @@ fun nextRevealLength(full: String, shown: Int): Int {
  * The reveal in progress: which reply, its whole text and how much of it is on screen.
  *
  * @property itemId the [ChatItem.Assistant] being revealed.
- * @property full its whole text; copying and every other reader of the item use this, never the cut.
+ * @property full its whole text, exactly as the transcript carries it; the item keeps this text and nothing rewrites it.
  * @property shown how many characters are drawn.
  */
 data class ChatReveal(val itemId: Long, val full: String, val shown: Int) {
