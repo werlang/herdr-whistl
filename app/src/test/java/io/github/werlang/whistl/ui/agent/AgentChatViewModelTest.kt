@@ -1295,4 +1295,130 @@ class AgentChatViewModelTest {
         assertEquals(AgentViewMode.Chat, openB.state.value.mode)
         assertEquals(AgentViewMode.Terminal, openA.state.value.mode)
     }
+
+    private val revealText = "The parser rejects an empty line before it reaches the tokenizer. I will look at the branch " +
+        "that returns early and then run the failing test again to confirm the fix."
+
+    /** Advances the reveal clock one step at a time until it ends, returning every length drawn on the way. */
+    private fun TestScope.drainReveal(vm: AgentViewModel): List<Int> {
+        val drawn = mutableListOf<Int>()
+        vm.state.value.chat.reveal?.let { drawn += it.shown }
+        repeat(200) {
+            if (vm.state.value.chat.reveal == null) return drawn
+            advanceTimeBy(REVEAL_STEP_MS)
+            runCurrent()
+            vm.state.value.chat.reveal?.let { drawn += it.shown }
+        }
+        return drawn
+    }
+
+    @Test
+    fun aNewReplyOnTheLiveTailIsRevealedInStepsAndEndsWhole() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"))) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertNull("the first read has nothing new to the reader", vm.state.value.chat.reveal)
+
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, revealText))) }
+        advanceTimeBy(3_001)
+        runCurrent()
+        val first = vm.state.value.chat.reveal
+        assertEquals(2L, first?.itemId)
+        assertEquals("the first step is drawn at once", nextRevealLength(revealText, 0), first?.shown)
+        assertEquals("items keep the whole text, for copying", revealText, (vm.state.value.chat.items[1] as ChatItem.Assistant).text)
+
+        val drawn = drainReveal(vm)
+        assertTrue("revealed in more than one step: $drawn", drawn.size > 1)
+        assertEquals(drawn.sorted(), drawn)
+        assertNull(vm.state.value.chat.reveal)
+        assertEquals(revealText, (vm.state.value.chat.items[1] as ChatItem.Assistant).text)
+    }
+
+    @Test
+    fun aPollDuringARevealContinuesItInsteadOfRestarting() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"))) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        val long = (0 until 300).joinToString(" ") { "word$it" }
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, long))) }
+        advanceTimeBy(3_001)
+        runCurrent()
+        // Run the clock up to just before the next poll, then let the poll land with the same reply.
+        advanceTimeBy(2_940)
+        runCurrent()
+        val before = vm.state.value.chat.reveal?.shown ?: error("the reveal ended before the poll")
+        advanceTimeBy(61)
+        runCurrent()
+        assertTrue("the poll kept the reveal going", fake.refreshCount >= 3)
+        val after = vm.state.value.chat.reveal?.shown ?: long.length
+        assertTrue("never restarted: $before then $after", after >= before)
+    }
+
+    @Test
+    fun theFirstReadShowsTheNewestReplyAtOnce() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, revealText))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertNull(vm.state.value.chat.reveal)
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertNull("the same reply on a later poll is not new either", vm.state.value.chat.reveal)
+    }
+
+    @Test
+    fun leavingChatOrScrollingUpFinishesTheReveal() = chatTest {
+        val fake = FakeChat().apply { nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"))) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, revealText))) }
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertTrue(vm.state.value.chat.reveal != null)
+
+        vm.onMode(AgentViewMode.Terminal)
+        runCurrent()
+        assertNull("leaving Chat shows the reply in full", vm.state.value.chat.reveal)
+
+        // Back in Chat, the first read is a first read again: a reply that arrived meanwhile is not typed out.
+        fake.nextRead = {
+            ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, revealText), ChatItem.Assistant(3, revealText + " Again.")))
+        }
+        vm.onMode(AgentViewMode.Chat)
+        runCurrent()
+        assertNull(vm.state.value.chat.reveal)
+
+        fake.nextRead = {
+            ChatRead(
+                ChatReadStatus.Ready,
+                listOf(ChatItem.User(1, "why?"), ChatItem.Assistant(2, revealText), ChatItem.Assistant(3, revealText + " Again."), ChatItem.Assistant(4, "A later reply.")),
+            )
+        }
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(4L, vm.state.value.chat.reveal?.itemId)
+        vm.onChatReadingTail(false)
+        assertNull("scrolling up shows the reply in full", vm.state.value.chat.reveal)
+    }
+
+    @Test
+    fun aTurnsEditsAreSummarizedOnItsLastReply() = chatTest {
+        val edit = ChatItem.Tool(
+            2, "t2", "Edit", "a.kt", "", io.github.werlang.whistl.core.chat.ChatToolStatus.Done,
+            io.github.werlang.whistl.core.chat.ChatToolAction.Edit,
+            listOf(io.github.werlang.whistl.core.chat.ChatFileChange("a.kt", 3, 1)),
+        )
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "fix"), edit, ChatItem.Assistant(3, "Fixed."))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(listOf("a.kt"), (vm.state.value.chat.items[2] as ChatItem.Assistant).changedFiles)
+    }
 }

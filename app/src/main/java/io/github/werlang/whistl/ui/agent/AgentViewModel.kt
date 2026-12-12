@@ -12,6 +12,7 @@ import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.OpenCodeTranscriptCommand
+import io.github.werlang.whistl.core.chat.withTurnChanges
 import io.github.werlang.whistl.data.ActionResult
 import io.github.werlang.whistl.data.AgentAction
 import io.github.werlang.whistl.data.AgentsRepository
@@ -375,6 +376,19 @@ class AgentViewModel(
 
     /** The timer that hides the session-changed notice after [SESSION_NOTICE_MS]. */
     private var sessionNoticeJob: Job? = null
+
+    /** The clock of the paced reveal ([ChatUiState.reveal]); it runs only while a reveal does. */
+    private var revealJob: Job? = null
+
+    /**
+     * Whether the window on screen came from a live tail read of this Chat session. Only then can the next read's newest
+     * reply be new to the reader; a first read, a read after Chat was left or the app went to the background, and a new
+     * reader all show their text at once, so a reply already seen never types out again.
+     */
+    private var revealPrimed: Boolean = false
+
+    /** Whether the reader is at the tail of the Chat, as the screen reports it; reading above, nothing is revealed. */
+    private var chatReadingTail: Boolean = true
 
     /** The terminal/PID + harness the remembered model belongs to (SPEC §2.5). */
     private var modelFingerprint: ModelFingerprint? = null
@@ -746,10 +760,12 @@ class AgentViewModel(
             showSessionNotice()
         }
             chatPollDelayMs = CHAT_POLL_MS
+            // An earlier page shows everything at once, the reply being revealed included.
+            finishReveal()
             chatState.update {
                 it.copy(
                     availability = availabilityOf(read),
-                    items = read.items,
+                    items = withTurnChanges(read.items),
                     hasEarlier = read.hasEarlier,
                     loadingEarlier = false,
                     earlierFailed = false,
@@ -792,10 +808,11 @@ class AgentViewModel(
                 return@launch
             }
             chatPollDelayMs = CHAT_POLL_MS
+            finishReveal()
             chatState.update {
                 it.copy(
                     availability = availabilityOf(read),
-                    items = read.items,
+                    items = withTurnChanges(read.items),
                     hasEarlier = read.hasEarlier,
                     loadingEarlier = false,
                     earlierFailed = false,
@@ -803,6 +820,18 @@ class AgentViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * The screen reports whether the reader is at the tail of the Chat. Scrolling up freezes what is being read, so a
+     * reply being revealed is shown in full at once and the next ones are not paced until the reader is back at the tail.
+     *
+     * @param atTail whether the list follows its newest message.
+     */
+    fun onChatReadingTail(atTail: Boolean) {
+        if (chatReadingTail == atTail) return
+        chatReadingTail = atTail
+        if (!atTail) finishReveal()
     }
 
     /**
@@ -1586,6 +1615,8 @@ class AgentViewModel(
     /** Invalidates OpenCode's visible conversation and any page still in flight. */
     private fun clearOpenCodeWindow() {
         chatWindowGeneration++
+        finishReveal()
+        revealPrimed = false
         clearSessionNotice()
         clearAnsweringQuestions()
         chatState.update { it.copy(items = emptyList(), hasEarlier = false, loadingEarlier = false, earlierFailed = false, detached = false) }
@@ -1594,6 +1625,8 @@ class AgentViewModel(
     /** Drops the open reader so the next read opens one for the current harness. In-flight results land nowhere. */
     private fun discardChatReader() {
         chatReader = null
+        finishReveal()
+        revealPrimed = false
         clearAnsweringQuestions()
         chatState.update { it.copy(loadingEarlier = false) }
         chatReaderPid = null
@@ -1649,9 +1682,61 @@ class AgentViewModel(
     private fun stopChatLoop() {
         chatActive = false
         chatGeneration++
+        // Leaving Chat (Terminal mode, another screen, the app in the background) shows the reply in full, and the next
+        // read after returning is a first read again: what arrived meanwhile appears at once.
+        finishReveal()
+        revealPrimed = false
         chatState.update { it.copy(loadingEarlier = false) }
         chatJob?.cancel()
         chatJob = null
+    }
+
+    /**
+     * The reveal after a read: the newest reply types out only when the read is the live tail of a window this session
+     * already showed, and the reader is at its tail. Anything else draws the text at once. A reveal in progress continues
+     * from its cut, so a poll that brings the same or a longer reply never restarts it (paced-reveal.js `revealStart`).
+     *
+     * @param current the state on screen before the read.
+     * @param items the window the read produced.
+     * @param live whether the read was a live tail refresh of the same session.
+     */
+    private fun nextReveal(current: ChatUiState, items: List<ChatItem>, live: Boolean): ChatReveal? {
+        if (!live || !revealPrimed || !chatReadingTail) return null
+        val newest = newestReply(items) ?: return null
+        val start = revealStart(newest, current.reveal, current.items) ?: return null
+        // The first step is taken now, so the reply never shows an empty frame before the clock ticks.
+        val shown = if (current.reveal?.itemId == newest.id) start else nextRevealLength(newest.text, start)
+        return if (shown >= newest.text.length) null else ChatReveal(newest.id, newest.text, shown)
+    }
+
+    /** Runs the reveal clock while [ChatUiState.reveal] is set: one step every [REVEAL_STEP_MS]. */
+    private fun ensureRevealClock() {
+        if (chatState.value.reveal == null) {
+            revealJob?.cancel()
+            revealJob = null
+            return
+        }
+        if (revealJob?.isActive == true) return
+        revealJob = viewModelScope.launch {
+            while (true) {
+                delay(REVEAL_STEP_MS)
+                var done = true
+                chatState.update { state ->
+                    val reveal = state.reveal ?: return@update state
+                    val shown = nextRevealLength(reveal.full, reveal.shown)
+                    done = shown >= reveal.full.length
+                    state.copy(reveal = if (done) null else reveal.copy(shown = shown))
+                }
+                if (done) break
+            }
+        }
+    }
+
+    /** Shows the reply being revealed in full at once and stops the clock. */
+    private fun finishReveal() {
+        revealJob?.cancel()
+        revealJob = null
+        if (chatState.value.reveal != null) chatState.update { it.copy(reveal = null) }
     }
 
     /** Shows the machine's state while the loop is between reads, without discarding the conversation already loaded. */
@@ -1697,6 +1782,8 @@ class AgentViewModel(
                 }
                 if (next != null) {
                     chatState.value = next
+                    revealPrimed = next.availability == ChatAvailability.Ready && !next.detached
+                    ensureRevealClock()
                     failed = failed || next.availability in ERROR_AVAILABILITIES
                 }
                 // A successful read resets the three-second cadence; an error doubles the wait up to thirty seconds (V3).
@@ -1774,13 +1861,16 @@ class AgentViewModel(
             showSessionNotice()
         }
         val current = chatState.value
+        val items = withTurnChanges(read.items)
+        val live = read.status == ChatReadStatus.Ready && !read.detached && !read.sessionChanged
         return current.copy(
             availability = availabilityOf(read),
             unsupportedReason = null,
             unsupportedHarness = null,
-            items = read.items,
+            items = items,
             hasEarlier = read.hasEarlier,
             detached = read.detached,
+            reveal = nextReveal(current, items, live),
         )
     }
 
@@ -1828,6 +1918,7 @@ class AgentViewModel(
         earlierFailed = false,
         detached = false,
         sessionNotice = false,
+        reveal = null,
     )
 
     /** Updates the unsupported surface only when its identity actually changed, so a poll loop's state stays quiet. */

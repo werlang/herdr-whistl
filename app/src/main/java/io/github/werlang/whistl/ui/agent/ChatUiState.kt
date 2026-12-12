@@ -68,6 +68,7 @@ enum class ChatUnsupportedReason {
  * @property unsupportedReason why [ChatAvailability.Unsupported] is showing, when known.
  * @property unsupportedHarness the canonical or defensive harness name for [ChatUnsupportedReason.NoAdapter], or `null`
  *   when the terminal is only a plain shell.
+ * @property reveal the newest reply's paced reveal, while one runs; [items] always keep the whole text.
  */
 data class ChatUiState(
     val availability: ChatAvailability = ChatAvailability.Loading,
@@ -80,6 +81,7 @@ data class ChatUiState(
     val detached: Boolean = false,
     val sessionNotice: Boolean = false,
     val answeringQuestionIds: Set<Long> = emptySet(),
+    val reveal: ChatReveal? = null,
 )
 
 /**
