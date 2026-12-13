@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-13
+
+### Changed
+
+- **Model selection moves to the header menu.** The `⋯` menu shows the current model and effort, and its popover
+  overlays the conversation below the header. The composer is the text field and Send again, full width for typing:
+  the control no longer costs a row (0.15) nor typing width (0.16.0).
+
 ## [0.16.0] - 2026-12-12
 
 ### Added
@@ -27,8 +35,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **Model selection moves to the header menu.** The menu shows the current model and effort; its popover overlays the
-  conversation below the header. The composer keeps its full width for typing.
+- **Model selection stays in the composer.** The model and effort chip sits beside Send in Chat and Terminal.
+  Its anchored popover shows catalog notes and current selections, with search for catalogs above six models.
+  Opening it leaves the conversation at its existing height.
 - **Tool rows say what the call did.** "Ran 1 command", "Changed 2 files", "Searched code 1 time", in the present tense
   while the call runs, instead of the raw tool name and a running/done word.
 
