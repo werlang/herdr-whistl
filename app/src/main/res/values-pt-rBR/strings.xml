@@ -181,6 +181,7 @@
     <string name="agent_model_chip">Modelo</string>
     <string name="agent_model_pending">%1$s · …</string>
     <string name="agent_model_chip_description">Modelo: %1$s. Trocar modelo.</string>
+    <string name="agent_model_menu_description">Modelo: %1$s. Trocar modelo.</string>
     <string name="agent_model_chip_description_unknown">Trocar modelo.</string>
     <string name="agent_model_chip_description_pending">Trocando para %1$s.</string>
     <string name="agent_model_chip_description_offline">Trocar modelo fica desligado enquanto a máquina está offline.</string>

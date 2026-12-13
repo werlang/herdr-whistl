@@ -36,6 +36,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -61,6 +62,7 @@ import io.github.werlang.whistl.domain.ModelSwitcher
 import io.github.werlang.whistl.domain.ShortcutBar
 import io.github.werlang.whistl.domain.TerminalFrame
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_COMPOSER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_HEADER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_INPUT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
@@ -439,36 +441,47 @@ class AgentModeLayoutTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun terminalModelPickerUsesTheExistingInputRow() = measureModelPicker(AgentViewMode.Terminal)
+    fun terminalComposerKeepsTypingWidthWithoutModelChrome() = measureModelMenu(AgentViewMode.Terminal)
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun chatModelPickerUsesTheExistingInputRow() = measureModelPicker(AgentViewMode.Chat)
+    fun chatComposerKeepsTypingWidthWithoutModelChrome() = measureModelMenu(AgentViewMode.Chat)
 
     @Test
     @Config(qualifiers = "en-rUS-w320dp-h570dp-xxhdpi")
-    fun theCompactPickerFitsAboveTheComposerEvenWithTheIme() = measureModelPicker(AgentViewMode.Chat, compact = true)
+    fun compactChatComposerKeepsTypingWidthWithoutModelChrome() = measureModelMenu(AgentViewMode.Chat)
 
-    private fun measureModelPicker(mode: AgentViewMode, compact: Boolean = false) {
-        val state = measuredState().copy(mode = mode)
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h570dp-xxhdpi")
+    fun compactTerminalComposerKeepsTypingWidthWithoutModelChrome() = measureModelMenu(AgentViewMode.Terminal)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun modelMenuUsesLocalizedUnknownModelLabel() = measureModelMenu(AgentViewMode.Chat, detected = null)
+
+    private fun measureModelMenu(mode: AgentViewMode, detected: DetectedModel? = DetectedModel("sonnet", "Claude Sonnet")) {
+        val state = measuredState().copy(
+            mode = mode,
+            menuOpen = true,
+            input = TextFieldValue("A filled prompt for measuring the typing field"),
+        )
         val catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" }
         val model = AgentModelUiState(
             catalog = catalog,
-            detected = DetectedModel("sonnet", "Claude Sonnet"),
+            detected = detected,
             canSwitch = true,
-            effort = "medium",
+            effort = if (detected == null) null else "medium",
         )
-        val paneTag = if (mode == AgentViewMode.Terminal) AGENT_OUTPUT_TAG else AGENT_CHAT_TAG
-        val resizes = CopyOnWriteArrayList<Resize>()
-        var modelState by mutableStateOf(AgentModelUiState())
-        var imeInsets by mutableStateOf(noImeInsets())
+        var pickerOpen by mutableStateOf(false)
+        var menuOpen by mutableStateOf(true)
+        var imeInsets by mutableStateOf(keyboardInsets(IME_BOTTOM))
         composeRule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density = SHOT_DENSITY, fontScale = 1f)) {
                 WhistlTheme(darkTheme = true) {
                     DeviceConfigurationOverride(DeviceConfigurationOverride.TestWindowInsets(imeInsets)) {
                         Box(Modifier.fillMaxSize().imePadding()) {
                             AgentContent(
-                                state = state.copy(model = modelState),
+                                state = state.copy(menuOpen = menuOpen, model = model.copy(pickerOpen = pickerOpen)),
                                 onBack = {},
                                 onKey = {},
                                 onInputChange = {},
@@ -480,9 +493,9 @@ class AgentModeLayoutTest : ScreenHarness() {
                                 onAskClose = {},
                                 onCancelClose = {},
                                 onConfirmClose = {},
-                                onPaneSize = { cols, rows -> resizes += Resize(cols, rows) },
-                                onOpenModelPicker = { modelState = modelState.copy(pickerOpen = true) },
-                                onCloseModelPicker = { modelState = modelState.copy(pickerOpen = false) },
+                                onPaneSize = { _, _ -> },
+                                onOpenModelPicker = { pickerOpen = true },
+                                onCloseModelPicker = { pickerOpen = false },
                             )
                         }
                     }
@@ -490,64 +503,39 @@ class AgentModeLayoutTest : ScreenHarness() {
             }
         }
 
-        fun measure(phase: String): Pair<Panel, Resize?> {
-            composeRule.waitForIdle()
-            composeRule.mainClock.advanceTimeBy(RESIZE_SETTLE_MS + 100L)
-            composeRule.waitForIdle()
-            val viewport = panel(paneTag)
-            val resize = resizes.lastOrNull()
-            val reported = resize?.let { "${it.cols}x${it.rows}" } ?: "none"
-            println("AgentModelLayout mode=$mode compact=$compact phase=$phase panel=${viewport.heightDp}dp resize=$reported")
-            return viewport to resize
-        }
-
         fun bounds(tag: String) = composeRule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val trigger = composeRule.onNodeWithTag(AGENT_MODEL_CHIP_TAG)
+        composeRule.waitForIdle()
+        val input = bounds(AGENT_INPUT_TAG)
+        val send = bounds(AGENT_SEND_TAG)
+        val rowWidthDp = (send.right - input.left) / SHOT_DENSITY
+        val inputWidthDp = input.width / SHOT_DENSITY
+        println("AgentComposerWidth mode=$mode width=${inputWidthDp}dp row=${rowWidthDp}dp")
+        assertTrue("input ${inputWidthDp}dp / row ${rowWidthDp}dp", inputWidthDp >= rowWidthDp * .85f)
+        composeRule.onNodeWithTag(AGENT_MODEL_CHIP_TAG).assertDoesNotExist()
+        val app = RuntimeEnvironment.getApplication()
+        val modelDescription = app.getString(
+            R.string.agent_model_menu_description,
+            app.getString(R.string.agent_model_chip_with_effort, "Claude Sonnet", app.getString(R.string.agent_model_effort_medium)),
+        )
+        composeRule.onNode(hasTestTag(AGENT_COMPOSER_TAG) and hasAnyDescendant(hasContentDescription(modelDescription)))
+            .assertDoesNotExist()
+        val menuLabel = if (detected == null) app.getString(R.string.agent_model_chip) else app.getString(
+            R.string.agent_model_chip_with_effort,
+            detected.label,
+            app.getString(R.string.agent_model_effort_medium),
+        )
+        composeRule.onNodeWithText(menuLabel).assertExists()
+        composeRule.onNode(hasContentDescription(app.getString(R.string.agent_model_menu_description, menuLabel))).assertExists()
+
+        // The picker remains an overlay and is now positioned under the header, independent of the composer.
+        composeRule.runOnIdle { menuOpen = false; pickerOpen = true }
         val popover = composeRule.onNodeWithTag(AGENT_MODEL_POPOVER_TAG)
-        listOf(false, true).forEach { ime ->
-            composeRule.runOnIdle {
-                imeInsets = if (ime) keyboardInsets(IME_BOTTOM) else noImeInsets()
-                modelState = AgentModelUiState()
-            }
-            val scale = if (ime) "85%-IME" else "100%"
-            val withoutChip = measure("$scale without-chip")
-            composeRule.runOnIdle { modelState = model }
-            assertEquals(withoutChip, measure("$scale with-chip"))
-            val input = bounds(AGENT_INPUT_TAG)
-            val chip = bounds(AGENT_MODEL_CHIP_TAG)
-            val send = bounds(AGENT_SEND_TAG)
-            assertEquals(input.center.y, chip.center.y, 0.5f)
-            assertEquals(send.center.y, chip.center.y, 0.5f)
-            assertTrue(input.right <= chip.left && chip.right <= send.left)
-            trigger.assertHeightIsAtLeast(MinTouchTarget).assertWidthIsAtLeast(MinTouchTarget)
-            val effort = RuntimeEnvironment.getApplication().getString(R.string.agent_model_effort_medium)
-            val app = RuntimeEnvironment.getApplication()
-            val modelAndEffort = app.getString(R.string.agent_model_chip_with_effort, "Claude Sonnet", effort)
-            trigger.assertContentDescriptionContains(app.getString(R.string.agent_model_chip_description, modelAndEffort))
-            if (compact) composeRule.onNodeWithText("Claude Sonnet").assertDoesNotExist()
-            else composeRule.onNodeWithText("Claude Sonnet").assertExists()
-
-            val resizeCount = resizes.size
-            trigger.performTouchInput { click() }
-            popover.assertExists()
-            assertEquals(withoutChip, measure("$scale with-open-popover"))
-            assertEquals(resizeCount, resizes.size)
-            if (mode == AgentViewMode.Chat) assertTrue(resizes.isEmpty())
-            val menu = bounds(AGENT_MODEL_POPOVER_TAG)
-            val screen = bounds(AGENT_SCREEN_TAG)
-            assertTrue(menu.height > 0 && menu.height <= 420 * SHOT_DENSITY)
-            assertTrue(menu.bottom < input.top && menu.top >= screen.top)
-            assertTrue(menu.left >= screen.left && menu.right <= screen.right)
-            assertEquals(chip.right, menu.right, 0.5f)
-            if (compact && ime) composeRule.onNodeWithTag(AGENT_MODEL_OTHER_TAG).performScrollTo().assertIsDisplayed()
-
-            trigger.performTouchInput { click() }
-            popover.assertDoesNotExist()
-            trigger.performTouchInput { click() }
-            popover.assertExists()
-            composeRule.onNodeWithTag(AGENT_INPUT_TAG).performTouchInput { click() }
-            popover.assertDoesNotExist()
-        }
+        popover.assertExists()
+        val menuBounds = bounds(AGENT_MODEL_POPOVER_TAG)
+        val headerBounds = bounds(AGENT_HEADER_TAG)
+        assertTrue(menuBounds.top >= headerBounds.bottom)
+        assertTrue(menuBounds.height <= 420 * SHOT_DENSITY)
+        composeRule.onNodeWithTag(AGENT_MODEL_OTHER_TAG).assertExists()
     }
 
     /**

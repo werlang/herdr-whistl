@@ -3,11 +3,11 @@
 Where the implementation had to choose something the spec does not pin down. Read this with
 `SPEC.md`.
 
-## Chat composer model picker
+## Agent menu model picker
 
-The model popover is an overlay in the Agent screen. Its scrollable height follows the space above the
-composer, including when the IME reduces that space. The trigger shares the existing input row with Send.
-The Agent screen has an action sheet and no session picker.
+The model popover is an overlay in the Agent screen, anchored below the header and aligned to its actions edge. Its
+scrollable height is capped at 420 dp and overlays the conversation. The action sheet contains its trigger; the composer
+keeps only the text field and Send because the model control must not take typing width. The Agent screen has no session picker.
 
 The app resolves its curated model catalog from the foreground harness and reads the current choice from the
 terminal footer. Antigravity already has labeled family rows linked to explicit variant ids. Its effort choice

@@ -329,18 +329,18 @@ and the label **New agent**.
    app, and scrolling above the tail all show the text whole, and a reveal in progress finishes at once. The reply's
    text is whole in the conversation the whole time; only the drawing is cut, so selecting and copying use what is
    shown and the text is never altered.
-   The **model chip** sits beside Send in the input row in both Terminal and Chat. Its 28 dp face shows the model
-   (ellipsized), the effort when known, an effort glyph and a chevron, within a 48 dp touch target that adds no
-   height to the composer. On narrow screens the chip shows only its glyph and chevron, with the full model
-   name available to accessibility services and in the picker. An unknown model is labeled "Model"/"Modelo".
-   The chip appears only for harnesses with a model catalog. Identity follows the same foreground precedence
+   The Agent header's **actions menu** contains the model item in both Terminal and Chat. It shows the current model
+   and effort when known (for example, "Gemini 4 Neon · Medium"), or "Model"/"Modelo" when the current model is
+   unknown. Its accessibility description names the model and says that it can be changed. The composer contains only
+   the text field and Send, so model controls never take typing width. The item appears only for harnesses with a
+   model catalog. Identity follows the same foreground precedence
    as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns the identity;
    otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never harness
    identities. The chip stays visible with the last known model, dimmed to 38% and disabled while the machine is
    offline, the terminal is gone or finished, or the agent is blocked.
-   Tapping the chip toggles a popover anchored above the composer. Opening it closes the agent action sheet,
-   and opening that sheet closes the popover. The popover overlays the conversation and scrolls internally,
-   with height capped at 420 dp and by the available space above the composer. Rows have a 48 dp minimum
+   Tapping the menu item opens a popover anchored below the header, aligned to the right edge of the header actions.
+   It overlays the conversation and never changes its height; the list scrolls internally, with height capped at
+   420 dp. Rows have a 48 dp minimum
    touch target, a model name, an optional catalog note, and a check on the current model. Search appears
    above six models and shows the query when no models match. An OpenCode catalog with provider metadata
    groups by provider, with the current provider first and the others alphabetical. Antigravity uses one row

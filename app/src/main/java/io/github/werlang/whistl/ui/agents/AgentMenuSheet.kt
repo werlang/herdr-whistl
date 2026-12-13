@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -61,6 +62,9 @@ const val AGENT_CLOSE_CONFIRM_TAG: String = "agent-close-confirm"
  */
 data class AgentModeMenuAction(val label: String, val onSelect: () -> Unit)
 
+/** The Agent screen's model entry; it lives here because a model control must not take typing width. */
+data class AgentModelMenuAction(val label: String, val contentDescription: String, val onSelect: () -> Unit)
+
 /**
  * The action sheet of one agent (phase 9, SPEC §2.4): Interrupt, Close & Remove, Rename, Pin/Unpin, Check limits.
  *
@@ -80,6 +84,7 @@ data class AgentModeMenuAction(val label: String, val onSelect: () -> Unit)
  * @param onShowLimits asks the agent's machine for its subscription limits.
  * @param onDismiss closes the sheet.
  * @param modeAction the Agent screen's optional Show chat / Show terminal action; absent elsewhere.
+ * @param modelAction the Agent screen's model picker entry; absent from other agent menus.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +101,7 @@ fun AgentMenuSheet(
     onShowLimits: () -> Unit,
     onDismiss: () -> Unit,
     modeAction: AgentModeMenuAction? = null,
+    modelAction: AgentModelMenuAction? = null,
 ) {
     val tokens = LocalWhistlTokens.current
     ModalBottomSheet(
@@ -183,6 +189,12 @@ fun AgentMenuSheet(
                             onDismiss()
                         })
                     }
+                    modelAction?.let { action ->
+                        SheetAction(action.label, onClick = {
+                            action.onSelect()
+                            onDismiss()
+                        }, contentDescription = action.contentDescription)
+                    }
                     // A finished agent has nothing to interrupt; the other actions always make sense.
                     if (menu.row.live) {
                         SheetAction(stringResource(R.string.agents_action_interrupt), onInterrupt)
@@ -212,12 +224,24 @@ fun AgentMenuSheet(
  * @param danger whether the action is destructive.
  */
 @Composable
-private fun SheetAction(label: String, onClick: () -> Unit, danger: Boolean = false) {
-    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+private fun SheetAction(
+    label: String,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+    contentDescription: String? = null,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) {
         Text(
             text = label,
             color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().then(
+                if (contentDescription == null) Modifier else Modifier.semantics {
+                    this.contentDescription = contentDescription
+                },
+            ),
         )
     }
 }

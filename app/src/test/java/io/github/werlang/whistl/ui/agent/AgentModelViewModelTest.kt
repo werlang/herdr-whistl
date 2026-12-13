@@ -102,6 +102,20 @@ class AgentModelViewModelTest {
     }
 
     @Test
+    fun choosingTheHeaderMenuModelEntryPublishesPickerState() = runTest {
+        val (_, vm, _) = openClaude()
+        assertEquals("Claude Sonnet", vm.state.value.model.detected?.label)
+
+        vm.onOpenMenu()
+        assertTrue(vm.state.value.menuOpen)
+        vm.onOpenModelPicker()
+        runCurrent()
+
+        assertTrue(vm.state.value.model.pickerOpen)
+        assertFalse(vm.state.value.menuOpen)
+    }
+
+    @Test
     fun aSecondSelectionWhilePendingSendsNothingElse() = runTest {
         val (h, vm, _) = openClaude()
         vm.onSelectModel("opus")

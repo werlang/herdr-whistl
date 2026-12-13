@@ -178,6 +178,7 @@
     <string name="agent_model_chip">Model</string>
     <string name="agent_model_pending">%1$s · …</string>
     <string name="agent_model_chip_description">Model: %1$s. Switch model.</string>
+    <string name="agent_model_menu_description">Model: %1$s. Switch model.</string>
     <string name="agent_model_chip_description_unknown">Switch model.</string>
     <string name="agent_model_chip_description_pending">Switching model to %1$s.</string>
     <string name="agent_model_chip_description_offline">Model switching is off while the machine is offline.</string>

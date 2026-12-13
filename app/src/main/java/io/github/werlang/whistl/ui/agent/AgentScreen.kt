@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -165,9 +167,11 @@ import io.github.werlang.whistl.domain.TerminalSelection
 import io.github.werlang.whistl.platform.AndroidClipboardWriter
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.keyNameRes
+import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.ui.agents.AgentMenu
 import io.github.werlang.whistl.ui.agents.AgentMenuSheet
 import io.github.werlang.whistl.ui.agents.AgentModeMenuAction
+import io.github.werlang.whistl.ui.agents.AgentModelMenuAction
 import io.github.werlang.whistl.ui.agents.AgentRow
 import io.github.werlang.whistl.ui.machines.ClipboardWriter
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
@@ -332,7 +336,7 @@ fun AgentContent(
     val pickerOpen = state.model.pickerOpen && state.model.catalog != null
     val pickerBounds = remember { ModelPickerBounds() }
     val dismissPicker by rememberUpdatedState(onCloseModelPicker)
-    var composerHeight by remember { mutableIntStateOf(0) }
+    var headerHeight by remember { mutableIntStateOf(0) }
     BackHandler(enabled = pickerOpen) { dismissPicker() }
     val outsideDismiss = if (pickerOpen) {
         Modifier.pointerInput(pickerBounds) {
@@ -357,6 +361,7 @@ fun AgentContent(
                 onReconnect = onReconnect,
                 onOptions = onOpenMenu,
                 onMode = onMode,
+                modifier = Modifier.onSizeChanged { headerHeight = it.height },
             )
             when (state.mode) {
                 AgentViewMode.Terminal -> TerminalOutput(
@@ -393,44 +398,39 @@ fun AgentContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .testTag(AGENT_COMPOSER_TAG)
                     .background(MaterialTheme.colorScheme.background)
-                    .onSizeChanged { composerHeight = it.height }
                     .padding(start = COMPOSER_GUTTER, end = COMPOSER_GUTTER, top = 8.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // The line the user types, compact, right under the status bar, with Send beside it (0.6.0). The same
                 // composer feeds both surfaces: chat and terminal both send through terminal.send.
-                InputRow(
-                    state = state,
-                    onInput = onInputChange,
-                    onSend = onSend,
-                    onSendKeys = onSendKeys,
-                    keyboardRequest = keyboardRequest,
-                    modelTrigger = if (state.model.catalog == null) null else { width ->
-                        ModelPickerTrigger(
-                            state = state,
-                            maxWidth = width,
-                            onClick = if (pickerOpen) onCloseModelPicker else onOpenModelPicker,
-                            modifier = Modifier.onGloballyPositioned { pickerBounds.trigger = it },
-                        )
-                    },
-                )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val compact = maxWidth < 340.dp
+                    // At 320 dp, reclaim the outer gutters and gap so the field still gets 85% of the full row.
+                    InputRow(
+                        state = state,
+                        onInput = onInputChange,
+                        onSend = onSend,
+                        onSendKeys = onSendKeys,
+                        keyboardRequest = keyboardRequest,
+                        modifier = if (compact) {
+                            Modifier.offset(x = -COMPOSER_GUTTER).requiredWidth(maxWidth + COMPOSER_GUTTER * 2)
+                        } else Modifier,
+                        sendGap = if (compact) 0.dp else INPUT_SEND_GAP,
+                    )
+                }
                 // Shortcuts and VT gestures belong to the terminal surface only (SPEC §2.5).
                 if (state.mode == AgentViewMode.Terminal) {
                     KeyBar(state = state, onKey = onKey)
                 }
             }
         }
-        if (pickerOpen && composerHeight > 0) {
-            val composerHeightDp = with(LocalDensity.current) { composerHeight.toDp() }
+        if (pickerOpen && headerHeight > 0) {
+            val headerHeightDp = with(LocalDensity.current) { headerHeight.toDp() }
             Box(
-                modifier = Modifier.matchParentSize().padding(
-                    start = COMPOSER_GUTTER,
-                    top = 8.dp,
-                    end = COMPOSER_GUTTER + INPUT_HEIGHT + INPUT_SEND_GAP,
-                    bottom = composerHeightDp + 6.dp,
-                ),
-                contentAlignment = Alignment.BottomEnd,
+                modifier = Modifier.matchParentSize().padding(top = headerHeightDp + 4.dp, end = COMPOSER_GUTTER),
+                contentAlignment = Alignment.TopEnd,
             ) {
                 ModelPickerPopover(
                     model = state.model,
@@ -490,18 +490,25 @@ fun AgentContent(
                     )
                 },
             ),
+            modelAction = state.model.catalog?.let {
+                val modelAndEffort = modelMenuLabel(state.model)
+                AgentModelMenuAction(
+                    label = modelAndEffort,
+                    contentDescription = stringResource(R.string.agent_model_menu_description, modelAndEffort),
+                    onSelect = onOpenModelPicker,
+                )
+            },
         )
     }
 }
 
 private class ModelPickerBounds {
     var screen: LayoutCoordinates? = null
-    var trigger: LayoutCoordinates? = null
     var popover: LayoutCoordinates? = null
 
     fun isOutside(position: Offset): Boolean {
         val parent = screen?.takeIf { it.isAttached } ?: return false
-        return listOf(trigger, popover).none { child ->
+        return listOf(popover).none { child ->
             child != null && child.isAttached && parent.localBoundingBoxOf(child).contains(position)
         }
     }
@@ -525,9 +532,10 @@ private fun AgentHeader(
     onReconnect: () -> Unit,
     onOptions: () -> Unit,
     onMode: (AgentViewMode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag(AGENT_HEADER_TAG)
             .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
@@ -583,6 +591,20 @@ private fun AgentHeader(
             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.agent_options))
         }
     }
+}
+
+/** The header menu carries the current choice so model selection costs no typing width. */
+@Composable
+private fun modelMenuLabel(model: AgentModelUiState): String {
+    val pending = model.phase as? ModelSwitchPhase.Pending
+    val detection = model.detected ?: model.chosen ?: (model.phase as? ModelSwitchPhase.Confirmed)?.detected
+    val modelName = pending?.targetLabel ?: detection?.let { detected ->
+        model.catalog?.optionFor(detected.id)?.label ?: detected.label
+    } ?: stringResource(R.string.agent_model_chip)
+    val effort = pending?.targetEffort ?: model.effort ?: detection?.effort
+    return effort?.let {
+        stringResource(R.string.agent_model_chip_with_effort, modelName, stringResource(effortLabelRes(it)))
+    } ?: modelName
 }
 
 /** The terminal's padding inside its box, in dp. */
@@ -2757,7 +2779,7 @@ private fun sentKeyText(key: SentKey): String =
 /**
  * The one line a thumb types in (0.6.0): a compact field with the machine's user as its placeholder, and Send beside it.
  * Tap sends the line with Return; holding it presses the same text as keys, without Return (0.6.1), which is what a TUI
- * that waits on one key needs.
+ * that waits on one key needs. It contains only the field and Send because a model control must not cost typing space.
  *
  * @param state the screen's state, for whether input is on and what is typed.
  * @param onInput called with the field's value as the user edits it.
@@ -2773,7 +2795,8 @@ private fun InputRow(
     onSend: () -> Unit,
     onSendKeys: () -> Unit,
     keyboardRequest: Int,
-    modelTrigger: (@Composable (Dp) -> Unit)?,
+    modifier: Modifier = Modifier,
+    sendGap: Dp = INPUT_SEND_GAP,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -2793,11 +2816,10 @@ private fun InputRow(
     LaunchedEffect(state.canType) { if (state.canType) openKeyboard() }
     LaunchedEffect(keyboardRequest) { if (keyboardRequest > 0) openKeyboard() }
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Keep room for typing before giving the model trigger the remaining width.
-        val triggerWidth = (maxWidth - INPUT_HEIGHT - INPUT_SEND_GAP - 4.dp - 144.dp)
-            .coerceIn(MinTouchTarget, 172.dp)
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier.weight(1f).heightIn(min = INPUT_HEIGHT).testTag(AGENT_INPUT_TAG),
+        ) {
             BasicTextField(
                 value = state.input,
                 onValueChange = onInput,
@@ -2823,9 +2845,8 @@ private fun InputRow(
                     keyboardType = KeyboardType.Ascii,
                 ),
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .heightIn(min = INPUT_HEIGHT)
-                    .testTag(AGENT_INPUT_TAG)
                     .focusRequester(focus)
                     .drawBehind {
                         drawRoundRect(
@@ -2851,36 +2872,32 @@ private fun InputRow(
                     }
                 },
             )
-            if (modelTrigger != null) {
-                Spacer(Modifier.width(4.dp))
-                modelTrigger(triggerWidth)
-            }
-            Spacer(Modifier.width(INPUT_SEND_GAP))
-            // Tap sends the line with Return; holding it sends the same text as keys, without Return — the way a TUI asks
-            // for one key after a leader such as Ctrl+X (0.6.1).
-            Box(
-                modifier = Modifier
-                    .size(INPUT_HEIGHT)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        enabled = state.canSend,
-                        onClick = onSend,
-                        onLongClick = onSendKeys,
-                    )
-                    .testTag(AGENT_SEND_TAG)
-                    .semantics { contentDescription = sendLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_send),
-                    contentDescription = null,
-                    tint = when {
-                        state.canSend -> MaterialTheme.colorScheme.primary
-                        state.canType -> tokens.muted
-                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    },
+        }
+        Spacer(Modifier.width(sendGap))
+        // Tap sends the line with Return; holding it sends the same text as keys, without Return — the way a TUI asks
+        // for one key after a leader such as Ctrl+X (0.6.1).
+        Box(
+            modifier = Modifier
+                .size(INPUT_HEIGHT)
+                .clip(CircleShape)
+                .combinedClickable(
+                    enabled = state.canSend,
+                    onClick = onSend,
+                    onLongClick = onSendKeys,
                 )
-            }
+                .testTag(AGENT_SEND_TAG)
+                .semantics { contentDescription = sendLabel },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_send),
+                contentDescription = null,
+                tint = when {
+                    state.canSend -> MaterialTheme.colorScheme.primary
+                    state.canType -> tokens.muted
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                },
+            )
         }
     }
 }
@@ -2888,12 +2905,15 @@ private fun InputRow(
 /** The test tag of the input field. */
 const val AGENT_INPUT_TAG: String = "agent-input"
 
+/** Test tag for the composer subtree, which must contain no model control. */
+const val AGENT_COMPOSER_TAG: String = "agent-composer"
+
 /** The test tag of the send button. */
 const val AGENT_SEND_TAG: String = "agent-send"
 
 /** The height of the input row: one compact line, and no smaller than a touch target. */
 private val INPUT_HEIGHT: Dp = MinTouchTarget
-private val INPUT_SEND_GAP: Dp = 8.dp
+private val INPUT_SEND_GAP: Dp = 4.dp
 private val COMPOSER_GUTTER: Dp = 8.dp
 
 /** The corner radius of the input field. */
