@@ -6,22 +6,29 @@ Where the implementation had to choose something the spec does not pin down. Rea
 ## Agent menu model picker
 
 The model popover is an overlay in the Agent screen, anchored below the header and aligned to its actions edge. Its
-scrollable height is capped at 420 dp and overlays the conversation. The action sheet contains its trigger; the composer
-keeps only the text field and Send because the model control must not take typing width. The Agent screen has no session picker.
+scrollable height is capped at 420 dp and overlays the conversation. The action sheet contains its trigger labeled
+simply "Change model" / "Alterar modelo" (never repeating the active model or effort); the composer keeps only the text
+field and Send because the model control must not take typing width. The Agent screen has no session picker.
 
-The app resolves its curated model catalog from the foreground harness and reads the current choice from the
-terminal footer. Antigravity already has labeled family rows linked to explicit variant ids. Its effort choice
-still applies to the next family selection. Claude Code has curated notes and harness-wide effort levels.
-The Claude transcript reader reads session metadata and JSONL, so it cannot supply the per-model notes and
-efforts that the mod gets from the CLI's stream-JSON initialization. The `/model` command remains the native
-picker. Codex uses localized curated notes. Its JSONL reader does not query app-server `model/list`, which
-would supply display names, descriptions and per-model reasoning levels.
+The popover follows the desktop `agent-chat` mod's two-screen structure (`model-control.js`, `main.js`):
 
-OpenCode's SQLite transcript reader reads the session, messages and parts, and its footer can identify a
-current model. It has no provider inventory, so the shipped picker offers the native `/models` action.
-The grouping code uses provider metadata when it is supplied on a catalog row. The mod's read-only
-`/api/model` query supplies model ids and provider ids, and `/api/provider` supplies provider display names.
-Wiring those discovery requests into the Android catalog is separate from this presentation change.
+- **Effort screen first:** when the active (or staged) model exposes effort levels, the popover opens on the discrete
+  effort slider (`Slider` with a custom 48 dp thumb target wrapping a 28 dp bright circle) positioned at
+  `resolveEffortIndex` (exact match → `default`/`auto` alias when unknown → `medium` → middle). Dragging only updates
+  the preview value; releasing (`onValueChangeFinished`) or tapping a stop label commits once and closes the popover.
+  When a harness or model exposes no effort levels, the popover opens directly on the model list with no empty slider.
+- **Model list second:** tapping the model header row opens the searchable list (search field shown only above 6
+  models), grouped by provider for OpenCode and by family for Antigravity, with a check on the active model. Choosing a
+  model with multiple effort levels stages it (`pendingModel`) and returns to the effort slider for that model; choosing
+  a model with at most one effort stop applies it immediately and closes; choosing the already-active model closes
+  without sending a redundant command. Returning via Back preserves `pendingModel`.
+- **Faithful discovery:** curated model lists and `ModelNote` were removed. `MachineModelCatalogRepository` discovers
+  models over the live machine's `machine.exec` using fixed `argv` arrays (no user input interpolated): Claude Code's
+  `stream-json` initialize handshake, OpenCode's `GET /api/model` + `GET /api/provider`, Codex's `app-server`
+  `model/list` FIFO script, and Antigravity's `agy models`. Results are cached per `(machineId, harnessId)` for 60 s
+  (5 s for Codex until a catalog lands); failed refreshes retain the last good catalog, and harnesses with no catalog
+  show an honest "The harness did not report models" state alongside the native picker and optional custom id. Switching
+  continues to use `ModelSwitcher`'s `terminal.send` path.
 
 ## Chat transcripts
 

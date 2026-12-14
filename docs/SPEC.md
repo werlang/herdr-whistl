@@ -352,39 +352,55 @@ and the label **New agent**.
    app, and scrolling above the tail all show the text whole, and a reveal in progress finishes at once. The reply's
    text is whole in the conversation the whole time; only the drawing is cut, so selecting and copying use what is
    shown and the text is never altered.
-   The Agent header's **actions menu** contains the model item in both Terminal and Chat. It shows the current model
-   and effort when known (for example, "Gemini 4 Neon · Medium"), or "Model"/"Modelo" when the current model is
-   unknown. Its accessibility description names the model and says that it can be changed. The composer contains only
-   the text field and Send, so model controls never take typing width. The item appears only for harnesses with a
-   model catalog. Identity follows the same foreground precedence
-   as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns the identity;
-   otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never harness
-   identities. The chip stays visible with the last known model, dimmed to 38% and disabled while the machine is
-   offline, the terminal is gone or finished, or the agent is blocked.
+   The Agent header's **actions menu** contains the model item in both Terminal and Chat. Its label and accessibility
+   description name only the action ("Change model"/"Alterar modelo"), never the active model or effort; the current
+   model and effort are shown once the popover opens. The composer contains only the text field and Send, so model
+   controls never take typing width. The item appears only for known agent harnesses. Identity follows the same
+   foreground precedence as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns
+   the identity; otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never
+   harness identities. When the machine is offline, the terminal is gone or finished, or the agent is blocked, switching
+   is disabled.
    Tapping the menu item opens a popover anchored below the header, aligned to the right edge of the header actions.
-   It overlays the conversation and never changes its height; the list scrolls internally, with height capped at
-   420 dp. Rows have a 48 dp minimum
-   touch target, a model name, an optional catalog note, and a check on the current model. Search appears
-   above six models and shows the query when no models match. An OpenCode catalog with provider metadata
-   groups by provider, with the current provider first and the others alphabetical. Antigravity uses one row
-   per family, with the existing variants behind the family choice. Claude Code and Codex show flat catalogs
-   with their notes. A separate effort section follows the model rows and checks the current effort. The
-   custom id field ("Other model…"/"Outro modelo…") and the native picker action ("More models…"/"Mais modelos…")
-   keep their existing harness support. Claude Code's native picker action is the last item in its model list.
-   The curated catalogs are Claude Code (`default`, `sonnet`, `opus`, `haiku`, `opusplan`; effort `low`–`max` through
-   `/effort`), Codex (`gpt-5.4`, `gpt-5.3-codex`, `gpt-5.2-codex`, `o3`, `o4-mini`), Antigravity (`gemini-4-neon`
-   and `gemini-3.1-pro` with `-low`/`-medium`/`-high` variants, plus `claude-sonnet-4-6` and
-   `claude-opus-4-6-thinking`), Gemini CLI (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`), and
-   OpenCode, which opens `/models`. Other known agents offer `/model`, with a custom id for Copilot and Aider only.
-   A model or effort sends exactly one `terminal.send` command (`/model <id>` or `/effort <level>`); a second tap
-   while the switch is pending sends nothing. A custom id is trimmed and refused when blank, over 128 characters or
-   containing whitespace or an ISO control character. A native picker closes the popover, returns Chat to Terminal so
-   the picker is visible, and flashes the opened command. A model command shows the target on the chip while pending;
-   when the terminal's confirmation line or harness footer names the target within six seconds, the chip shows the
-   confirmed model and the status bar flashes it. A footer that stays covered or unreadable settles into a remembered
-   choice after six seconds instead of leaving the chip pending, and a later screen reading takes precedence. A
-   refusal (offline, gone, blocked or refused) shows the existing notice and leaves the chip ready for a clean retry.
-   None of this adds a `machine.exec` call or writes anything on the machine.
+   It overlays the conversation and never changes its height; its height is capped at 420 dp and lists scroll internally.
+   The popover is a two-screen control matching the Herdr desktop agent-chat mod:
+   - **Effort screen (default when the active model offers effort levels):** opens on a header row showing the active
+     (or staged) model name, provider or harness label, and a "Models"/"Modelos" chevron button that opens the model
+     list, followed by a discrete effort slider positioned on the current effort stop (resolved by exact match, then
+     `default`/`auto` alias when unknown, then `medium`, then the middle of the scale). The slider uses a Material 3
+     `Slider` with a custom thumb (at least 48 dp touch target, visually a ~28–32 dp bright circle), localized stop
+     labels, and the active/previewed stop in text. Dragging previews without sending any command; releasing the slider
+     (or tapping a stop label) applies the effort — together with any staged model — once and closes the popover.
+     Releasing on the stop already in use without a staged model closes the popover without sending anything. When the
+     harness or current model exposes no effort levels (or discovery returned none), the popover opens directly on the
+     model list with no empty slider.
+   - **Model list (second screen):** shows a back button to the effort screen (preserving any staged model) whenever an
+     effort screen is available, a search field only above six models (showing the query when no models match), rows
+     with a 48 dp minimum touch target, the real model name, optional description text reported by the harness itself
+     (never invented notes), and a check on the current model. OpenCode catalogs with provider metadata group by
+     provider with the active provider first and the others alphabetical; Antigravity groups flat effort-suffixed
+     entries into one row per family. Picking a model that offers multiple effort stops stages it (`pendingModel`) and
+     returns to the effort screen showing that model's stops (with an explicit Apply/Cancel bar as well as slider
+     release); picking a model with no effort choices (at most one stop) applies it immediately and closes the popover;
+     picking the already-active model closes the popover without sending a redundant command. The custom id field
+     ("Other model…"/"Outro modelo…") and the native picker action ("More models…"/"Mais modelos…") keep their existing
+     harness support, and both close the popover when submitted.
+   **Faithful catalog discovery:** the app never invents curated model lists as if they came from the harness. For the
+   four harnesses with a CLI discovery path, Whistl queries the remote machine through `machine.exec` with fixed `argv`
+   arrays (nothing interpolated): Claude Code (`claude -p --input-format stream-json --output-format stream-json
+   --verbose --no-session-persistence --bare` initialize handshake), OpenCode (`opencode api GET /api/model` and
+   `GET /api/provider`), Codex (`codex app-server` `model/list` JSON-RPC handshake), and Antigravity (`agy models`).
+   Results are cached per machine and harness for 60 seconds (5 seconds for Codex while no catalog has been discovered
+   yet); a failed refresh keeps the last good catalog. When a harness has no discovery command or discovery fails with
+   no cached catalog, the popover shows an honest empty state ("The harness did not report models"/"O harness não
+   informou os modelos") alongside the native picker action and, where supported, the custom model id field.
+   Model and effort changes keep Whistl's `terminal.send` path (`/model <id>`, `/effort <level>`, Antigravity family
+   variant ids, or Codex `--reasoning=<level>`); a second tap while a switch is pending sends nothing. For Claude Code,
+   applying a staged model together with an effort sends `/model <id>` followed shortly by `/effort <level>`. A custom
+   id is trimmed and refused when blank, over 128 characters or containing whitespace or an ISO control character. A
+   native picker closes the popover, returns Chat to Terminal so the picker is visible, and flashes the opened command.
+   A pending switch stays visible until the terminal confirmation line or footer confirms it within six seconds (flashing
+   the confirmed model or effort in the status bar) or settles into a remembered choice after six seconds; a refusal
+   (offline, gone, blocked or refused) shows the existing notice and leaves the control ready for a clean retry.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
    Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
    also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.

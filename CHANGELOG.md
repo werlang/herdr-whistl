@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Model control rebuilt with effort slider and live harness catalogs.** The Agent action sheet now labels the entry
+  simply "Change model" / "Alterar modelo". Opening it lands on a discrete effort slider with a large handle that
+  applies on release and closes the popover, with the searchable model list on a second screen (or shown directly when a
+  harness has no effort levels). Curated model lists and invented notes were replaced by live discovery from Claude
+  Code, OpenCode, Codex and Antigravity over `machine.exec`, degrading honestly when a harness does not report models.
+
 ### Fixed
 
 - **Agent renames sync both ways with the Herdr desktop.** Renaming an agent now writes its desktop tab's `name` in the
