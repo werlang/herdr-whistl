@@ -37,15 +37,18 @@ import io.github.werlang.whistl.platform.SharedPreferencesSettingsStore
 import io.github.werlang.whistl.platform.SharedPreferencesSpacesCache
 import io.github.werlang.whistl.core.log.Log
 import io.github.werlang.whistl.data.DefaultPinnedAgents
+import io.github.werlang.whistl.data.DefaultSendModes
 import io.github.werlang.whistl.data.DefaultLimitsRepository
 import io.github.werlang.whistl.data.HttpUpdateRepository
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.MachineChatTranscriptService
 import io.github.werlang.whistl.data.PinnedAgents
+import io.github.werlang.whistl.data.SendModes
 import io.github.werlang.whistl.data.UpdateRepository
 import io.github.werlang.whistl.domain.AppVersion
 import io.github.werlang.whistl.platform.AndroidAppInstaller
 import io.github.werlang.whistl.platform.SharedPreferencesPinnedAgentsStore
+import io.github.werlang.whistl.platform.SharedPreferencesSendModesStore
 import io.github.werlang.whistl.platform.AppInstaller
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +107,9 @@ class AppContainer(
 
     /** The agents the user pinned, kept on this device (SPEC §2.4). */
     val pins: PinnedAgents = DefaultPinnedAgents(SharedPreferencesPinnedAgentsStore(context.applicationContext))
+
+    /** The per-terminal send mode (`steer` / `queue`), kept on this device (SPEC §2.5). */
+    val sendModes: SendModes = DefaultSendModes(SharedPreferencesSendModesStore(context.applicationContext))
 
     /**
      * The machine the Spaces screen is filtered to, or `null` for every machine. Tapping a machine card sets it before
