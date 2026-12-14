@@ -64,12 +64,18 @@
     <string name="agent_notice_finished_a11y">This program has finished. It is read-only.</string>
     <string name="agent_notice_blocked">The program refused the text. Try again.</string>
     <string name="agent_notice_refused">The machine did not accept that. Try again.</string>
+    <string name="agent_notice_queued">%1$d queued</string>
+
+    <!-- Send mode (SPEC §2.5). Lives in the Agent menu so the composer keeps its full typing width. -->
+    <string name="agent_send_mode_steer">Send now</string>
+    <string name="agent_send_mode_queue">Queue</string>
+    <string name="agent_send_mode_menu">Send mode: %1$s</string>
+    <string name="agent_send_mode_description_steer">Send mode: Send now. Switch to Queue.</string>
+    <string name="agent_send_mode_description_queue">Send mode: Queue. Switch to Send now.</string>
 
     <!-- Agent chat (SPEC §2.5). Terminal is the default surface; the transcript is normalized and never parsed from the screen. -->
     <string name="agent_view_terminal">Terminal</string>
     <string name="agent_view_chat">Chat</string>
-    <string name="agent_mode_description_terminal">Terminal shown. Show chat.</string>
-    <string name="agent_mode_description_chat">Chat shown. Show terminal.</string>
     <string name="agent_mode_show_chat">Show chat</string>
     <string name="agent_mode_show_terminal">Show terminal</string>
     <string name="agent_chat_user">You</string>

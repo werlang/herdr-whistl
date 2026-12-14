@@ -62,7 +62,6 @@ import io.github.werlang.whistl.ui.settings.LICENSES_SHEET_TAG
 import io.github.werlang.whistl.ui.space.NEW_AGENT_TAG
 import io.github.werlang.whistl.ui.space.PICKER_SHEET_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.spaces.CLOSE_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_CLOSE_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_RENAME_TAG
@@ -861,8 +860,8 @@ abstract class ScreenHarness {
             ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong, ShotScreen.AgentChatScrolled,
             ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
             -> {
-                // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
-                composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+                // Switching surfaces lives in the Agent menu (SPEC §2.5); the screenshots enter Chat through it.
+                switchAgentMode(showChat = true)
                 composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
                 if (screen == ShotScreen.AgentChatThought) {
                     clickByText(app.getString(R.string.agent_chat_thought), scroll = true)
@@ -939,6 +938,20 @@ abstract class ScreenHarness {
     private fun connectAndWait(tag: String) {
         composeRule.onNodeWithTag(ADD_CONNECT_TAG, useUnmergedTree = true).performClick()
         composeRule.waitUntilAtLeastOneExists(hasTestTag(tag), timeoutMillis = SHEET_TIMEOUT_MS)
+        composeRule.waitForIdle()
+    }
+
+    /** Opens the Agent screen's action sheet and chooses Show chat or Show terminal (SPEC §2.5). */
+    protected fun switchAgentMode(showChat: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        val description = app.getString(R.string.agent_options)
+        composeRule.onNode(hasContentDescription(description) and hasClickAction()).performClick()
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_ACTIONS_SHEET_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
+        val label = app.getString(if (showChat) R.string.agent_mode_show_chat else R.string.agent_mode_show_terminal)
+        clickByText(label)
+        composeRule.waitUntil(timeoutMillis = SHEET_TIMEOUT_MS) {
+            composeRule.onAllNodes(hasTestTag(AGENT_ACTIONS_SHEET_TAG)).fetchSemanticsNodes().isEmpty()
+        }
         composeRule.waitForIdle()
     }
 

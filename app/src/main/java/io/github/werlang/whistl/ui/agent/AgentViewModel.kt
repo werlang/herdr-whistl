@@ -17,12 +17,15 @@ import io.github.werlang.whistl.data.ActionResult
 import io.github.werlang.whistl.data.AgentAction
 import io.github.werlang.whistl.data.AgentsRepository
 import io.github.werlang.whistl.data.ConnectionState
+import io.github.werlang.whistl.data.DefaultSendModes
 import io.github.werlang.whistl.data.FontSize
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.LimitsResult
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachinesRepository
 import io.github.werlang.whistl.data.PinnedAgents
+import io.github.werlang.whistl.data.SendMode
+import io.github.werlang.whistl.data.SendModes
 import io.github.werlang.whistl.data.SettingsRepository
 import io.github.werlang.whistl.data.TerminalAction
 import io.github.werlang.whistl.data.TerminalHandle
@@ -93,6 +96,9 @@ enum class AgentNotice {
 
     /** Shown once, after the first line is sent: holding Send presses the text as keys (0.6.2). */
     HoldToSendKeys,
+
+    /** A submitted message was queued locally because the agent is working in [SendMode.Queue] (SPEC §2.5). */
+    Queued,
 }
 
 /** The status label the screen shows next to the status dot (SPEC §2.5). */
@@ -249,6 +255,10 @@ data class AgentUiState(
     val chatEnabled: Boolean = true,
     /** The model switcher's chip and sheet (SPEC §2.5). */
     val model: AgentModelUiState = AgentModelUiState(),
+    /** Whether messages submitted while the agent works go out immediately ([SendMode.Steer]) or wait ([SendMode.Queue]). */
+    val sendMode: SendMode = SendMode.Steer,
+    /** Number of messages currently held in the FIFO queue for this terminal. */
+    val queuedCount: Int = 0,
 )
 
 /**
@@ -296,6 +306,8 @@ private data class Interaction(
     val modelFlash: ModelFlash? = null,
     /** The visible tail when a switch was sent: the same footer is not read again as fresh output. */
     val modelBaseline: String? = null,
+    /** Messages held in FIFO order while the agent is working in [SendMode.Queue]. */
+    val queuedMessages: List<String> = emptyList(),
 )
 
 /**
@@ -337,6 +349,7 @@ class AgentViewModel(
     private val agentsRepo: AgentsRepository = agents,
     private val limits: LimitsRepository? = null,
     private val chat: ChatTranscriptService? = null,
+    private val sendModes: SendModes = DefaultSendModes(),
 ) : ViewModel() {
     private val handle = MutableStateFlow<TerminalHandle?>(null)
     private val interaction = MutableStateFlow(
@@ -402,6 +415,12 @@ class AgentViewModel(
     /** The key the pin is stored under, the same one the Agents list and the Space detail use. */
     private val pinKey: String = PinnedAgents.key(machineId, address)
 
+    /** The key this terminal's send mode is persisted under, matching [pinKey]. */
+    private val sendModeKey: String = SendModes.key(machineId, address)
+
+    /** Guards [drainQueue] so queued messages go out strictly one at a time in FIFO order. */
+    private var drainingQueue: Boolean = false
+
     /**
      * The machine's connection state. A machine that is no longer added has no state to observe — [MachinesRepository.observe]
      * throws for it — and reads as offline, which the screen already shows as a gone terminal rather than a crash (phase 6 P0-2).
@@ -411,18 +430,19 @@ class AgentViewModel(
     }
 
     /**
-     * What the screen owns — its interaction state, whether this agent is pinned, the machine's connection and the chat
-     * window — as one flow, so the screen's state stays a five-way combine.
+     * What the screen owns — its interaction state, whether this agent is pinned, its send mode, the machine's
+     * connection and the chat window — as one flow, so the screen's state stays a five-way combine.
      */
     private data class OwnState(
         val interaction: Interaction,
         val pinned: Boolean,
+        val sendMode: SendMode,
         val machineState: ConnectionState,
         val chat: ChatUiState,
     )
 
-    private val ownState = combine(interaction, pins.pinned, connection, chatState) { own, keys, state, chat ->
-        OwnState(own, pinKey in keys, state, chat)
+    private val ownState = combine(interaction, pins.pinned, sendModes.modes, connection, chatState) { own, keys, modes, state, chat ->
+        OwnState(own, pinKey in keys, modes[sendModeKey] ?: SendMode.Steer, state, chat)
     }
 
     private val screen = handle.flatMapLatest { open ->
@@ -502,6 +522,7 @@ class AgentViewModel(
             prefs.shortcutBar,
             own.interaction,
             own.pinned,
+            own.sendMode,
             own.machineState,
             own.chat,
         )
@@ -629,6 +650,19 @@ class AgentViewModel(
                 if (chatState.value.availability != ChatAvailability.Unsupported) updateChatForConnection()
                 if (connected && wasConnected != true && chatActive) chatWake.trySend(Unit)
                 wasConnected = connected
+            }
+        }
+        // Dispatches queued messages in FIFO order once the agent becomes idle or done while connected (SPEC §2.5).
+        viewModelScope.launch {
+            combine(screen, agent) { output, sighting ->
+                val terminal = sighting.now?.agent?.terminal
+                output.reach == TerminalReach.Connected &&
+                    terminal?.state == TerminalState.Live &&
+                    terminal.status in DRAINABLE_STATUSES
+            }.distinctUntilChanged().collect { ready ->
+                if (ready && interaction.value.queuedMessages.isNotEmpty()) {
+                    drainQueue()
+                }
             }
         }
     }
@@ -905,8 +939,10 @@ class AgentViewModel(
     }
 
     /**
-     * Send: the field's text goes out unmodified, with Enter, and a blocked agent receives it forced. Send never applies a
-     * latched Ctrl (phase 7 r5 amendment U3): Ctrl disarms, and only a bar key takes it. Empty text or no connection does nothing.
+     * Send: in [SendMode.Queue] while the agent is [AgentStatus.Working], holds the message in a FIFO queue until the
+     * agent becomes idle or done (matching the desktop mod's `send`/`drainQueue`, SPEC §2.5). Otherwise sends the text
+     * unmodified with Enter, forcing only when the agent is [AgentStatus.Blocked]. Send never applies a latched Ctrl
+     * (phase 7 r5 amendment U3): Ctrl disarms, and only a bar key takes it. Empty text or no connection does nothing.
      */
     fun onSend() {
         clearSessionNotice()
@@ -914,6 +950,17 @@ class AgentViewModel(
         if (!current.canSend) return
         val own = interaction.value
         val text = own.input.text
+        if (current.status == AgentStatus.Working && current.sendMode == SendMode.Queue) {
+            interaction.update {
+                it.copy(
+                    input = TextFieldValue(""),
+                    ctrlArmed = false,
+                    queuedMessages = it.queuedMessages + text,
+                    refusal = AgentNotice.Queued,
+                )
+            }
+            return
+        }
         val force = current.status == AgentStatus.Blocked
         interaction.value = own.copy(ctrlArmed = false)
         viewModelScope.launch {
@@ -927,6 +974,56 @@ class AgentViewModel(
                     interaction.value = now.copy(input = TextFieldValue(""), refusal = hint, taughtHold = true)
                 }
                 else -> interaction.value = interaction.value.copy(refusal = outcome.notice())
+            }
+        }
+    }
+
+    /** Whether the terminal is currently connected, live, and idle/done so the next queued message may go out. */
+    private fun canDrainQueueNow(): Boolean {
+        val open = handle.value ?: return false
+        if (open.screen.value.reach != TerminalReach.Connected) return false
+        val terminal = currentTerminal() ?: return false
+        return terminal.state == TerminalState.Live && terminal.status in DRAINABLE_STATUSES
+    }
+
+    /**
+     * Dispatches queued messages one at a time in FIFO order while the agent stays connected, live, and idle or done
+     * (SPEC §2.5). Stops between entries if the agent starts working again or a send fails, preserving unsent messages.
+     */
+    private fun drainQueue() {
+        if (drainingQueue) return
+        if (interaction.value.queuedMessages.isEmpty() || !canDrainQueueNow()) return
+        drainingQueue = true
+        viewModelScope.launch {
+            var failed = false
+            try {
+                while (interaction.value.queuedMessages.isNotEmpty() && canDrainQueueNow()) {
+                    val next = interaction.value.queuedMessages.first()
+                    val outcome = handle.value?.send(next, force = false) ?: TerminalAction.Offline
+                    if (outcome == TerminalAction.Done) {
+                        interaction.update { own ->
+                            val remaining = if (own.queuedMessages.firstOrNull() == next) {
+                                own.queuedMessages.drop(1)
+                            } else {
+                                own.queuedMessages
+                            }
+                            val clearNotice = own.refusal == AgentNotice.Queued && remaining.isEmpty()
+                            own.copy(
+                                queuedMessages = remaining,
+                                refusal = if (clearNotice) null else own.refusal,
+                            )
+                        }
+                    } else {
+                        failed = true
+                        interaction.update { it.copy(refusal = outcome.notice()) }
+                        break
+                    }
+                }
+            } finally {
+                drainingQueue = false
+                if (!failed && interaction.value.queuedMessages.isNotEmpty() && canDrainQueueNow()) {
+                    drainQueue()
+                }
             }
         }
     }
@@ -1109,6 +1206,15 @@ class AgentViewModel(
     fun onTogglePin() {
         pins.toggle(pinKey)
         interaction.value = interaction.value.copy(menuOpen = false)
+    }
+
+    /**
+     * Toggles this terminal between [SendMode.Steer] (send immediately) and [SendMode.Queue] (hold while working) and
+     * persists the preference for this terminal on this device (SPEC §2.5). Closes the menu like [onTogglePin].
+     */
+    fun onToggleSendMode() {
+        sendModes.toggle(sendModeKey)
+        interaction.update { it.copy(menuOpen = false) }
     }
 
     /**
@@ -1975,6 +2081,7 @@ class AgentViewModel(
         keyBar: List<ShortcutKey>,
         own: Interaction,
         pinned: Boolean,
+        sendMode: SendMode,
         machineState: ConnectionState,
         chatWindow: ChatUiState,
     ): AgentUiState {
@@ -2049,6 +2156,8 @@ class AgentViewModel(
                 effort = own.modelEffort,
                 flash = own.modelFlash,
             ),
+            sendMode = sendMode,
+            queuedCount = own.queuedMessages.size,
         )
     }
 
@@ -2110,6 +2219,12 @@ class AgentViewModel(
         val ERROR_AVAILABILITIES: Set<ChatAvailability> = setOf(
             ChatAvailability.ReadError,
             ChatAvailability.NoBase64,
+        )
+
+        /** Agent statuses that can receive a queued message, matching the desktop mod's `drainQueue` check. */
+        val DRAINABLE_STATUSES: Set<AgentStatus> = setOf(
+            AgentStatus.Idle,
+            AgentStatus.Done,
         )
     }
 }

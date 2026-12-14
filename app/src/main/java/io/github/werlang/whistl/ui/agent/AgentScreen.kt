@@ -153,6 +153,7 @@ import io.github.werlang.whistl.core.chat.ChatNoticeLevel
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.core.chat.ChatToolStatus
 import io.github.werlang.whistl.data.FontSize
+import io.github.werlang.whistl.data.SendMode
 import io.github.werlang.whistl.data.TerminalReach
 import io.github.werlang.whistl.domain.CellColor
 import io.github.werlang.whistl.domain.CellRun
@@ -173,6 +174,7 @@ import io.github.werlang.whistl.ui.agents.AgentMenuSheet
 import io.github.werlang.whistl.ui.agents.AgentModeMenuAction
 import io.github.werlang.whistl.ui.agents.AgentModelMenuAction
 import io.github.werlang.whistl.ui.agents.AgentRow
+import io.github.werlang.whistl.ui.agents.AgentSendModeMenuAction
 import io.github.werlang.whistl.ui.machines.ClipboardWriter
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlTokens
@@ -240,6 +242,7 @@ fun AgentScreen(
         onRenameDraft = viewModel::onRenameDraft,
         onConfirmRename = viewModel::onConfirmRename,
         onTogglePin = viewModel::onTogglePin,
+        onToggleSendMode = viewModel::onToggleSendMode,
         onShowLimits = viewModel::onShowLimits,
         onReconnect = viewModel::onReconnect,
         onPaneSize = viewModel::onPaneSize,
@@ -286,6 +289,7 @@ fun AgentContent(
     onRenameDraft: (String) -> Unit = {},
     onConfirmRename: () -> Unit = {},
     onTogglePin: () -> Unit = {},
+    onToggleSendMode: () -> Unit = {},
     onShowLimits: () -> Unit = {},
     onReconnect: () -> Unit = {},
     onPaneSize: (Int, Int) -> Unit = { _, _ -> },
@@ -360,7 +364,6 @@ fun AgentContent(
                 onBack = onBack,
                 onReconnect = onReconnect,
                 onOptions = onOpenMenu,
-                onMode = onMode,
                 modifier = Modifier.onSizeChanged { headerHeight = it.height },
             )
             when (state.mode) {
@@ -489,6 +492,22 @@ fun AgentContent(
                         else AgentViewMode.Chat,
                     )
                 },
+                icon = if (state.mode == AgentViewMode.Chat) TerminalModeIcon else ChatModeIcon,
+            ),
+            sendModeAction = AgentSendModeMenuAction(
+                label = stringResource(
+                    R.string.agent_send_mode_menu,
+                    stringResource(
+                        if (state.sendMode == SendMode.Queue) R.string.agent_send_mode_queue
+                        else R.string.agent_send_mode_steer,
+                    ),
+                ),
+                contentDescription = stringResource(
+                    if (state.sendMode == SendMode.Queue) R.string.agent_send_mode_description_queue
+                    else R.string.agent_send_mode_description_steer,
+                ),
+                icon = if (state.sendMode == SendMode.Queue) Icons.AutoMirrored.Filled.List else Icons.AutoMirrored.Filled.Send,
+                onToggle = onToggleSendMode,
             ),
             modelAction = state.model.catalog?.let {
                 val modelAndEffort = modelMenuLabel(state.model)
@@ -514,16 +533,13 @@ private class ModelPickerBounds {
     }
 }
 
-/** The test tag of the header's current-mode button: Chat in Chat, Terminal in Terminal. */
-const val AGENT_MODE_TAG: String = "agent-mode"
-
 /** The test tag of the header row, whose bottom edge is where the terminal viewport must start. */
 const val AGENT_HEADER_TAG: String = "agent-header"
 
 /**
- * The header: back, the name and address, Reconnect while the machine can be retried, the current mode and the options
- * button (SPEC §2.5). The mode control is the narrow, always-present way into the other surface; the action sheet repeats
- * it in words for discoverability and TalkBack.
+ * The header: back, the name and address, Reconnect while the machine can be retried, and the options button
+ * (SPEC §2.5). Switching between Terminal and Chat lives in the Agent action sheet rather than adding another icon to
+ * the top bar.
  */
 @Composable
 private fun AgentHeader(
@@ -531,7 +547,6 @@ private fun AgentHeader(
     onBack: () -> Unit,
     onReconnect: () -> Unit,
     onOptions: () -> Unit,
-    onMode: (AgentViewMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -572,21 +587,6 @@ private fun AgentHeader(
                 Text(stringResource(R.string.machine_reconnect))
             }
         }
-        // The icon is the surface that is showing now — a chat bubble in Chat, a terminal prompt in Terminal — so the
-        // current state is readable without a label and the action is the other surface. The description says both.
-        val inChat = state.mode == AgentViewMode.Chat
-        IconButton(
-            onClick = { onMode(if (inChat) AgentViewMode.Terminal else AgentViewMode.Chat) },
-            modifier = Modifier.size(MinTouchTarget).testTag(AGENT_MODE_TAG),
-        ) {
-            Icon(
-                imageVector = if (inChat) ChatModeIcon else TerminalModeIcon,
-                contentDescription = stringResource(
-                    if (inChat) R.string.agent_mode_description_chat
-                    else R.string.agent_mode_description_terminal,
-                ),
-            )
-        }
         IconButton(onClick = onOptions, modifier = Modifier.size(MinTouchTarget)) {
             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.agent_options))
         }
@@ -611,11 +611,10 @@ private fun modelMenuLabel(model: AgentModelUiState): String {
 private val TERMINAL_PADDING: Dp = 12.dp
 
 /**
- * The Chat mode icon: a speech bubble with a tail. It is the current surface shown in the header, not an action glyph
- * from a palette the app already has; material-icons-core carries no chat or terminal shape, and the app keeps its icon set
- * explicit instead of adding the extended dependency (SPEC §2.5).
+ * The Chat mode icon: a speech bubble with a tail, reused in the Agent action sheet because `material-icons-core`
+ * carries no chat shape and the app avoids `material-icons-extended` (SPEC §2.5, §3).
  */
-private val ChatModeIcon: ImageVector = ImageVector.Builder(
+internal val ChatModeIcon: ImageVector = ImageVector.Builder(
     name = "ChatMode",
     defaultWidth = 24.dp,
     defaultHeight = 24.dp,
@@ -635,10 +634,10 @@ private val ChatModeIcon: ImageVector = ImageVector.Builder(
 }.build()
 
 /**
- * The Terminal mode icon: a screen outline with a prompt chevron and a cursor line, the visual shorthand for a shell. It
- * is the current surface shown in the header (SPEC §2.5).
+ * The Terminal mode icon: a screen outline with a prompt chevron and a cursor line, reused in the Agent action sheet
+ * and the New agent picker because `material-icons-core` carries no terminal glyph (SPEC §2.5, §3).
  */
-private val TerminalModeIcon: ImageVector = ImageVector.Builder(
+internal val TerminalModeIcon: ImageVector = ImageVector.Builder(
     name = "TerminalMode",
     defaultWidth = 24.dp,
     defaultHeight = 24.dp,
@@ -1235,12 +1234,13 @@ private const val TIP_MS: Long = 8_000L
 
 /** The words for a notice, shown in the status bar (0.5.8). Short, so the message on the right stays whole. */
 @Composable
-private fun noticeText(notice: AgentNotice): String = when (notice) {
+private fun noticeText(notice: AgentNotice, queuedCount: Int): String = when (notice) {
     AgentNotice.Offline -> stringResource(R.string.agent_notice_offline)
     AgentNotice.Gone -> stringResource(R.string.agent_notice_gone)
     AgentNotice.Finished -> stringResource(R.string.agent_notice_finished)
     AgentNotice.NotTypable -> stringResource(R.string.agent_notice_not_typable)
     AgentNotice.HoldToSendKeys -> stringResource(R.string.agent_notice_hold_to_send_keys)
+    AgentNotice.Queued -> stringResource(R.string.agent_notice_queued, queuedCount.coerceAtLeast(1))
     AgentNotice.Blocked -> stringResource(R.string.agent_notice_blocked)
     AgentNotice.Refused -> stringResource(R.string.agent_notice_refused)
 }
@@ -1273,7 +1273,7 @@ private fun StatusBar(state: AgentUiState) {
     val flash = remember { mutableStateOf<String?>(null) }
     val ctrlHint = stringResource(R.string.agent_ctrl_on)
     val sentHint = state.lastKey?.let { key -> stringResource(R.string.agent_key_sent, sentKeyText(key)) }
-    val noticeHint = state.notice?.let { notice -> noticeText(notice) }
+    val noticeHint = state.notice?.let { notice -> noticeText(notice, state.queuedCount) }
     val noticeA11y = state.notice?.let { notice -> noticeA11yText(notice, state.machineName) }
     val modelHint = state.model.flash?.let { flash -> modelFlashText(flash) }
     val message = noticeHint ?: modelHint ?: sentHint

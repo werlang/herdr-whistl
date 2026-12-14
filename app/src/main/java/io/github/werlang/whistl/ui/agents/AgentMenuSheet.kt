@@ -9,24 +9,36 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -52,6 +64,21 @@ const val AGENT_ACTIONS_SHEET_TAG: String = "agent-actions-sheet"
 /** The test tag of the close confirmation's confirming button. */
 const val AGENT_CLOSE_CONFIRM_TAG: String = "agent-close-confirm"
 
+/** The test tag of the send-mode toggle row in the Agent screen's menu. */
+const val AGENT_SEND_MODE_MENU_TAG: String = "agent-menu-send-mode"
+
+/** Test tags for decorative leading icons in [AgentMenuSheet], so UI tests can verify icons exist without polluting TalkBack. */
+const val AGENT_MENU_ICON_MODE_TAG: String = "agent-menu-icon-mode"
+const val AGENT_MENU_ICON_SEND_MODE_TAG: String = "agent-menu-icon-send-mode"
+const val AGENT_MENU_ICON_INTERRUPT_TAG: String = "agent-menu-icon-interrupt"
+const val AGENT_MENU_ICON_CLOSE_TAG: String = "agent-menu-icon-close"
+const val AGENT_MENU_ICON_RENAME_TAG: String = "agent-menu-icon-rename"
+const val AGENT_MENU_ICON_PIN_TAG: String = "agent-menu-icon-pin"
+const val AGENT_MENU_ICON_LIMITS_TAG: String = "agent-menu-icon-limits"
+
+/** Leading icon size shared across overflow/hamburger action sheets. */
+private val MENU_ICON_SIZE = 20.dp
+
 /**
  * The optional surface switch the Agent screen adds to the sheet: Show chat or Show terminal. The label is localized by
  * the screen, because the sheet itself knows nothing about the agent's view mode; the Agents list and the Space detail
@@ -59,8 +86,29 @@ const val AGENT_CLOSE_CONFIRM_TAG: String = "agent-close-confirm"
  *
  * @property label the localized action label.
  * @property onSelect switches the surface; the sheet closes after it returns.
+ * @property icon optional decorative leading icon for the target surface.
  */
-data class AgentModeMenuAction(val label: String, val onSelect: () -> Unit)
+data class AgentModeMenuAction(
+    val label: String,
+    val onSelect: () -> Unit,
+    val icon: ImageVector? = null,
+)
+
+/**
+ * The Agent screen's per-terminal send-mode toggle (`steer` / `queue`), kept in the menu so the composer never loses
+ * typing width (SPEC §2.5).
+ *
+ * @property label localized label showing the active send mode.
+ * @property contentDescription localized accessibility description naming both current state and toggle action.
+ * @property icon decorative leading icon from `material-icons-core`.
+ * @property onToggle switches and persists the terminal's send mode.
+ */
+data class AgentSendModeMenuAction(
+    val label: String,
+    val contentDescription: String,
+    val icon: ImageVector,
+    val onToggle: () -> Unit,
+)
 
 /** The Agent screen's model entry; it lives here because a model control must not take typing width. */
 data class AgentModelMenuAction(val label: String, val contentDescription: String, val onSelect: () -> Unit)
@@ -84,6 +132,7 @@ data class AgentModelMenuAction(val label: String, val contentDescription: Strin
  * @param onShowLimits asks the agent's machine for its subscription limits.
  * @param onDismiss closes the sheet.
  * @param modeAction the Agent screen's optional Show chat / Show terminal action; absent elsewhere.
+ * @param sendModeAction the Agent screen's optional Steer / Queue toggle; absent elsewhere.
  * @param modelAction the Agent screen's model picker entry; absent from other agent menus.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,12 +150,16 @@ fun AgentMenuSheet(
     onShowLimits: () -> Unit,
     onDismiss: () -> Unit,
     modeAction: AgentModeMenuAction? = null,
+    sendModeAction: AgentSendModeMenuAction? = null,
     modelAction: AgentModelMenuAction? = null,
 ) {
     val tokens = LocalWhistlTokens.current
+    // Opens fully expanded: with the Agent screen's extra entries (mode, send mode, model), all actions must be visible at once.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         dragHandle = { SheetDragHandle() },
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         modifier = Modifier.testTag(AGENT_ACTIONS_SHEET_TAG),
     ) {
         Column(
@@ -184,30 +237,117 @@ fun AgentMenuSheet(
                     // The Agent screen's own surface switch. The sheet closes after the switch, as it does for Pin/Unpin;
                     // the list and the Space detail pass no mode action, so their menus keep the same five actions.
                     modeAction?.let { action ->
-                        SheetAction(action.label, onClick = {
-                            action.onSelect()
-                            onDismiss()
-                        })
+                        SheetAction(
+                            label = action.label,
+                            onClick = {
+                                action.onSelect()
+                                onDismiss()
+                            },
+                            leadingIcon = action.icon?.let { vector ->
+                                { tint ->
+                                    Icon(
+                                        imageVector = vector,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_MODE_TAG),
+                                    )
+                                }
+                            },
+                        )
                     }
+                    sendModeAction?.let { action ->
+                        SheetAction(
+                            label = action.label,
+                            onClick = action.onToggle,
+                            contentDescription = action.contentDescription,
+                            leadingIcon = { tint ->
+                                Icon(
+                                    imageVector = action.icon,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_SEND_MODE_TAG),
+                                )
+                            },
+                            modifier = Modifier.testTag(AGENT_SEND_MODE_MENU_TAG),
+                        )
+                    }
+                    // The model entry deliberately carries no invented icon (SPEC §3).
                     modelAction?.let { action ->
-                        SheetAction(action.label, onClick = {
-                            action.onSelect()
-                            onDismiss()
-                        }, contentDescription = action.contentDescription)
+                        SheetAction(
+                            label = action.label,
+                            onClick = {
+                                action.onSelect()
+                                onDismiss()
+                            },
+                            contentDescription = action.contentDescription,
+                        )
                     }
                     // A finished agent has nothing to interrupt; the other actions always make sense.
                     if (menu.row.live) {
-                        SheetAction(stringResource(R.string.agents_action_interrupt), onInterrupt)
+                        SheetAction(
+                            label = stringResource(R.string.agents_action_interrupt),
+                            onClick = onInterrupt,
+                            leadingIcon = { tint ->
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_INTERRUPT_TAG),
+                                )
+                            },
+                        )
                     }
-                    SheetAction(stringResource(R.string.agents_action_close), onClick = onAskClose, danger = true)
-                    SheetAction(stringResource(R.string.agents_action_rename), onStartRename)
                     SheetAction(
-                        stringResource(if (menu.row.pinned) R.string.agents_action_unpin else R.string.agents_action_pin),
-                        onTogglePin,
+                        label = stringResource(R.string.agents_action_close),
+                        onClick = onAskClose,
+                        danger = true,
+                        leadingIcon = { tint ->
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_CLOSE_TAG),
+                            )
+                        },
+                    )
+                    SheetAction(
+                        label = stringResource(R.string.agents_action_rename),
+                        onClick = onStartRename,
+                        leadingIcon = { tint ->
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_RENAME_TAG),
+                            )
+                        },
+                    )
+                    SheetAction(
+                        label = stringResource(if (menu.row.pinned) R.string.agents_action_unpin else R.string.agents_action_pin),
+                        onClick = onTogglePin,
+                        leadingIcon = { tint ->
+                            Icon(
+                                painter = painterResource(R.drawable.ic_pin),
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_PIN_TAG),
+                            )
+                        },
                     )
                     // The limits belong to the machine the agent runs on, not to the agent: the sheet says so in its header
                     // and shows every provider that answered there (0.7.5).
-                    SheetAction(stringResource(R.string.agents_action_limits), onShowLimits)
+                    SheetAction(
+                        label = stringResource(R.string.agents_action_limits),
+                        onClick = onShowLimits,
+                        leadingIcon = { tint ->
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(MENU_ICON_SIZE).testTag(AGENT_MENU_ICON_LIMITS_TAG),
+                            )
+                        },
+                    )
                     AgentLimitsBlock(menu.limitsLoading, menu.limits)
                 }
             }
@@ -217,11 +357,15 @@ fun AgentMenuSheet(
 
 /**
  * One action of the sheet. A danger action (Close & Remove) is written in the error colour, so it reads as destructive
- * before it is tapped.
+ * before it is tapped. When [leadingIcon] is provided, it renders decoratively to the left of the label while keeping
+ * the 48 dp minimum touch target (SPEC §3).
  *
  * @param label the action's text.
  * @param onClick called when the action is tapped.
  * @param danger whether the action is destructive.
+ * @param contentDescription optional semantic override for the action label.
+ * @param leadingIcon optional decorative icon receiving the resolved content tint.
+ * @param modifier optional modifier for the action button.
  */
 @Composable
 private fun SheetAction(
@@ -229,20 +373,32 @@ private fun SheetAction(
     onClick: () -> Unit,
     danger: Boolean = false,
     contentDescription: String? = null,
+    leadingIcon: (@Composable (Color) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     TextButton(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
-        Text(
-            text = label,
-            color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified,
-            modifier = Modifier.fillMaxWidth().then(
-                if (contentDescription == null) Modifier else Modifier.semantics {
-                    this.contentDescription = contentDescription
-                },
-            ),
-        )
+        val tint = if (danger) MaterialTheme.colorScheme.error else LocalContentColor.current
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingIcon != null) {
+                leadingIcon(tint)
+                Spacer(Modifier.width(12.dp))
+            }
+            Text(
+                text = label,
+                color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified,
+                modifier = Modifier.weight(1f).then(
+                    if (contentDescription == null) Modifier else Modifier.semantics {
+                        this.contentDescription = contentDescription
+                    },
+                ),
+            )
+        }
     }
 }
 

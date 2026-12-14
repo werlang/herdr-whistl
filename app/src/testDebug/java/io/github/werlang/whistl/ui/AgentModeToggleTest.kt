@@ -1,5 +1,6 @@
 package io.github.werlang.whistl.ui
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -11,9 +12,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_HEADER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_INPUT_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_OUTPUT_TAG
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,10 +26,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The Terminal / Chat switch (SPEC §2.5): Terminal is the default, the header's current-mode icon is the switch, the VT
- * canvas and its per-line semantics come back unchanged after a trip through Chat, the key bar belongs to Terminal, the
- * composer feeds both surfaces, an unsupported harness still opens Chat to show its reason, and thinking is collapsed by
- * default.
+ * The Terminal / Chat switch (SPEC §2.5): Terminal is the default, switching happens via the Agent menu (no mode icon
+ * in the header), the VT canvas and its per-line semantics come back unchanged after a trip through Chat, the key bar
+ * belongs to Terminal, the composer feeds both surfaces, an unsupported harness still opens Chat to show its reason,
+ * and thinking is collapsed by default.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,8 +43,9 @@ class AgentModeToggleTest : ScreenHarness() {
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
         assertTrue("the key bar belongs to Terminal", hasKey("Esc"))
         composeRule.onNodeWithTag(AGENT_INPUT_TAG).assertExists()
+        assertHeaderHasNoModeButton()
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = true)
         composeRule.waitUntilAtLeastOneExists(
             hasTestTag(AGENT_CHAT_TAG),
             timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
@@ -52,8 +55,9 @@ class AgentModeToggleTest : ScreenHarness() {
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertDoesNotExist()
         assertFalse("the key bar is not part of Chat", hasKey("Esc"))
         composeRule.onNodeWithTag(AGENT_INPUT_TAG).assertExists()
+        assertHeaderHasNoModeButton()
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = false)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
         assertTrue(
@@ -62,7 +66,7 @@ class AgentModeToggleTest : ScreenHarness() {
         )
     }
 
-    /** An unsupported harness still opens Chat, where the reason is shown; the header button switches back. */
+    /** An unsupported harness still opens Chat, where the reason is shown; the Agent menu switches back and forth. */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
     fun anUnsupportedAgentOpensChatToShowTheReason() {
@@ -71,15 +75,13 @@ class AgentModeToggleTest : ScreenHarness() {
         val reason = app.getString(R.string.agent_chat_unsupported)
 
         composeRule.onNodeWithText(reason).assertExists()
-        composeRule.onNode(
-            hasContentDescription(app.getString(R.string.agent_mode_description_chat)),
-        ).assertExists()
+        assertHeaderHasNoModeButton()
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = false)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = true)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(reason).assertExists()
     }
@@ -99,7 +101,7 @@ class AgentModeToggleTest : ScreenHarness() {
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
     fun thinkingIsCollapsedUntilTheRowIsTapped() {
         showForGuard(ShotScreen.AgentWorking)
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = true)
         composeRule.waitUntilAtLeastOneExists(
             hasTestTag(AGENT_CHAT_TAG),
             timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
@@ -111,6 +113,26 @@ class AgentModeToggleTest : ScreenHarness() {
         clickByText(RuntimeEnvironment.getApplication().getString(R.string.agent_chat_thought), scroll = true)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(thought, substring = true).assertExists()
+    }
+
+    /** When connected, the header holds only Back and Agent options — no mode icon (SPEC §2.5). */
+    private fun assertHeaderHasNoModeButton() {
+        val app = RuntimeEnvironment.getApplication()
+        val header = composeRule.onNodeWithTag(AGENT_HEADER_TAG).fetchSemanticsNode()
+        val descriptions = collectClickableDescriptions(header)
+        assertEquals(
+            listOf(app.getString(R.string.common_back), app.getString(R.string.agent_options)),
+            descriptions,
+        )
+    }
+
+    private fun collectClickableDescriptions(node: androidx.compose.ui.semantics.SemanticsNode): List<String> {
+        val own = if (SemanticsActions.OnClick in node.config) {
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+        } else {
+            emptyList()
+        }
+        return own + node.children.flatMap { collectClickableDescriptions(it) }
     }
 
     /** Whether a node with exactly [label] is in the tree. */

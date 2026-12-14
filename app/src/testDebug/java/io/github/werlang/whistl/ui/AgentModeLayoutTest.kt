@@ -65,7 +65,6 @@ import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_COMPOSER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_HEADER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_INPUT_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_CHIP_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_OTHER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_POPOVER_TAG
@@ -79,6 +78,7 @@ import io.github.werlang.whistl.ui.agent.AgentUiState
 import io.github.werlang.whistl.ui.agent.AgentViewMode
 import io.github.werlang.whistl.ui.agent.fontSizeFor
 import io.github.werlang.whistl.ui.agents.AGENT_ACTIONS_SHEET_TAG
+import io.github.werlang.whistl.ui.agents.AGENT_SEND_MODE_MENU_TAG
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.theme.WhistlMono
 import io.github.werlang.whistl.ui.theme.WhistlTheme
@@ -117,16 +117,13 @@ class AgentModeLayoutTest : ScreenHarness() {
     fun theSheetActionSwitchesBothSurfacesAndCloses() {
         showForGuard(ShotScreen.AgentWorking)
         val app = RuntimeEnvironment.getApplication()
-        val toChat = app.getString(R.string.agent_mode_description_terminal)
-        val toTerminal = app.getString(R.string.agent_mode_description_chat)
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG)
-            .assertWidthIsAtLeast(MinTouchTarget)
-            .assertHeightIsAtLeast(MinTouchTarget)
-        composeRule.onNode(hasContentDescription(toChat)).assertExists()
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
 
         openAgentMenu()
+        composeRule.onNodeWithText(app.getString(R.string.agent_mode_show_chat))
+            .assertWidthIsAtLeast(MinTouchTarget)
+            .assertHeightIsAtLeast(MinTouchTarget)
         clickByText(app.getString(R.string.agent_mode_show_chat))
         composeRule.waitUntilAtLeastOneExists(
             hasTestTag(AGENT_CHAT_TAG),
@@ -136,9 +133,11 @@ class AgentModeLayoutTest : ScreenHarness() {
             composeRule.onAllNodes(hasTestTag(AGENT_ACTIONS_SHEET_TAG)).fetchSemanticsNodes().isEmpty()
         }
         composeRule.onNodeWithTag(AGENT_CHAT_TAG).assertExists()
-        composeRule.onNode(hasContentDescription(toTerminal)).assertExists()
 
         openAgentMenu()
+        composeRule.onNodeWithText(app.getString(R.string.agent_mode_show_terminal))
+            .assertWidthIsAtLeast(MinTouchTarget)
+            .assertHeightIsAtLeast(MinTouchTarget)
         clickByText(app.getString(R.string.agent_mode_show_terminal))
         composeRule.waitUntilAtLeastOneExists(
             hasTestTag(AGENT_OUTPUT_TAG),
@@ -148,7 +147,6 @@ class AgentModeLayoutTest : ScreenHarness() {
             composeRule.onAllNodes(hasTestTag(AGENT_ACTIONS_SHEET_TAG)).fetchSemanticsNodes().isEmpty()
         }
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertExists()
-        composeRule.onNode(hasContentDescription(toChat)).assertExists()
     }
 
     /**
@@ -191,6 +189,11 @@ class AgentModeLayoutTest : ScreenHarness() {
             composeRule.onAllNodes(hasText(app.getString(R.string.agent_mode_show_terminal)), useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty(),
         )
+        assertTrue(
+            "the Agents list menu grew a send-mode action",
+            composeRule.onAllNodes(hasTestTag(AGENT_SEND_MODE_MENU_TAG), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
     }
 
     /**
@@ -203,7 +206,6 @@ class AgentModeLayoutTest : ScreenHarness() {
         showForGuard(ShotScreen.AgentChatUnsupported)
         val app = RuntimeEnvironment.getApplication()
         composeRule.onNodeWithText(app.getString(R.string.agent_chat_unsupported)).assertExists()
-        composeRule.onNode(hasContentDescription(app.getString(R.string.agent_mode_description_chat))).assertExists()
 
         openAgentMenu()
         clickByText(app.getString(R.string.agent_mode_show_terminal))
@@ -251,8 +253,6 @@ class AgentModeLayoutTest : ScreenHarness() {
         showForGuard(ShotScreen.AgentWorking)
         val app = RuntimeEnvironment.getApplication()
 
-        composeRule.onNode(hasContentDescription(app.getString(R.string.agent_mode_description_terminal)))
-            .assertExists()
         openAgentMenu()
         composeRule.onNodeWithText(app.getString(R.string.agent_mode_show_chat)).assertExists()
         clickByText(app.getString(R.string.agent_mode_show_chat))
@@ -260,8 +260,8 @@ class AgentModeLayoutTest : ScreenHarness() {
             hasTestTag(AGENT_CHAT_TAG),
             timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
         )
-        composeRule.onNode(hasContentDescription(app.getString(R.string.agent_mode_description_chat)))
-            .assertExists()
+        openAgentMenu()
+        composeRule.onNodeWithText(app.getString(R.string.agent_mode_show_terminal)).assertExists()
     }
 
     /**

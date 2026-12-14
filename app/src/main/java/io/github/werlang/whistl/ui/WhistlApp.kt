@@ -521,6 +521,7 @@ private fun AgentRoute(machineId: String, address: String, onBack: () -> Unit) {
                     pins = container.pins,
                     limits = container.limits,
                     chat = container.chat,
+                    sendModes = container.sendModes,
                 )
             }
         },

@@ -67,12 +67,18 @@
     <string name="agent_notice_finished_a11y">Este programa terminou. Ele é somente leitura.</string>
     <string name="agent_notice_blocked">O programa recusou o texto. Tente de novo.</string>
     <string name="agent_notice_refused">A máquina não aceitou. Tente de novo.</string>
+    <string name="agent_notice_queued">%1$d na fila</string>
+
+    <!-- Modo de envio (SPEC §2.5). Fica no menu do agente para o compositor manter toda a largura de digitação. -->
+    <string name="agent_send_mode_steer">Enviar agora</string>
+    <string name="agent_send_mode_queue">Enfileirar</string>
+    <string name="agent_send_mode_menu">Modo de envio: %1$s</string>
+    <string name="agent_send_mode_description_steer">Modo de envio: Enviar agora. Trocar para Enfileirar.</string>
+    <string name="agent_send_mode_description_queue">Modo de envio: Enfileirar. Trocar para Enviar agora.</string>
 
     <!-- Agent chat (SPEC §2.5). Terminal é a superfície padrão; o transcript é normalizado, nunca lido da tela. -->
     <string name="agent_view_terminal">Terminal</string>
     <string name="agent_view_chat">Chat</string>
-    <string name="agent_mode_description_terminal">Terminal exibido. Mostrar chat.</string>
-    <string name="agent_mode_description_chat">Chat exibido. Mostrar terminal.</string>
     <string name="agent_mode_show_chat">Mostrar chat</string>
     <string name="agent_mode_show_terminal">Mostrar terminal</string>
     <string name="agent_chat_user">Você</string>

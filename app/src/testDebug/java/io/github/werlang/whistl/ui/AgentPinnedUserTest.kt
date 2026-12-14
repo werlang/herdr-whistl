@@ -37,7 +37,6 @@ import io.github.werlang.whistl.core.chat.OpenCodeTranscriptMapper
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_PINNED_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TO_BOTTOM_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
 import io.github.werlang.whistl.ui.agent.ChatAvailability
 import io.github.werlang.whistl.ui.agent.ChatTranscript
 import io.github.werlang.whistl.ui.agent.ChatUiState
@@ -435,7 +434,7 @@ class AgentPinnedUserTest : ScreenHarness() {
         showForGuard(ShotScreen.AgentChat)
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).assertExists()
 
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = false)
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).assertDoesNotExist()
@@ -695,7 +694,7 @@ class AgentPinnedUserTest : ScreenHarness() {
     fun toBottomButtonIsAbsentInTerminalMode() {
         showForGuard(ShotScreen.AgentChatScrolled)
         composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertIsDisplayed()
-        composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
+        switchAgentMode(showChat = false)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
     }
