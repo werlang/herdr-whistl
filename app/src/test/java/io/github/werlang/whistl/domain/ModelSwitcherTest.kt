@@ -8,12 +8,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The model switcher's pure rules (SPEC §2.5): the curated catalogs, the harness precedence, the command
- * sanitizer, the terminal footer parser and the phase model.
+ * The model switcher's pure rules (SPEC §2.5): live-discovered catalogs (no invented curated lists), harness
+ * precedence, command sanitization, Codex inline reasoning commands, terminal footer parsing and the phase machine.
  */
 class ModelSwitcherTest {
 
-    /** A terminal with only the fields the switcher reads. */
     private fun terminal(
         address: String = "t1",
         argv: List<String> = listOf("claude"),
@@ -45,6 +44,54 @@ class ModelSwitcherTest {
 
     private fun frame(text: String): TerminalFrame = TerminalFrame.plain(text)
 
+    private fun discoveredClaude(): ModelCatalog = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        .withDiscovered(
+            ModelCatalogDiscovery.parseClaudeModelsResponse(
+                """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[""" +
+                    """{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"sonnet","displayName":"Claude Sonnet","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"opus","displayName":"Claude Opus","resolvedModel":"claude-opus-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"haiku","displayName":"Claude Haiku","resolvedModel":"claude-haiku-4-5","supportsEffort":false,"supportedEffortLevels":[]}""" +
+                    """]}}}""",
+            ),
+        )
+
+    private fun discoveredCodex(): ModelCatalog = ModelSwitcher.catalogFor(terminal(argv = listOf("codex")))!!
+        .withDiscovered(
+            ModelCatalogDiscovery.parseCodexModelsResponse(
+                """{"jsonrpc":"2.0","id":2,"result":{"data":[""" +
+                    """{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]},""" +
+                    """{"id":"gpt-5.3-codex","model":"gpt-5.3-codex","displayName":"GPT-5.3 Codex","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}""" +
+                    """]}}""",
+            ),
+        )
+
+    private fun discoveredAntigravity(): ModelCatalog = ModelSwitcher.catalogFor(terminal(argv = listOf("agy")))!!
+        .withDiscovered(
+            ModelCatalogDiscovery.parseAntigravityModelsOutput(
+                "ID\tNAME\n" +
+                    "gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+                    "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n" +
+                    "gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+                    "claude-opus-4-6-thinking\tClaude Opus 4.6 Thinking\n",
+            ),
+        )
+
+    @Test
+    fun noHarnessStartsWithInventedCuratedModels() {
+        ModelSwitcher.catalogs.forEach { catalog ->
+            assertTrue("${catalog.id} must not ship curated models", catalog.models.isEmpty())
+            assertTrue("${catalog.id} must not ship curated families", catalog.families.isEmpty())
+            assertTrue("${catalog.id} must not ship curated efforts", catalog.efforts.isEmpty())
+        }
+        assertTrue(ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!.supportsDiscovery)
+        assertTrue(ModelSwitcher.catalogFor(terminal(argv = listOf("codex")))!!.supportsDiscovery)
+        assertTrue(ModelSwitcher.catalogFor(terminal(argv = listOf("agy")))!!.supportsDiscovery)
+        assertTrue(ModelSwitcher.catalogFor(terminal(argv = listOf("opencode")))!!.supportsDiscovery)
+        assertFalse(ModelSwitcher.catalogFor(terminal(argv = listOf("gemini")))!!.supportsDiscovery)
+        assertFalse(ModelSwitcher.catalogFor(terminal(argv = listOf("copilot")))!!.supportsDiscovery)
+    }
+
     @Test
     fun openCodeGroupsByReportedProviderWithTheActiveProviderFirst() {
         val openCode = ModelSwitcher.catalogFor(terminal(argv = listOf("opencode")))!!
@@ -72,65 +119,55 @@ class ModelSwitcherTest {
     }
 
     @Test
-    fun claudeCatalogBuildsItsModelAndEffortCommands() {
-        val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+    fun claudeDiscoveredCatalogBuildsModelAndPerModelEffortCommands() {
+        val catalog = discoveredClaude()
         assertEquals("Claude Code", catalog.harnessName)
-        assertEquals(5, catalog.models.size)
+        assertEquals(4, catalog.models.size)
         assertTrue(catalog.supportsCustomId)
-        assertEquals(listOf("low", "medium", "high", "max"), catalog.efforts)
+        assertEquals(listOf("low", "medium", "high", "max"), catalog.effortsFor("sonnet"))
+        assertTrue(catalog.effortsFor("haiku").isEmpty())
+        assertEquals(listOf("low", "medium", "high", "max"), catalog.effortsFor(null))
+        assertEquals("sonnet", catalog.optionFor("claude-sonnet-4-6")?.id)
         assertEquals("/model sonnet", ModelSwitchCommand.model(catalog, "sonnet"))
-        assertEquals("/effort high", ModelSwitchCommand.effort(catalog, "high"))
-        assertNull(ModelSwitchCommand.effort(catalog, "extreme"))
+        assertEquals("/effort high", ModelSwitchCommand.effort(catalog, "high", catalog.effortsFor("sonnet")))
+        assertNull(ModelSwitchCommand.effort(catalog, "extreme", catalog.effortsFor("sonnet")))
         assertEquals("/model", catalog.nativePickerCommand)
     }
 
     @Test
-    fun codexCatalogUsesItsFlagshipAndCodingIds() {
-        val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("codex")))!!
+    fun codexDiscoveredCatalogSupportsInlineReasoningCommands() {
+        val catalog = discoveredCodex()
         assertEquals("Codex", catalog.harnessName)
-        assertEquals(
-            listOf("gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3", "o4-mini"),
-            catalog.models.map { it.id },
-        )
-        assertEquals("/model gpt-5.3-codex", ModelSwitchCommand.model(catalog, "gpt-5.3-codex"))
-        assertTrue(catalog.supportsCustomId)
-        assertTrue(catalog.efforts.isEmpty())
+        assertEquals(listOf("gpt-5.4", "gpt-5.3-codex"), catalog.models.map { it.id })
+        assertEquals(listOf("low", "medium", "high", "xhigh"), catalog.effortsFor("gpt-5.4"))
+        assertTrue(catalog.effortsFor(null).isEmpty())
+        assertEquals("/model gpt-5.4 --reasoning=xhigh", ModelSwitchCommand.codexModel("gpt-5.4", "xhigh"))
+        assertEquals("/model --reasoning=high", ModelSwitchCommand.codexModel(null, "high"))
+        assertEquals("/model gpt-5.3-codex", ModelSwitchCommand.codexModel("gpt-5.3-codex", null))
+        assertNull(ModelSwitchCommand.codexModel("bad id", "high"))
+        assertNull(ModelSwitchCommand.codexModel("gpt-5.4", "bad effort"))
     }
 
     @Test
-    fun antigravityFamiliesCarryTheirEffortInTheVariantId() {
-        val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("agy")))!!
+    fun antigravityDiscoveredFamiliesCarryEffortInTheVariantId() {
+        val catalog = discoveredAntigravity()
         assertEquals("Antigravity", catalog.harnessName)
-        assertEquals(listOf("low", "medium", "high"), catalog.efforts)
+        assertEquals(listOf("low", "medium", "high"), catalog.effortsFor("gemini-4-neon"))
+        assertTrue(catalog.effortsFor("claude-opus-4-6-thinking").isEmpty())
         assertEquals("gemini-4-neon-high", catalog.variantFor("gemini-4-neon", "high"))
         assertEquals("gemini-4-neon-medium", catalog.variantFor("gemini-4-neon", null))
         assertEquals("claude-opus-4-6-thinking", catalog.variantFor("claude-opus-4-6-thinking", "high"))
-        assertEquals("/model gemini-3.1-pro-low", ModelSwitchCommand.model(catalog, catalog.variantFor("gemini-3.1-pro", "low")))
+        assertEquals("/model gemini-4-neon-low", ModelSwitchCommand.model(catalog, catalog.variantFor("gemini-4-neon", "low")))
         assertTrue(catalog.supportsCustomId)
     }
 
     @Test
-    fun geminiCliKeepsItsThreeCuratedModels() {
-        val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("gemini")))!!
-        assertEquals("Gemini CLI", catalog.harnessName)
-        assertEquals(
-            listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
-            catalog.models.map { it.id },
-        )
-        assertEquals("/model gemini-2.5-flash", ModelSwitchCommand.model(catalog, "gemini-2.5-flash"))
-    }
+    fun otherKnownAgentsKeepPickerAndCustomIdSupportWithoutCuratedLists() {
+        val gemini = ModelSwitcher.catalogFor(terminal(argv = listOf("gemini")))!!
+        assertEquals("Gemini CLI", gemini.harnessName)
+        assertTrue(gemini.models.isEmpty())
+        assertTrue(gemini.supportsCustomId)
 
-    @Test
-    fun openCodeHasNoCuratedModelsAndOnlyItsNativePicker() {
-        val catalog = ModelSwitcher.catalogFor(terminal(argv = listOf("opencode")))!!
-        assertEquals("OpenCode", catalog.harnessName)
-        assertTrue(catalog.models.isEmpty())
-        assertFalse(catalog.supportsCustomId)
-        assertEquals("/models", catalog.nativePickerCommand)
-    }
-
-    @Test
-    fun otherKnownAgentsKeepThePickerAndTheirCustomIdSupport() {
         val copilot = ModelSwitcher.catalogFor(terminal(argv = listOf("copilot")))!!
         assertEquals("GitHub Copilot", copilot.harnessName)
         assertTrue(copilot.supportsCustomId)
@@ -171,7 +208,6 @@ class ModelSwitcherTest {
         )
         assertEquals("Codex", ModelSwitcher.catalogFor(shellWrapped)?.harnessName)
 
-        // The foreground owns the identity: a stale app id does not turn another running program into an agent.
         val other = terminal(
             argv = listOf("claude"),
             app = "claude-code",
@@ -185,7 +221,6 @@ class ModelSwitcherTest {
         assertEquals("Claude Code", ModelSwitcher.catalogFor(terminal(argv = listOf("bash"), app = "claude-code"))?.harnessName)
         assertEquals("Antigravity", ModelSwitcher.catalogFor(terminal(argv = listOf("bash"), app = "antigravity-cli"))?.harnessName)
         assertEquals("Gemini CLI", ModelSwitcher.catalogFor(terminal(argv = listOf("gemini")))?.harnessName)
-        // A partial foreground has only a PID, so the positive status.app still names the harness.
         assertEquals(
             "Codex",
             ModelSwitcher.catalogFor(
@@ -218,15 +253,15 @@ class ModelSwitcherTest {
 
     @Test
     fun parserReadsEachHarnessConfirmationLine() {
-        val claude = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        val claude = discoveredClaude()
         val sonnet = TerminalModelParser.detect(frame("Set model to sonnet"), claude)!!
         assertEquals("sonnet", sonnet.id)
         assertEquals("Claude Sonnet", sonnet.label)
 
-        val codex = ModelSwitcher.catalogFor(terminal(argv = listOf("codex")))!!
+        val codex = discoveredCodex()
         assertEquals("gpt-5.4", TerminalModelParser.detect(frame("Model set to gpt-5.4"), codex)?.id)
 
-        val antigravity = ModelSwitcher.catalogFor(terminal(argv = listOf("agy")))!!
+        val antigravity = discoveredAntigravity()
         val variant = TerminalModelParser.detect(frame("Switched to gemini-4-neon-high"), antigravity)!!
         assertEquals("gemini-4-neon-high", variant.id)
         assertEquals("Gemini 4 Neon", variant.label)
@@ -244,11 +279,11 @@ class ModelSwitcherTest {
 
     @Test
     fun parserReadsFootersAndKeepsTheLastTwelveNonEmptyLines() {
-        val claude = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        val claude = discoveredClaude()
         val footer = frame(
             """
             > a question about Sonnet pricing
-            Claude Sonnet 4.5 · 12% context left
+            Claude Sonnet · 12% context left
             """.trimIndent(),
         )
         val detected = TerminalModelParser.detect(footer, claude)!!
@@ -265,7 +300,7 @@ class ModelSwitcherTest {
 
     @Test
     fun parserNeverInventsAModel() {
-        val claude = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        val claude = discoveredClaude()
         assertNull(TerminalModelParser.detect(frame("Build finished in 4.2 seconds"), claude))
         assertNull(TerminalModelParser.detect(frame("No model selected"), claude))
         assertNull(TerminalModelParser.detect(frame(""), claude))
@@ -273,7 +308,7 @@ class ModelSwitcherTest {
 
     @Test
     fun aCustomConfirmationIsAcceptedOnlyWhenTheHarnessSupportsIds() {
-        val claude = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        val claude = discoveredClaude()
         val custom = TerminalModelParser.detect(frame("Set model to my-company/model-v2"), claude)!!
         assertEquals("my-company/model-v2", custom.id)
 
@@ -283,13 +318,13 @@ class ModelSwitcherTest {
 
     @Test
     fun matchesTargetAcceptsAFamilyAndItsVariant() {
-        val antigravity = ModelSwitcher.catalogFor(terminal(argv = listOf("agy")))!!
+        val antigravity = discoveredAntigravity()
         val variant = DetectedModel("gemini-4-neon-high", "Gemini 4 Neon", "high")
         assertTrue(TerminalModelParser.matchesTarget(variant, "gemini-4-neon-high", antigravity))
         assertTrue(TerminalModelParser.matchesTarget(variant, "gemini-4-neon", antigravity))
         assertFalse(TerminalModelParser.matchesTarget(variant, "gemini-3.1-pro-high", antigravity))
 
-        val claude = ModelSwitcher.catalogFor(terminal(argv = listOf("claude")))!!
+        val claude = discoveredClaude()
         assertTrue(TerminalModelParser.matchesTarget(DetectedModel("sonnet", "Claude Sonnet"), "sonnet", claude))
         assertFalse(TerminalModelParser.matchesTarget(DetectedModel("sonnet", "Claude Sonnet"), "opus", claude))
     }

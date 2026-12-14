@@ -63,6 +63,18 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
     /** The home directory `machine.exec` reports for `printenv HOME`. */
     var home: String = "/home/u"
 
+    /** Optional custom `machine.exec` responder for tests that exercise discovery commands. */
+    var execHandler: ((List<String>) -> ExecReply?)? = null
+
+    /** A scripted `machine.exec` response for [execHandler]. */
+    data class ExecReply(
+        val stdout: String = "",
+        val stderr: String = "",
+        val code: Int = 0,
+        val timedOut: Boolean = false,
+        val truncated: Boolean = false,
+    )
+
     /**
      * How many of the next `printenv HOME` reads fail: a timeout with no output, as a probe that did not run cleanly answers. The
      * read after them answers [home] again.
@@ -441,7 +453,22 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
 
     /** `machine.exec` of `printenv HOME`: the fake home, base64 as hc sends it. Any other argv is not served. */
     private fun machineExec(params: JsonObject): JsonObject? {
-        val argv = params["argv"]?.jsonArray?.map { it.jsonPrimitive.content }
+        val argv = params["argv"]?.jsonArray?.map { it.jsonPrimitive.content } ?: return null
+        execHandler?.invoke(argv)?.let { custom ->
+            val encodedOut = java.util.Base64.getEncoder().encodeToString(custom.stdout.toByteArray(Charsets.UTF_8))
+            val encodedErr = java.util.Base64.getEncoder().encodeToString(custom.stderr.toByteArray(Charsets.UTF_8))
+            return reply(
+                mapOf<String, JsonElement>(
+                    "code" to JsonPrimitive(custom.code),
+                    "ms" to JsonPrimitive(1),
+                    "signal" to JsonNull,
+                    "stderr" to JsonPrimitive(encodedErr),
+                    "stdout" to JsonPrimitive(encodedOut),
+                    "timed_out" to JsonPrimitive(custom.timedOut),
+                    "truncated" to JsonPrimitive(custom.truncated),
+                ),
+            )
+        }
         if (argv != listOf("printenv", "HOME")) return null
         if (homeProbeFailures > 0) {
             homeProbeFailures--

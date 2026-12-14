@@ -3,50 +3,26 @@ package io.github.werlang.whistl.domain
 import io.github.werlang.whistl.core.chat.TerminalHarness
 
 /**
- * The short description shown next to a model in the switcher (SPEC §2.5). The UI maps each note to a string
- * resource, so no visible text is built from a literal.
- */
-enum class ModelNote {
-    /** The harness's own default choice. */
-    Default,
-
-    /** A balanced model. */
-    Balanced,
-
-    /** A model tuned for deeper reasoning. */
-    DeepReasoning,
-
-    /** The fastest model. */
-    Fastest,
-
-    /** A planning model that hands work to Opus. */
-    PlanWithOpus,
-
-    /** A flagship model. */
-    Flagship,
-
-    /** A model tuned for coding. */
-    Coding,
-
-    /** A compact model. */
-    Compact,
-}
-
-/**
- * One model choice.
+ * One model choice reported by a harness.
  *
  * @property id the value sent after the harness's model command. It is never interpolated into a shell command.
- * @property label the product name shown on the row and on the chip.
- * @property note a short description, or `null` when the name says enough.
- * @property aliases extra names a harness footer may print for the same model.
+ * @property label the product name shown on the row and in the popover header.
+ * @property description optional description text reported by the harness itself, or `null` when none was reported.
+ * @property aliases extra names or raw ids a harness footer may print for the same model.
  * @property provider the provider metadata, when the harness supplies it.
+ * @property efforts the effort levels this model supports, ordered low to high, as reported by the harness.
+ * @property defaultEffort the harness's default effort for this model, when reported.
+ * @property resolvedId the concrete model id an alias (such as Claude's `sonnet`) resolves to, when reported.
  */
 data class ModelOption(
     val id: String,
     val label: String,
-    val note: ModelNote? = null,
+    val description: String? = null,
     val aliases: List<String> = emptyList(),
     val provider: ModelProvider? = null,
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String? = null,
+    val resolvedId: String? = null,
 )
 
 data class ModelProvider(val id: String, val label: String)
@@ -78,16 +54,19 @@ data class ModelFamily(
 
 /**
  * What one harness supports in the model switcher (SPEC §2.5). A terminal with no catalog (a plain shell or an
- * unrecognised program) gets no model chip at all.
+ * unrecognised program) gets no model menu entry at all.
+ *
+ * Models come from live harness discovery — never invented curated lists.
  *
  * @property id the catalog's stable harness identity.
- * @property harnessName the product name used by the native picker action.
- * @property models the curated choices, in display order.
+ * @property harnessName the product name used by the popover header and native picker action.
+ * @property models the models discovered from the harness, in display order.
  * @property families the model families whose ids carry an effort level.
- * @property efforts the effort levels the harness accepts.
+ * @property efforts harness-wide fallback effort levels (empty by default; per-model efforts live on [ModelOption]).
  * @property supportsCustomId whether the popover offers "Other model…".
+ * @property supportsDiscovery whether this harness exposes a live CLI discovery command.
  * @property modelCommand the command prefix for a model id, without the id.
- * @property effortCommand the command prefix for an effort level, or `null` when effort is part of the model id.
+ * @property effortCommand the command prefix for an effort level, or `null` when effort is part of the model id or inline flag.
  * @property nativePickerCommand the command that opens the harness's own picker.
  */
 data class ModelCatalog(
@@ -97,15 +76,39 @@ data class ModelCatalog(
     val families: List<ModelFamily> = emptyList(),
     val efforts: List<String> = emptyList(),
     val supportsCustomId: Boolean = false,
+    val supportsDiscovery: Boolean = false,
     val modelCommand: String = "/model",
     val effortCommand: String? = null,
     val nativePickerCommand: String = "/model",
 ) {
-    /** Whether the harness has an effort section. */
-    val supportsEffort: Boolean get() = efforts.isNotEmpty()
+    /** Whether any model in this catalog or the harness itself exposes effort levels. */
+    val supportsEffort: Boolean get() = efforts.isNotEmpty() || models.any { it.efforts.isNotEmpty() }
 
     /** Whether the model list has effort families. */
     val supportsFamilies: Boolean get() = families.isNotEmpty()
+
+    /** Returns a copy populated with [discovered] models and families. */
+    fun withDiscovered(discovered: DiscoveredModelCatalog): ModelCatalog = copy(
+        models = discovered.models,
+        families = discovered.families,
+        efforts = emptyList(),
+    )
+
+    /**
+     * The effort stops available for [modelId], ordered low to high.
+     *
+     * When [modelId] resolves to a discovered model, that model's exact effort list is returned (even if empty).
+     * When [modelId] is unknown (`null` or not in the catalog), Claude falls back to its first discovered model
+     * (matching the desktop mod's `claudeModels[0]` fallback) so `/effort` still works before a footer is read.
+     */
+    fun effortsFor(modelId: String?): List<String> {
+        val resolved = modelId?.let(::optionFor)
+        if (resolved != null) return resolved.efforts
+        if (id == "claude-code") {
+            return models.firstOrNull()?.efforts.orEmpty().ifEmpty { efforts }
+        }
+        return efforts
+    }
 
     /** The current provider comes first, even if its active model has fallen out of the catalog. */
     fun modelGroups(currentId: String?): List<ModelGroup> {
@@ -125,19 +128,30 @@ data class ModelCatalog(
      *
      * @param id the family's base id.
      */
-    fun familyFor(id: String): ModelFamily? = families.firstOrNull { it.id == id }
+    fun familyFor(id: String): ModelFamily? = families.firstOrNull { it.id.equals(id, ignoreCase = true) }
 
     /**
-     * The curated row for [id]. A family variant resolves to its family's row.
+     * The catalog row for [id]. Exact ids match first, then family variants, then non-default resolved ids (matching
+     * Claude's `findClaudeModel`), then aliases and the `default` resolved id.
      *
-     * @param id a base id or a complete variant id.
+     * @param id a base id, a concrete resolved id, an alias, or a complete variant id.
      */
     fun optionFor(id: String): ModelOption? {
         val direct = models.firstOrNull { it.id.equals(id, ignoreCase = true) }
         if (direct != null) return direct
-        val family = families.firstOrNull { family -> family.variants.any { it.id.equals(id, ignoreCase = true) } }
-            ?: return null
-        return models.firstOrNull { it.id == family.id }
+        val family = families.firstOrNull { f -> f.variants.any { it.id.equals(id, ignoreCase = true) } }
+        if (family != null) {
+            return models.firstOrNull { it.id.equals(family.id, ignoreCase = true) }
+        }
+        fun ModelOption.matchesResolved(): Boolean {
+            val target = resolvedId ?: return false
+            return target.equals(id, ignoreCase = true) || id.startsWith(target, ignoreCase = true)
+        }
+        val nonDefaultResolved = models.firstOrNull { !it.id.equals("default", ignoreCase = true) && it.matchesResolved() }
+        if (nonDefaultResolved != null) return nonDefaultResolved
+        val byAlias = models.firstOrNull { opt -> opt.aliases.any { it.equals(id, ignoreCase = true) } }
+        if (byAlias != null) return byAlias
+        return models.firstOrNull { it.matchesResolved() }
     }
 
     /**
@@ -148,7 +162,7 @@ data class ModelCatalog(
      */
     fun variantFor(baseId: String, effort: String?): String {
         val family = familyFor(baseId) ?: return baseId
-        val chosen = family.variants.firstOrNull { it.effort == effort }
+        val chosen = family.variants.firstOrNull { it.effort.equals(effort, ignoreCase = true) }
             ?: family.variants.firstOrNull { it.effort == DEFAULT_EFFORT }
             ?: family.variants.firstOrNull()
         return chosen?.id ?: baseId
@@ -166,7 +180,7 @@ data class ModelCatalog(
         ?.effort
 
     companion object {
-        /** Above this many curated rows the picker shows its search field. */
+        /** Above this many rows the picker shows its search field. */
         const val SEARCH_THRESHOLD: Int = 6
 
         /** The effort a family uses when the user has not chosen one. */
@@ -178,8 +192,8 @@ data class ModelCatalog(
  * A model the terminal screen currently shows, as a catalog row and the exact id a switch would target.
  *
  * @property id the complete model id, including an effort variant when the harness uses one.
- * @property label the product name shown on the chip.
- * @property effort the effort level encoded in [id], or `null` when the harness keeps effort separate.
+ * @property label the product name shown in the popover header and flash.
+ * @property effort the effort level encoded in [id] or reported in the footer, or `null` when unknown.
  */
 data class DetectedModel(
     val id: String,
@@ -204,7 +218,7 @@ enum class ModelSwitchFailure {
 
 /** What the pending switch is waiting to confirm. */
 enum class ModelSwitchKind {
-    /** A curated or custom model id. */
+    /** A discovered or custom model id. */
     Model,
 
     /** An effort level sent on its own. */
@@ -228,8 +242,8 @@ sealed interface ModelSwitchPhase {
     /**
      * A command was sent and the screen is waiting for the harness to show the new model.
      *
-     * @property targetId the complete model id, or `effort:<level>` for an effort-only switch.
-     * @property targetLabel the label the chip shows while it waits.
+     * @property targetId the complete model id, or empty for an effort-only switch with no known model.
+     * @property targetLabel the label shown while waiting.
      * @property targetEffort the effort sent with the switch, when any.
      * @property command the exact command that was sent.
      * @property startedAtMs when the command was sent, on the view model's clock.
@@ -269,12 +283,15 @@ sealed interface ModelSwitchPhase {
 }
 
 /**
- * Builds the one command a model or effort switch sends. The model id is data: it is never interpolated into a
- * shell command, and the sanitizer rejects everything a terminal command cannot carry.
+ * Builds the commands a model or effort switch sends. The model id and effort level are data: they are never
+ * interpolated into a shell command, and the sanitizer rejects everything a terminal command cannot carry.
  */
 object ModelSwitchCommand {
     /** The longest model id the switcher accepts. */
     const val MAX_MODEL_ID_LENGTH: Int = 128
+
+    /** The longest effort token the switcher accepts. */
+    const val MAX_EFFORT_LENGTH: Int = 32
 
     /**
      * Trims and accepts a model id, or returns `null` when it cannot be sent.
@@ -291,6 +308,14 @@ object ModelSwitchCommand {
         return id
     }
 
+    /** Trims and accepts an effort token, or returns `null` when it cannot be sent. */
+    fun sanitizeEffort(raw: String): String? {
+        val effort = raw.trim().lowercase()
+        if (effort.isEmpty() || effort.length > MAX_EFFORT_LENGTH) return null
+        if (effort.any { it.isWhitespace() || it.isISOControl() }) return null
+        return effort
+    }
+
     /**
      * The model command for [rawId], or `null` when the id cannot be sent.
      *
@@ -301,101 +326,79 @@ object ModelSwitchCommand {
         sanitizeModelId(rawId)?.let { "${catalog.modelCommand} $it" }
 
     /**
+     * Builds Codex's inline `/model` command with optional model slug and optional `--reasoning=<effort>` flag,
+     * matching `codex-model-picker.js`.
+     */
+    fun codexModel(rawId: String?, rawEffort: String?): String? {
+        val id = rawId?.let(::sanitizeModelId)
+        val effort = rawEffort?.let(::sanitizeEffort)
+        if (rawId != null && id == null) return null
+        if (rawEffort != null && effort == null) return null
+        if (id == null && effort == null) return null
+        return buildList {
+            add("/model")
+            if (id != null) add(id)
+            if (effort != null) add("--reasoning=$effort")
+        }.joinToString(" ")
+    }
+
+    /**
      * The effort command for [level], or `null` when the harness has no separate effort command or does not
      * accept the level.
      *
      * @param catalog the harness's catalog.
      * @param level the effort level.
+     * @param allowedEfforts the effort levels valid for the active/target model.
      */
-    fun effort(catalog: ModelCatalog, level: String): String? {
+    fun effort(
+        catalog: ModelCatalog,
+        level: String,
+        allowedEfforts: List<String> = catalog.efforts,
+    ): String? {
         val command = catalog.effortCommand ?: return null
-        if (level !in catalog.efforts) return null
-        return "$command $level"
+        val sanitized = sanitizeEffort(level) ?: return null
+        if (allowedEfforts.none { it.equals(sanitized, ignoreCase = true) }) return null
+        return "$command $sanitized"
     }
 }
 
 /**
  * The harnesses the model switcher knows, resolved by the same foreground precedence as the Chat (SPEC §2.5).
- * The catalog is a curated list only: a model the screen shows is never guessed, and a harness with no
- * catalog gets no chip.
+ * No curated model lists are invented here: models come from live harness discovery.
  */
 object ModelSwitcher {
-    private val EFFORTS_FOUR: List<String> = listOf("low", "medium", "high", "max")
-    private val EFFORTS_THREE: List<String> = listOf("low", "medium", "high")
-
     private val CLAUDE = ModelCatalog(
         id = "claude-code",
         harnessName = "Claude Code",
-        models = listOf(
-            ModelOption("default", "Default"),
-            ModelOption("sonnet", "Claude Sonnet", ModelNote.Balanced, aliases = listOf("sonnet")),
-            ModelOption("opus", "Claude Opus", ModelNote.DeepReasoning, aliases = listOf("opus")),
-            ModelOption("haiku", "Claude Haiku", ModelNote.Fastest, aliases = listOf("haiku")),
-            ModelOption("opusplan", "Opus Plan", ModelNote.PlanWithOpus, aliases = listOf("opus plan")),
-        ),
-        efforts = EFFORTS_FOUR,
         supportsCustomId = true,
+        supportsDiscovery = true,
         effortCommand = "/effort",
     )
 
     private val CODEX = ModelCatalog(
         id = "codex",
         harnessName = "Codex",
-        models = listOf(
-            ModelOption("gpt-5.4", "GPT-5.4", ModelNote.Flagship),
-            ModelOption("gpt-5.3-codex", "GPT-5.3 Codex", ModelNote.Coding),
-            ModelOption("gpt-5.2-codex", "GPT-5.2 Codex", ModelNote.Coding),
-            ModelOption("o3", "o3", ModelNote.DeepReasoning),
-            ModelOption("o4-mini", "o4-mini", ModelNote.Fastest),
-        ),
         supportsCustomId = true,
+        supportsDiscovery = true,
     )
 
     private val ANTIGRAVITY = ModelCatalog(
         id = "antigravity",
         harnessName = "Antigravity",
-        models = listOf(
-            ModelOption("gemini-4-neon", "Gemini 4 Neon", ModelNote.Balanced),
-            ModelOption("gemini-3.1-pro", "Gemini 3.1 Pro", ModelNote.DeepReasoning),
-            ModelOption("claude-sonnet-4-6", "Claude Sonnet 4.6", ModelNote.Balanced),
-            ModelOption("claude-opus-4-6-thinking", "Claude Opus 4.6 Thinking", ModelNote.DeepReasoning),
-        ),
-        families = listOf(
-            ModelFamily(
-                id = "gemini-4-neon",
-                variants = listOf(
-                    ModelVariant("low", "gemini-4-neon-low"),
-                    ModelVariant("medium", "gemini-4-neon-medium"),
-                    ModelVariant("high", "gemini-4-neon-high"),
-                ),
-            ),
-            ModelFamily(
-                id = "gemini-3.1-pro",
-                variants = listOf(
-                    ModelVariant("low", "gemini-3.1-pro-low"),
-                    ModelVariant("medium", "gemini-3.1-pro-medium"),
-                    ModelVariant("high", "gemini-3.1-pro-high"),
-                ),
-            ),
-        ),
-        efforts = EFFORTS_THREE,
         supportsCustomId = true,
+        supportsDiscovery = true,
     )
 
     private val GEMINI = ModelCatalog(
         id = "gemini",
         harnessName = "Gemini CLI",
-        models = listOf(
-            ModelOption("gemini-2.5-pro", "Gemini 2.5 Pro", ModelNote.DeepReasoning),
-            ModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", ModelNote.Fastest),
-            ModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", ModelNote.Compact),
-        ),
         supportsCustomId = true,
     )
 
     private val OPENCODE = ModelCatalog(
         id = "opencode",
         harnessName = "OpenCode",
+        supportsDiscovery = true,
         nativePickerCommand = "/models",
     )
 
@@ -421,7 +424,7 @@ object ModelSwitcher {
         )
     }
 
-    /** Every harness with a catalog, in a stable order. */
+    /** Every harness the switcher recognizes, in a stable order. */
     val catalogs: List<ModelCatalog> = listOf(CLAUDE, CODEX, ANTIGRAVITY, GEMINI, OPENCODE) + OTHER_KNOWN.values
 
     private val BY_ID: Map<String, ModelCatalog> =
@@ -454,7 +457,7 @@ object ModelSwitcher {
     )
 
     /**
-     * The model catalog for a terminal, or `null` for a plain shell or an unrecognised program.
+     * The harness descriptor for a terminal, or `null` for a plain shell or an unrecognised program.
      *
      * The foreground process owns the identity when the core reports a name or argv for it: its program and
      * arguments are unwrapped exactly as the Chat does, so a shell that `exec`s an agent still resolves. A
@@ -491,7 +494,7 @@ object ModelSwitcher {
 /**
  * Reads the model a terminal screen currently shows (SPEC §2.5). It looks only at the last
  * [TAIL_LINES] non-empty lines of the visible frame, and it never invents a model: an unrecognised line is
- * ignored, so the chip keeps its last known label.
+ * ignored, so the control keeps its last known label.
  */
 object TerminalModelParser {
     /** How many non-empty lines of the visible frame are inspected. */
@@ -499,7 +502,7 @@ object TerminalModelParser {
 
     /** Confirmation lines a harness prints after a successful switch. */
     private val CONFIRMATION: Regex = Regex(
-        "(?i)\\b(?:set\\s+model\\s+to|model\\s+set\\s+to|switched\\s+to|active\\s+model)\\s*[:=]?\\s*(.+?)\\s*$",
+        "(?i)\\b(?:set\\s+model\\s+to|model\\s+set\\s+to|model\\s+changed\\s+to|switched\\s+to|active\\s+model)\\s*[:=]?\\s*(.+?)\\s*$",
     )
 
     /** A footer that names a model without the confirmation wording, such as OpenCode's provider/model line. */
@@ -555,6 +558,11 @@ object TerminalModelParser {
      */
     fun matchesTarget(detected: DetectedModel, targetId: String, catalog: ModelCatalog): Boolean {
         if (detected.id.equals(targetId, ignoreCase = true)) return true
+        val targetOption = catalog.optionFor(targetId)
+        val detectedOption = catalog.optionFor(detected.id)
+        if (targetOption != null && detectedOption != null && targetOption.id.equals(detectedOption.id, ignoreCase = true)) {
+            return true
+        }
         val targetFamily = catalog.familyFor(targetId)
         if (targetFamily != null && targetFamily.variants.any { it.id.equals(detected.id, ignoreCase = true) }) {
             return true
@@ -609,18 +617,18 @@ object TerminalModelParser {
 
     /**
      * The known model named in [text], with effort variants before their family. Returns `null` when no
-     * curated token is present, so text that mentions no model cannot become one.
+     * discovered token is present, so text that mentions no model cannot become one.
      */
     private fun matchKnown(text: String, catalog: ModelCatalog): DetectedModel? {
         catalog.families.forEach { family ->
-            val option = catalog.models.firstOrNull { it.id == family.id } ?: return@forEach
+            val option = catalog.models.firstOrNull { it.id.equals(family.id, ignoreCase = true) } ?: return@forEach
             family.variants.sortedByDescending { it.id.length }.forEach { variant ->
                 if (containsToken(text, variant.id)) {
                     return DetectedModel(variant.id, option.label, variant.effort)
                 }
             }
             if (containsToken(text, option.label) || containsToken(text, family.id)) {
-                val effort = catalog.efforts.firstOrNull { containsToken(text, it) }
+                val effort = option.efforts.firstOrNull { containsToken(text, it) }
                 val variant = family.variants.firstOrNull { it.effort == effort }
                     ?: family.variants.firstOrNull { it.effort == ModelCatalog.DEFAULT_EFFORT }
                     ?: family.variants.firstOrNull()
@@ -629,15 +637,28 @@ object TerminalModelParser {
                 }
             }
         }
-        val ordered = catalog.models.sortedByDescending { maxOf(it.id.length, it.label.length) }
+        val ordered = catalog.models.sortedByDescending { opt ->
+            maxOf(opt.id.length, opt.label.length, opt.resolvedId?.length ?: 0)
+        }
         ordered.forEach { option ->
-            val named = (listOf(option.label, option.id) + option.aliases).any { containsToken(text, it) }
-            if (named) return DetectedModel(option.id, option.label, catalog.effortFor(option.id))
+            val tokens = buildList {
+                add(option.label)
+                add(option.id)
+                option.resolvedId?.let(::add)
+                addAll(option.aliases)
+            }
+            if (tokens.any { containsToken(text, it) }) {
+                val variantEffort = catalog.effortFor(option.id)
+                val footerEffort = variantEffort ?: option.efforts.firstOrNull { level ->
+                    !level.equals("default", ignoreCase = true) && containsToken(text, level)
+                }
+                return DetectedModel(option.id, option.label, footerEffort)
+            }
         }
         return null
     }
 
-    /** OpenCode footers may print `provider/model` without a curated label. */
+    /** OpenCode footers may print `provider/model` without a discovered label. */
     private fun genericFooterModel(line: String): DetectedModel? {
         MODEL_FOOTER.find(line)?.let { match ->
             val id = ModelSwitchCommand.sanitizeModelId(match.groupValues[1]) ?: return null

@@ -41,6 +41,8 @@ import io.github.werlang.whistl.data.DefaultLimitsRepository
 import io.github.werlang.whistl.data.HttpUpdateRepository
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.MachineChatTranscriptService
+import io.github.werlang.whistl.data.MachineModelCatalogRepository
+import io.github.werlang.whistl.data.ModelCatalogRepository
 import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.UpdateRepository
 import io.github.werlang.whistl.domain.AppVersion
@@ -95,6 +97,9 @@ class AppContainer(
 
     /** The app settings: language, font size, theme and the shortcut bar. */
     val settings: SettingsRepository = DefaultSettingsRepository(SharedPreferencesSettingsStore(context.applicationContext))
+
+    /** The live model catalog discovery service, querying harnesses over `machine.exec` (SPEC §2.5). */
+    val modelCatalogs: ModelCatalogRepository = demo?.modelCatalogs ?: live.modelCatalogs
 
     /** The installed agents of each machine, from the detection that runs when a machine connects. */
     val installed: InstalledAgentsRepository = demo?.installed ?: live.installed
@@ -231,6 +236,11 @@ private class LiveCore(context: Context, scope: CoroutineScope) {
         scope = scope,
         machines = machines,
         detector = InstalledAgentsDetector(AndroidClock),
+    )
+
+    val modelCatalogs: ModelCatalogRepository = MachineModelCatalogRepository(
+        machines = machines,
+        clock = AndroidClock,
     )
 
     val clientKey: ClientPublicKey = KeyPublicKey(keys)

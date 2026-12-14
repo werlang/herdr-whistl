@@ -63,8 +63,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.LimitsResult
+import io.github.werlang.whistl.data.ModelCatalogRepository
+import io.github.werlang.whistl.data.ModelCatalogResult
+import io.github.werlang.whistl.domain.DiscoveredModelCatalog
 import io.github.werlang.whistl.domain.LimitWindow
 import io.github.werlang.whistl.domain.LimitsReport
+import io.github.werlang.whistl.domain.ModelCatalogDiscovery
 import io.github.werlang.whistl.domain.ProviderLimits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +101,8 @@ class FakeCore : DemoCore {
     private val demoChat = DemoChatTranscriptService()
 
     override val chat: ChatTranscriptService = demoChat
+
+    override val modelCatalogs: ModelCatalogRepository = DemoModelCatalogs()
 
     /**
      * Seeds the chat conversation of a demo terminal, for a screenshot state. The app never calls it.
@@ -990,4 +996,40 @@ private class FakeLimits : LimitsRepository {
     override fun reports(): StateFlow<Map<String, LimitsResult>> = answers
 
     override suspend fun refresh(machineId: String) = Unit
+}
+
+/** Sample discovered catalogs for demo mode, parsed through [ModelCatalogDiscovery] without touching a machine. */
+private class DemoModelCatalogs : ModelCatalogRepository {
+    private val byHarness: Map<String, DiscoveredModelCatalog> = mapOf(
+        "claude-code" to ModelCatalogDiscovery.parseClaudeModelsResponse(
+            """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[""" +
+                """{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"sonnet","displayName":"Claude Sonnet 4.6","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"opus","displayName":"Claude Opus 4.6","resolvedModel":"claude-opus-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"haiku","displayName":"Claude Haiku 4.5","resolvedModel":"claude-haiku-4-5","supportsEffort":false,"supportedEffortLevels":[]}""" +
+                """]}}}""",
+        ),
+        "codex" to ModelCatalogDiscovery.parseCodexModelsResponse(
+            """{"jsonrpc":"2.0","id":2,"result":{"data":[""" +
+                """{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]},""" +
+                """{"id":"gpt-5.3-codex","model":"gpt-5.3-codex","displayName":"GPT-5.3 Codex","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}""" +
+                """]}}""",
+        ),
+        "antigravity" to ModelCatalogDiscovery.parseAntigravityModelsOutput(
+            "ID\tNAME\n" +
+                "gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+                "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n" +
+                "gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+                "claude-opus-4-6-thinking\tClaude Opus 4.6 Thinking\n",
+        ),
+        "opencode" to ModelCatalogDiscovery.parseOpenCodeModelsResponse(
+            """{"data":[{"modelID":"claude-sonnet-4-6","providerID":"anthropic","name":"Claude Sonnet 4.6","type":"chat","variants":[{"id":"low"},{"id":"high"}]}]}""",
+            """{"data":[{"id":"anthropic","name":"Anthropic"}]}""",
+        ),
+    )
+
+    override suspend fun discover(machineId: String, harnessId: String, force: Boolean): ModelCatalogResult =
+        byHarness[harnessId]?.let(ModelCatalogResult::Ready) ?: ModelCatalogResult.Unavailable
+
+    override fun cached(machineId: String, harnessId: String): DiscoveredModelCatalog? = byHarness[harnessId]
 }
