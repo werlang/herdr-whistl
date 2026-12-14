@@ -1,9 +1,11 @@
 package io.github.werlang.whistl.ui.agent
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -19,17 +21,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -53,6 +62,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,16 +71,51 @@ import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.TerminalReach
 import io.github.werlang.whistl.domain.DetectedModel
 import io.github.werlang.whistl.domain.ModelCatalog
-import io.github.werlang.whistl.domain.ModelNote
 import io.github.werlang.whistl.domain.ModelSwitchCommand
-import io.github.werlang.whistl.domain.ModelSwitchKind
 import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
+import io.github.werlang.whistl.ui.theme.WhistlLightSurface
 import io.github.werlang.whistl.ui.theme.WhistlMono
 
 /** The test tag of the model popover. */
 const val AGENT_MODEL_POPOVER_TAG: String = "agent-model-popover"
+
+/** The test tag of the effort-slider screen inside the popover. */
+const val AGENT_MODEL_EFFORT_VIEW_TAG: String = "agent-model-effort-view"
+
+/** The test tag of the searchable model-list screen inside the popover. */
+const val AGENT_MODEL_LIST_VIEW_TAG: String = "agent-model-list-view"
+
+/** The test tag of the model row on the effort screen that opens the model list. */
+const val AGENT_MODEL_CHANGE_ROW_TAG: String = "agent-model-change-row"
+
+/** The test tag of the back button on the model list screen. */
+const val AGENT_MODEL_BACK_TAG: String = "agent-model-back"
+
+/** The test tag of the Material 3 effort slider. */
+const val AGENT_MODEL_EFFORT_SLIDER_TAG: String = "agent-model-effort-slider"
+
+/** The test tag of the effort slider's custom thumb target. */
+const val AGENT_MODEL_EFFORT_THUMB_TAG: String = "agent-model-effort-thumb"
+
+/** The test tag of the active/previewed effort text label. */
+const val AGENT_MODEL_EFFORT_VALUE_TAG: String = "agent-model-effort-value"
+
+/** The test tag of the staged-model confirmation banner. */
+const val AGENT_MODEL_STAGED_BANNER_TAG: String = "agent-model-staged-banner"
+
+/** The test tag of the staged-model Apply action. */
+const val AGENT_MODEL_STAGED_APPLY_TAG: String = "agent-model-staged-apply"
+
+/** The test tag of the staged-model Cancel action. */
+const val AGENT_MODEL_STAGED_CANCEL_TAG: String = "agent-model-staged-cancel"
+
+/** The test tag of the loading status message when discovery is in flight. */
+const val AGENT_MODEL_LOADING_TAG: String = "agent-model-loading"
+
+/** The test tag of the honest empty state when a harness did not report models. */
+const val AGENT_MODEL_UNAVAILABLE_TAG: String = "agent-model-unavailable"
 
 /** The test tag of the model search field. */
 const val AGENT_MODEL_SEARCH_TAG: String = "agent-model-search"
@@ -90,17 +135,19 @@ const val AGENT_MODEL_CUSTOM_SWITCH_TAG: String = "agent-model-custom-switch"
 /** The test tag of the footer action that opens the harness's own picker. */
 const val AGENT_MODEL_NATIVE_TAG: String = "agent-model-native"
 
-/** The test tag of the row for a curated model. */
+/** The test tag of the row for a discovered model. */
 fun modelOptionTag(id: String): String = "agent-model-option-$id" // i18n-ok: a test tag, not user-visible
 
-/** The test tag of an effort row. */
+/** The test tag of an effort stop label. */
 fun modelEffortTag(level: String): String = "agent-model-effort-$level" // i18n-ok: a test tag, not user-visible
 
-/** The test tag of the trigger beside Send. */
+/** The test tag of the compact chip trigger. */
 const val AGENT_MODEL_CHIP_TAG: String = "agent-model-chip"
 
 private val PickerRowShape = RoundedCornerShape(8.dp)
 private val ModelQueryWhitespace = Regex("\\s+") // i18n-ok: search token separator
+private val SliderThumbVisualSize = 30.dp
+private const val INLINE_STOP_LABEL_LIMIT = 6
 
 @Composable
 internal fun ModelPickerTrigger(
@@ -115,8 +162,8 @@ internal fun ModelPickerTrigger(
     val label = modelLabel(model)
     val pending = model.phase is ModelSwitchPhase.Pending
     val text = if (pending) stringResource(R.string.agent_model_pending, label) else label
-    val effort = model.displayEffort()
-    val effortText = effort?.let { stringResource(effortLabelRes(it)) }
+    val effort = model.activeEffort()
+    val effortText = effort?.let { effortDisplayLabel(it) }
     val modelAndEffort = if (effortText == null) label else {
         stringResource(R.string.agent_model_chip_with_effort, label, effortText)
     }
@@ -137,7 +184,6 @@ internal fun ModelPickerTrigger(
     val effortStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp)
     val measurer = rememberTextMeasurer()
     val compact = with(LocalDensity.current) {
-        // Leave the field useful on narrow phones, where an ellipsis could swallow the whole model name.
         val controls = if (effortText == null) 56.dp else 60.dp
         val nameWidth = measurer.measure(text, style = nameStyle, maxLines = 1).size.width
         val effortWidth = effortText?.let { measurer.measure(it, style = effortStyle, maxLines = 1).size.width } ?: 0
@@ -182,12 +228,22 @@ internal fun ModelPickerTrigger(
     }
 }
 
-/** The screen places this surface above the composer, so the scroll viewport follows the usable window height. */
+/**
+ * Two-screen model & effort popover anchored below the Agent header (SPEC §2.5):
+ * opens on the discrete effort slider when the active model exposes effort levels, and opens directly on the
+ * searchable model list when no effort levels are available.
+ */
 @Composable
 internal fun ModelPickerPopover(
     model: AgentModelUiState,
+    onOpenModelList: () -> Unit,
+    onBackToEffort: () -> Unit,
+    onEffortDrag: (Float) -> Unit,
+    onEffortRelease: () -> Unit,
+    onSelectEffortStop: (Int) -> Unit,
+    onApplyStagedModel: () -> Unit,
+    onCancelStagedModel: () -> Unit,
     onSelectModel: (String) -> Unit,
-    onSelectEffort: (String) -> Unit,
     onSearch: (String) -> Unit,
     onToggleCustom: () -> Unit,
     onCustomChange: (String) -> Unit,
@@ -197,15 +253,14 @@ internal fun ModelPickerPopover(
 ) {
     val catalog = model.catalog ?: return
     val title = stringResource(R.string.agent_model_title)
-    val shape = RoundedCornerShape(12.dp)
-    val currentId = currentModelId(model)
-    val currentOption = currentId?.let(catalog::optionFor)
-    val effort = model.displayEffort()
-    val showSearch = catalog.models.size > ModelCatalog.SEARCH_THRESHOLD
-    val query = if (showSearch) model.search.trim() else ""
-    val terms = remember(query) { if (query.isEmpty()) emptyList() else query.split(ModelQueryWhitespace) }
+    val shape = RoundedCornerShape(14.dp)
+    val stops = model.effortStops()
+    val showList = model.listOpen || stops.isEmpty()
+
     Surface(
-        modifier = modifier.width(320.dp).heightIn(max = 420.dp)
+        modifier = modifier
+            .width(320.dp)
+            .heightIn(max = 420.dp)
             .testTag(AGENT_MODEL_POPOVER_TAG)
             .semantics { paneTitle = title },
         shape = shape,
@@ -213,17 +268,436 @@ internal fun ModelPickerPopover(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 8.dp,
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
-            if (currentId != null && currentOption == null) PickerHeading(modelLabel(model))
-            if (showSearch) ModelSearchField(text = model.search, onSearch = onSearch)
+        if (!showList) {
+            EffortScreen(
+                model = model,
+                catalog = catalog,
+                stops = stops,
+                onOpenModelList = onOpenModelList,
+                onEffortDrag = onEffortDrag,
+                onEffortRelease = onEffortRelease,
+                onSelectEffortStop = onSelectEffortStop,
+                onApplyStagedModel = onApplyStagedModel,
+                onCancelStagedModel = onCancelStagedModel,
+            )
+        } else {
+            ModelListScreen(
+                model = model,
+                catalog = catalog,
+                canGoBack = stops.isNotEmpty(),
+                onBackToEffort = onBackToEffort,
+                onSelectModel = onSelectModel,
+                onSearch = onSearch,
+                onToggleCustom = onToggleCustom,
+                onCustomChange = onCustomChange,
+                onSubmitCustom = onSubmitCustom,
+                onNativePicker = onNativePicker,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EffortScreen(
+    model: AgentModelUiState,
+    catalog: ModelCatalog,
+    stops: List<String>,
+    onOpenModelList: () -> Unit,
+    onEffortDrag: (Float) -> Unit,
+    onEffortRelease: () -> Unit,
+    onSelectEffortStop: (Int) -> Unit,
+    onApplyStagedModel: () -> Unit,
+    onCancelStagedModel: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalWhistlTokens.current
+    val staged = model.stagedModel
+    val activeModelLabel = staged?.label ?: modelLabel(model)
+    val providerLabel = staged?.provider
+        ?: model.committedModelId()?.let(catalog::optionFor)?.provider?.label
+        ?: catalog.harnessName
+    val previewIndex = model.previewEffortIndex().coerceIn(0, (stops.size - 1).coerceAtLeast(0))
+    val previewEffort = stops.getOrNull(previewIndex)
+    val previewLabel = previewEffort?.let { effortDisplayLabel(it) }.orEmpty()
+    val sliderDescription = stringResource(R.string.agent_model_effort_slider_description, previewLabel)
+    val interaction = remember { MutableInteractionSource() }
+    val rowHovered by interaction.collectIsHoveredAsState()
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(8.dp)
+            .testTag(AGENT_MODEL_EFFORT_VIEW_TAG),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Header row: active or staged model name + provider, tapping opens the searchable model list.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MinTouchTarget)
+                .clip(PickerRowShape)
+                .background(if (rowHovered) colors.surfaceVariant else Color.Transparent)
+                .clickable(
+                    enabled = model.canSwitch,
+                    interactionSource = interaction,
+                    role = Role.Button,
+                    onClick = onOpenModelList,
+                )
+                .testTag(AGENT_MODEL_CHANGE_ROW_TAG)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = activeModelLabel,
+                    color = colors.onSurface,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = providerLabel,
+                    color = tokens.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = stringResource(R.string.agent_model_models_button),
+                color = tokens.muted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = tokens.muted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        if (staged != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PickerRowShape)
+                    .background(colors.primary.copy(alpha = 0.10f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag(AGENT_MODEL_STAGED_BANNER_TAG),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.agent_model_staged_hint, staged.label),
+                    color = colors.primary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onCancelStagedModel,
+                        modifier = Modifier
+                            .heightIn(min = MinTouchTarget)
+                            .widthIn(min = MinTouchTarget)
+                            .testTag(AGENT_MODEL_STAGED_CANCEL_TAG),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.agent_model_staged_cancel),
+                            color = tokens.muted,
+                        )
+                    }
+                    TextButton(
+                        onClick = onApplyStagedModel,
+                        enabled = model.canSwitch,
+                        modifier = Modifier
+                            .heightIn(min = MinTouchTarget)
+                            .widthIn(min = MinTouchTarget)
+                            .testTag(AGENT_MODEL_STAGED_APPLY_TAG),
+                    ) {
+                        Text(text = stringResource(R.string.agent_model_staged_apply))
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.agent_model_effort),
+                    color = tokens.muted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
+                )
+                if (previewEffort != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        EffortGlyph(previewEffort)
+                        Text(
+                            text = previewLabel,
+                            color = colors.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag(AGENT_MODEL_EFFORT_VALUE_TAG),
+                        )
+                    }
+                }
+            }
+
+            val sliderColors = SliderDefaults.colors(
+                thumbColor = WhistlLightSurface,
+                activeTrackColor = colors.primary,
+                inactiveTrackColor = tokens.muted.copy(alpha = 0.28f),
+                activeTickColor = colors.onPrimary.copy(alpha = 0.55f),
+                inactiveTickColor = tokens.muted.copy(alpha = 0.55f),
+            )
+            Slider(
+                value = model.effortSliderValue.coerceIn(0f, 100f),
+                onValueChange = onEffortDrag,
+                onValueChangeFinished = onEffortRelease,
+                valueRange = 0f..100f,
+                steps = (stops.size - 2).coerceAtLeast(0),
+                enabled = model.canSwitch && stops.size > 1,
+                colors = sliderColors,
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(MinTouchTarget)
+                            .testTag(AGENT_MODEL_EFFORT_THUMB_TAG),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(SliderThumbVisualSize)
+                                .shadow(elevation = 3.dp, shape = CircleShape)
+                                .clip(CircleShape)
+                                .background(WhistlLightSurface)
+                                .border(2.5.dp, colors.primary, CircleShape),
+                        )
+                    }
+                },
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        colors = sliderColors,
+                        modifier = Modifier.height(8.dp),
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MinTouchTarget)
+                    .testTag(AGENT_MODEL_EFFORT_SLIDER_TAG)
+                    .semantics { contentDescription = sliderDescription },
+            )
+
+            EffortStopLabels(
+                stops = stops,
+                activeIndex = previewIndex,
+                enabled = model.canSwitch,
+                onSelectStop = onSelectEffortStop,
+            )
+
+            Text(
+                text = stringResource(
+                    when {
+                        model.effortDragging -> R.string.agent_model_effort_hint_dragging
+                        staged != null -> R.string.agent_model_effort_hint_staged
+                        else -> R.string.agent_model_effort_hint
+                    },
+                ),
+                color = tokens.muted,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EffortStopLabels(
+    stops: List<String>,
+    activeIndex: Int,
+    enabled: Boolean,
+    onSelectStop: (Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalWhistlTokens.current
+    val scrollable = stops.size > INLINE_STOP_LABEL_LIMIT
+    Row(
+        modifier = if (scrollable) {
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        } else {
+            Modifier.fillMaxWidth()
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        stops.forEachIndexed { index, level ->
+            val selectedStop = index == activeIndex
+            val stopLabel = effortDisplayLabel(level)
+            val alignment = when {
+                scrollable -> Alignment.Center
+                index == 0 -> Alignment.CenterStart
+                index == stops.lastIndex -> Alignment.CenterEnd
+                else -> Alignment.Center
+            }
+            val textAlign = when {
+                scrollable -> TextAlign.Center
+                index == 0 -> TextAlign.Start
+                index == stops.lastIndex -> TextAlign.End
+                else -> TextAlign.Center
+            }
+            Box(
+                modifier = (if (scrollable) Modifier.widthIn(min = MinTouchTarget) else Modifier.weight(1f))
+                    .heightIn(min = MinTouchTarget)
+                    .widthIn(min = MinTouchTarget)
+                    .clip(PickerRowShape)
+                    .clickable(enabled = enabled, role = Role.Button) { onSelectStop(index) }
+                    .testTag(modelEffortTag(level))
+                    .semantics { if (selectedStop) selected = true }
+                    .padding(horizontal = 2.dp),
+                contentAlignment = alignment,
+            ) {
+                Text(
+                    text = stopLabel,
+                    color = if (selectedStop) colors.primary else tokens.muted,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (selectedStop) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = textAlign,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelListScreen(
+    model: AgentModelUiState,
+    catalog: ModelCatalog,
+    canGoBack: Boolean,
+    onBackToEffort: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    onToggleCustom: () -> Unit,
+    onCustomChange: (String) -> Unit,
+    onSubmitCustom: () -> Unit,
+    onNativePicker: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tokens = LocalWhistlTokens.current
+    val currentId = model.committedModelId()
+    val currentOption = currentId?.let(catalog::optionFor)
+    val showSearch = catalog.models.size > ModelCatalog.SEARCH_THRESHOLD
+    val query = if (showSearch) model.search.trim() else ""
+    val terms = remember(query) { if (query.isEmpty()) emptyList() else query.split(ModelQueryWhitespace) }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(6.dp)
+            .testTag(AGENT_MODEL_LIST_VIEW_TAG),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (canGoBack) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = MinTouchTarget)
+                        .widthIn(min = MinTouchTarget)
+                        .clip(PickerRowShape)
+                        .clickable(role = Role.Button, onClick = onBackToEffort)
+                        .testTag(AGENT_MODEL_BACK_TAG)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = tokens.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.agent_model_back),
+                        color = tokens.muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.agent_model_models_button),
+                color = colors.onSurface,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .semantics { heading() },
+            )
+        }
+
+        if (currentId != null && currentOption == null) PickerHeading(modelLabel(model))
+        if (showSearch) ModelSearchField(text = model.search, onSearch = onSearch)
+
+        if (catalog.models.isEmpty()) {
+            val statusText = if (model.catalogState == ModelCatalogState.Loading) {
+                stringResource(R.string.agent_model_loading)
+            } else {
+                stringResource(R.string.agent_model_unavailable)
+            }
+            val statusTag = if (model.catalogState == ModelCatalogState.Loading) {
+                AGENT_MODEL_LOADING_TAG
+            } else {
+                AGENT_MODEL_UNAVAILABLE_TAG
+            }
+            Text(
+                text = statusText,
+                color = tokens.muted,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .testTag(statusTag),
+            )
+        } else {
             var hasMatches = false
             for (group in catalog.modelGroups(currentId)) {
                 var providerHeading = group.provider?.label
                 for (option in group.models) {
-                    val label = if (option.id == "default") stringResource(R.string.agent_model_note_default) else option.label
-                    val note = option.note?.let { stringResource(modelNoteRes(it)) }
-                    val fields = listOfNotNull(label, option.id, note, group.provider?.label, group.provider?.id) +
-                        catalog.familyFor(option.id)?.variants.orEmpty().map { it.id }
+                    val note = option.description
+                    val fields = listOfNotNull(
+                        option.label,
+                        option.id,
+                        option.resolvedId,
+                        note,
+                        group.provider?.label,
+                        group.provider?.id,
+                    ) + option.aliases + catalog.familyFor(option.id)?.variants.orEmpty().map { it.id }
                     if (terms.any { term -> fields.none { it.contains(term, ignoreCase = true) } }) continue
                     providerHeading?.let {
                         PickerHeading(it)
@@ -231,7 +705,7 @@ internal fun ModelPickerPopover(
                     }
                     hasMatches = true
                     PickerRow(
-                        label = label,
+                        label = option.label,
                         note = note,
                         current = currentOption?.id == option.id,
                         enabled = model.canSwitch,
@@ -245,34 +719,22 @@ internal fun ModelPickerPopover(
                     stringResource(R.string.agent_model_search_empty, query),
                     Modifier.padding(10.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = LocalWhistlTokens.current.muted,
+                    color = tokens.muted,
                 )
             }
-            if (query.isEmpty()) {
-                PickerRow(
-                    label = stringResource(R.string.agent_model_more),
-                    note = stringResource(R.string.agent_model_native_note, catalog.harnessName, catalog.nativePickerCommand),
-                    enabled = model.canSwitch,
-                    tag = AGENT_MODEL_NATIVE_TAG,
-                    onClick = onNativePicker,
-                )
-            }
-            if (catalog.supportsEffort) {
-                PickerHeading(stringResource(R.string.agent_model_effort))
-                catalog.efforts.forEach { level ->
-                    PickerRow(
-                        label = stringResource(effortLabelRes(level)),
-                        current = effort == level,
-                        effort = level,
-                        enabled = model.canSwitch,
-                        tag = modelEffortTag(level),
-                        onClick = { onSelectEffort(level) },
-                    )
-                }
-            }
-            if (query.isEmpty() && catalog.supportsCustomId) {
-                CustomModelSection(model, model.canSwitch, onToggleCustom, onCustomChange, onSubmitCustom)
-            }
+        }
+
+        if (query.isEmpty()) {
+            PickerRow(
+                label = stringResource(R.string.agent_model_more),
+                note = stringResource(R.string.agent_model_native_note, catalog.harnessName, catalog.nativePickerCommand),
+                enabled = model.canSwitch,
+                tag = AGENT_MODEL_NATIVE_TAG,
+                onClick = onNativePicker,
+            )
+        }
+        if (query.isEmpty() && catalog.supportsCustomId) {
+            CustomModelSection(model, model.canSwitch, onToggleCustom, onCustomChange, onSubmitCustom)
         }
     }
 }
@@ -296,14 +758,15 @@ private fun PickerRow(
     onClick: () -> Unit,
     note: String? = null,
     current: Boolean = false,
-    effort: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val tokens = LocalWhistlTokens.current
     val interaction = remember(tag) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTarget)
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTarget)
             .clip(PickerRowShape)
             .background(if (hovered) colors.surfaceVariant else Color.Transparent)
             .clickable(enabled = enabled, interactionSource = interaction, role = Role.Button, onClick = onClick)
@@ -313,7 +776,6 @@ private fun PickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (effort != null) EffortGlyph(effort)
         Column(Modifier.weight(1f)) {
             Text(
                 label,
@@ -324,15 +786,23 @@ private fun PickerRow(
             )
             if (note != null) Text(note, color = tokens.muted, fontSize = 11.sp, lineHeight = 14.sp)
         }
-        if (current) Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(14.dp))
+        if (current) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 
 @Composable
 private fun EffortGlyph(effort: String?) {
     val filled = when (effort?.lowercase()) {
+        "none" -> 0
         "minimal", "low" -> 1
-        "medium" -> 2
+        "medium", "default", "auto" -> 2
         "high" -> 3
         "xhigh" -> 4
         "max", "ultra" -> 5
@@ -343,7 +813,8 @@ private fun EffortGlyph(effort: String?) {
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
         repeat(5) { index ->
             Spacer(
-                Modifier.size(2.dp, (3 + 2 * index).dp)
+                Modifier
+                    .size(2.dp, (3 + 2 * index).dp)
                     .background(if (index < filled) active else inactive, RoundedCornerShape(1.dp)),
             )
         }
@@ -354,17 +825,15 @@ private fun EffortGlyph(effort: String?) {
 private fun modelLabel(model: AgentModelUiState): String {
     val label = when (val phase = model.phase) {
         is ModelSwitchPhase.Pending -> phase.targetLabel
-        else -> model.currentDetection()?.label
+        else -> model.currentDetection()?.let { detected ->
+            model.catalog?.optionFor(detected.id)?.label ?: detected.label
+        }
     }
     return label?.takeIf { it.isNotBlank() } ?: stringResource(R.string.agent_model_chip)
 }
 
-private fun AgentModelUiState.displayEffort(): String? =
-    (phase as? ModelSwitchPhase.Pending)?.targetEffort ?: effort ?: currentDetection()?.effort
-
 private fun AgentModelUiState.currentDetection(): DetectedModel? =
     detected ?: chosen ?: (phase as? ModelSwitchPhase.Confirmed)?.detected
-
 
 /** The search field, shown only for a catalog larger than [ModelCatalog.SEARCH_THRESHOLD]. */
 @Composable
@@ -498,6 +967,7 @@ private fun CustomModelSection(
                 enabled = enabled && id != null,
                 modifier = Modifier
                     .heightIn(min = MinTouchTarget)
+                    .widthIn(min = MinTouchTarget)
                     .testTag(AGENT_MODEL_CUSTOM_SWITCH_TAG),
             ) {
                 Text(stringResource(R.string.agent_model_custom_switch))
@@ -513,29 +983,28 @@ private fun CustomModelSection(
     }
 }
 
-/** The model id the popover marks as current, or `null` when the screen has not named one. */
-private fun currentModelId(model: AgentModelUiState): String? = when (val phase = model.phase) {
-    is ModelSwitchPhase.Pending -> phase.targetId.takeIf { phase.kind != ModelSwitchKind.NativePicker }
-    else -> model.currentDetection()?.id
-}
-
-/** The localized note for a curated model. */
-fun modelNoteRes(note: ModelNote): Int = when (note) {
-    ModelNote.Default -> R.string.agent_model_note_default
-    ModelNote.Balanced -> R.string.agent_model_note_balanced
-    ModelNote.DeepReasoning -> R.string.agent_model_note_deep_reasoning
-    ModelNote.Fastest -> R.string.agent_model_note_fastest
-    ModelNote.PlanWithOpus -> R.string.agent_model_note_plan_with_opus
-    ModelNote.Flagship -> R.string.agent_model_note_flagship
-    ModelNote.Coding -> R.string.agent_model_note_coding
-    ModelNote.Compact -> R.string.agent_model_note_compact
-}
-
-/** The localized name of an effort level, using Medium for an unexpected level. */
-fun effortLabelRes(level: String): Int = when (level) {
+/** The localized resource for a known effort id, or `null` for an unrecognised harness level. */
+@StringRes
+fun effortLabelResOrNull(level: String): Int? = when (level.trim().lowercase()) {
+    "default" -> R.string.agent_model_effort_default
+    "auto" -> R.string.agent_model_effort_auto
+    "none" -> R.string.agent_model_effort_none
+    "minimal" -> R.string.agent_model_effort_minimal
     "low" -> R.string.agent_model_effort_low
     "medium" -> R.string.agent_model_effort_medium
     "high" -> R.string.agent_model_effort_high
+    "xhigh" -> R.string.agent_model_effort_xhigh
     "max" -> R.string.agent_model_effort_max
-    else -> R.string.agent_model_effort_medium
+    "ultra" -> R.string.agent_model_effort_ultra
+    else -> null
 }
+
+/** The localized name of a known effort level, using Medium for legacy callers that need a resource id. */
+@StringRes
+fun effortLabelRes(level: String): Int = effortLabelResOrNull(level) ?: R.string.agent_model_effort_medium
+
+/** The localized display label for an effort level, falling back to the harness's own token if unknown. */
+@Composable
+fun effortDisplayLabel(level: String): String =
+    effortLabelResOrNull(level)?.let { stringResource(it) }
+        ?: level.trim().replaceFirstChar { it.uppercaseChar() }

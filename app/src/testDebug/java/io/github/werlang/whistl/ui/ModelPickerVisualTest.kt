@@ -27,16 +27,27 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.domain.DetectedModel
 import io.github.werlang.whistl.domain.ModelCatalog
+import io.github.werlang.whistl.domain.ModelCatalogDiscovery
+import io.github.werlang.whistl.domain.ModelControl
 import io.github.werlang.whistl.domain.ModelOption
+import io.github.werlang.whistl.domain.ModelProvider
 import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.domain.ModelSwitcher
 import io.github.werlang.whistl.support.Fixtures
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_BACK_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_CHANGE_ROW_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_EFFORT_SLIDER_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_EFFORT_THUMB_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_EFFORT_VIEW_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_LIST_VIEW_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_NATIVE_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_OTHER_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_POPOVER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_SEARCH_CLEAR_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODEL_SEARCH_TAG
-import io.github.werlang.whistl.ui.agent.AGENT_MODEL_POPOVER_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_MODEL_UNAVAILABLE_TAG
 import io.github.werlang.whistl.ui.agent.AgentModelUiState
+import io.github.werlang.whistl.ui.agent.ModelCatalogState
 import io.github.werlang.whistl.ui.agent.ModelPickerPopover
 import io.github.werlang.whistl.ui.agent.modelEffortTag
 import io.github.werlang.whistl.ui.agent.modelOptionTag
@@ -56,12 +67,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Visual evidence for the model picker in both themes, both locales and the 1.3× font scale (SPEC §2.5).
- *
- * The test renders the real [ModelPickerPopover] over [WhistlTheme], checks its localized labels and every 48 dp
- * target, and writes a PNG per variant under `app/build/outputs/model-picker-previews/`. The final test compares
- * the recorded frames, so a dark popover cannot silently render like the light one or an English popover like the
- * Portuguese one. The class name deliberately avoids "ScreenshotTest": these are build evidence, not goldens.
+ * Visual and accessibility evidence for the rebuilt two-screen model popover in both themes, both locales and the
+ * 1.3× font scale (SPEC §2.5): effort slider first with ≥ 48 dp thumb target, second-screen searchable list with
+ * checkmarks and provider groups, and honest unavailable state when a harness reports no models.
  */
 @OptIn(ExperimentalTestApi::class, ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -72,23 +80,43 @@ class ModelPickerVisualTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    /** A Claude Code popover with Sonnet marked current, the same content in every rendering. */
-    private fun claudeModel(): AgentModelUiState = AgentModelUiState(
-        catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" },
-        detected = DetectedModel("sonnet", "Claude Sonnet"),
-        phase = ModelSwitchPhase.Confirmed(DetectedModel("sonnet", "Claude Sonnet")),
+    private fun discoveredClaudeCatalog(): ModelCatalog =
+        ModelSwitcher.catalogs.first { it.id == "claude-code" }.withDiscovered(
+            ModelCatalogDiscovery.parseClaudeModelsResponse(
+                """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[""" +
+                    """{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-4-6","description":"Default model","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"sonnet","displayName":"Claude Sonnet","resolvedModel":"claude-sonnet-4-6","description":"Balanced for everyday work","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"opus","displayName":"Claude Opus","resolvedModel":"claude-opus-4-6","description":"Deepest reasoning","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                    """{"value":"haiku","displayName":"Claude Haiku","resolvedModel":"claude-haiku-4-5","description":"Fast replies","supportsEffort":false,"supportedEffortLevels":[]}""" +
+                    """]}}}""",
+            ),
+        )
+
+    /** A Claude Code popover opening on the effort slider at Medium. */
+    private fun claudeEffortModel(listOpen: Boolean = false): AgentModelUiState = AgentModelUiState(
+        catalog = discoveredClaudeCatalog(),
+        catalogState = ModelCatalogState.Ready,
+        detected = DetectedModel("sonnet", "Claude Sonnet", "medium"),
+        phase = ModelSwitchPhase.Confirmed(DetectedModel("sonnet", "Claude Sonnet", "medium")),
         canSwitch = true,
         pickerOpen = true,
+        listOpen = listOpen,
+        effortSliderValue = ModelControl.sliderValueForEffort(1, 4),
         effort = "medium",
     )
 
-    /** The seven-row catalog just above the search threshold. */
-    private fun largeCatalog(): ModelCatalog = ModelCatalog(
-        id = "test-agent",
-        harnessName = "Test Agent",
-        models = (1..7).map { ModelOption("model-$it", "Model $it") },
-        supportsCustomId = true,
-    )
+    /** A seven-row provider-grouped catalog just above the search threshold, with no effort levels. */
+    private fun largeCatalog(): ModelCatalog {
+        val anthropic = ModelProvider("anthropic", "Anthropic")
+        val openai = ModelProvider("openai", "OpenAI")
+        return ModelCatalog(
+            id = "opencode",
+            harnessName = "OpenCode",
+            models = (1..4).map { ModelOption("anthropic/model-$it", "Model $it", provider = anthropic) } +
+                (5..7).map { ModelOption("openai/model-$it", "Model $it", provider = openai) },
+            supportsCustomId = true,
+        )
+    }
 
     private fun show(model: AgentModelUiState, dark: Boolean, fontScale: Float = 1f) {
         composeRule.setContent {
@@ -96,8 +124,14 @@ class ModelPickerVisualTest {
                 WhistlTheme(darkTheme = dark) {
                     ModelPickerPopover(
                         model = model,
+                        onOpenModelList = {},
+                        onBackToEffort = {},
+                        onEffortDrag = {},
+                        onEffortRelease = {},
+                        onSelectEffortStop = {},
+                        onApplyStagedModel = {},
+                        onCancelStagedModel = {},
                         onSelectModel = {},
-                        onSelectEffort = {},
                         onSearch = {},
                         onToggleCustom = {},
                         onCustomChange = {},
@@ -111,40 +145,31 @@ class ModelPickerVisualTest {
         composeRule.waitForIdle()
     }
 
-    private fun assertLocalizedClaudePopover() {
+    private fun assertLocalizedEffortScreen() {
         val app = RuntimeEnvironment.getApplication()
-        composeRule.onNodeWithTag(modelOptionTag("sonnet")).assertIsSelected()
+        composeRule.onNodeWithTag(AGENT_MODEL_EFFORT_VIEW_TAG).assertExists()
+        composeRule.onNodeWithTag(AGENT_MODEL_LIST_VIEW_TAG).assertDoesNotExist()
+        composeRule.onNodeWithText("Claude Sonnet").assertExists()
+        composeRule.onNodeWithText(app.getString(R.string.agent_model_models_button)).assertExists()
         composeRule.onNodeWithTag(modelEffortTag("medium")).assertIsSelected()
-        composeRule.onNodeWithText(app.getString(R.string.agent_model_note_balanced)).assertExists()
-        composeRule.onNodeWithText(app.getString(R.string.agent_model_effort_medium)).assertExists()
-        composeRule.onNodeWithText(app.getString(R.string.agent_model_other)).assertExists()
-        composeRule.onNodeWithText(app.getString(R.string.agent_model_more)).assertExists()
-        composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG).assertDoesNotExist()
-    }
-
-    private fun assertAllTargets() {
-        listOf("default", "sonnet", "opus", "haiku", "opusplan").forEach { id ->
-            composeRule.onNodeWithTag(modelOptionTag(id), useUnmergedTree = true)
-                .assertHeightIsAtLeast(MinTouchTarget)
-                .assertWidthIsAtLeast(MinTouchTarget)
-        }
+        composeRule.onNodeWithTag(AGENT_MODEL_EFFORT_SLIDER_TAG, useUnmergedTree = true)
+            .assertHeightIsAtLeast(MinTouchTarget)
+        composeRule.onNodeWithTag(AGENT_MODEL_EFFORT_THUMB_TAG, useUnmergedTree = true)
+            .assertHeightIsAtLeast(MinTouchTarget)
+            .assertWidthIsAtLeast(MinTouchTarget)
+        composeRule.onNodeWithTag(AGENT_MODEL_CHANGE_ROW_TAG, useUnmergedTree = true)
+            .assertHeightIsAtLeast(MinTouchTarget)
+            .assertWidthIsAtLeast(MinTouchTarget)
         listOf("low", "medium", "high", "max").forEach { level ->
             composeRule.onNodeWithTag(modelEffortTag(level), useUnmergedTree = true)
                 .assertHeightIsAtLeast(MinTouchTarget)
                 .assertWidthIsAtLeast(MinTouchTarget)
         }
-        composeRule.onNodeWithTag(AGENT_MODEL_OTHER_TAG, useUnmergedTree = true)
-            .assertHeightIsAtLeast(MinTouchTarget)
-            .assertWidthIsAtLeast(MinTouchTarget)
-        composeRule.onNodeWithTag(AGENT_MODEL_NATIVE_TAG, useUnmergedTree = true)
-            .assertHeightIsAtLeast(MinTouchTarget)
-            .assertWidthIsAtLeast(MinTouchTarget)
     }
 
     private fun capture(name: String, dark: Boolean, fontScale: Float) {
-        show(claudeModel(), dark = dark, fontScale = fontScale)
-        assertLocalizedClaudePopover()
-        assertAllTargets()
+        show(claudeEffortModel(), dark = dark, fontScale = fontScale)
+        assertLocalizedEffortScreen()
 
         val directory = File(Fixtures.repoRoot(), "app/build/outputs/model-picker-previews")
         check(directory.isDirectory || directory.mkdirs()) { "cannot create ${directory.absolutePath}" }
@@ -200,7 +225,7 @@ class ModelPickerVisualTest {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun b1TheSearchAppearsOnlyAboveTheThreshold() {
+    fun b1SecondScreenListShowsSearchGroupsCheckAndBack() {
         val catalog = largeCatalog()
         var models by mutableStateOf(catalog.models.take(6))
         composeRule.setContent {
@@ -209,14 +234,22 @@ class ModelPickerVisualTest {
                 ModelPickerPopover(
                     model = AgentModelUiState(
                         catalog = catalog.copy(models = models),
-                        detected = DetectedModel("model-3", "Model 3"),
-                        phase = ModelSwitchPhase.Confirmed(DetectedModel("model-3", "Model 3")),
+                        catalogState = ModelCatalogState.Ready,
+                        detected = DetectedModel("anthropic/model-3", "Model 3"),
+                        phase = ModelSwitchPhase.Confirmed(DetectedModel("anthropic/model-3", "Model 3")),
                         canSwitch = true,
                         pickerOpen = true,
+                        listOpen = true,
                         search = query,
                     ),
+                    onOpenModelList = {},
+                    onBackToEffort = {},
+                    onEffortDrag = {},
+                    onEffortRelease = {},
+                    onSelectEffortStop = {},
+                    onApplyStagedModel = {},
+                    onCancelStagedModel = {},
                     onSelectModel = {},
-                    onSelectEffort = {},
                     onSearch = { query = it },
                     onToggleCustom = {},
                     onCustomChange = {},
@@ -225,9 +258,16 @@ class ModelPickerVisualTest {
                 )
             }
         }
-        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_POPOVER_TAG), timeoutMillis = 5_000)
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_LIST_VIEW_TAG), timeoutMillis = 5_000)
+        // No efforts on this catalog → no Back button and no empty slider.
+        composeRule.onNodeWithTag(AGENT_MODEL_BACK_TAG).assertDoesNotExist()
+        composeRule.onNodeWithTag(AGENT_MODEL_EFFORT_SLIDER_TAG).assertDoesNotExist()
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG).assertDoesNotExist()
-        models.forEach { composeRule.onNodeWithTag(modelOptionTag(it.id)).assertExists() }
+        composeRule.onNodeWithTag(modelOptionTag("anthropic/model-3")).assertIsSelected()
+        composeRule.onNodeWithText("Anthropic").assertExists()
+        composeRule.onNodeWithText("OpenAI").assertExists()
+
+        // Above 6 models → search appears and filters.
         composeRule.runOnIdle { models = catalog.models }
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG, useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag(AGENT_MODEL_SEARCH_TAG, useUnmergedTree = true).performTextInput("5")
@@ -248,8 +288,60 @@ class ModelPickerVisualTest {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun b2EveryClickableIsNamedAndLargeEnough() {
-        show(claudeModel(), dark = true)
+    fun b2UnavailableCatalogShowsHonestMessageAndNoEmptySlider() {
+        val unavailable = AgentModelUiState(
+            catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" },
+            catalogState = ModelCatalogState.Unavailable,
+            canSwitch = true,
+            pickerOpen = true,
+            listOpen = false,
+        )
+        show(unavailable, dark = true)
+        composeRule.onNodeWithTag(AGENT_MODEL_LIST_VIEW_TAG).assertExists()
+        composeRule.onNodeWithTag(AGENT_MODEL_EFFORT_SLIDER_TAG).assertDoesNotExist()
+        composeRule.onNodeWithTag(AGENT_MODEL_UNAVAILABLE_TAG).assertExists()
+        composeRule.onNodeWithTag(AGENT_MODEL_NATIVE_TAG).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun b3EveryClickableOnEffortAndListScreensIsLargeEnough() {
+        var listOpen by mutableStateOf(false)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(density = SHOT_DENSITY, fontScale = 1f)) {
+                WhistlTheme(darkTheme = true) {
+                    ModelPickerPopover(
+                        model = claudeEffortModel(listOpen = listOpen),
+                        onOpenModelList = { listOpen = true },
+                        onBackToEffort = { listOpen = false },
+                        onEffortDrag = {},
+                        onEffortRelease = {},
+                        onSelectEffortStop = {},
+                        onApplyStagedModel = {},
+                        onCancelStagedModel = {},
+                        onSelectModel = {},
+                        onSearch = {},
+                        onToggleCustom = {},
+                        onCustomChange = {},
+                        onSubmitCustom = {},
+                        onNativePicker = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_EFFORT_VIEW_TAG), timeoutMillis = 5_000)
+        assertAllClickablesAtLeast48Dp()
+
+        composeRule.runOnIdle { listOpen = true }
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_MODEL_LIST_VIEW_TAG), timeoutMillis = 5_000)
+        composeRule.onNodeWithTag(AGENT_MODEL_BACK_TAG, useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag(modelOptionTag("sonnet")).assertIsSelected()
+        composeRule.onNodeWithTag(AGENT_MODEL_OTHER_TAG, useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag(AGENT_MODEL_NATIVE_TAG, useUnmergedTree = true).assertExists()
+        assertAllClickablesAtLeast48Dp()
+    }
+
+    private fun assertAllClickablesAtLeast48Dp() {
         val density = SHOT_DENSITY
         val nodes = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
         assertTrue("no clickable node found in the model popover", nodes.isNotEmpty())
@@ -274,7 +366,6 @@ class ModelPickerVisualTest {
     }
 
     private companion object {
-        /** The PNGs recorded by this class, keyed by variant, for the final comparison. */
         val frames = mutableMapOf<String, ByteArray>()
     }
 }

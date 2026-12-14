@@ -77,6 +77,7 @@ import io.github.werlang.whistl.ui.agent.AgentModelUiState
 import io.github.werlang.whistl.ui.agent.AgentStatusLabel
 import io.github.werlang.whistl.ui.agent.AgentUiState
 import io.github.werlang.whistl.ui.agent.AgentViewMode
+import io.github.werlang.whistl.ui.agent.ModelCatalogState
 import io.github.werlang.whistl.ui.agent.fontSizeFor
 import io.github.werlang.whistl.ui.agents.AGENT_ACTIONS_SHEET_TAG
 import io.github.werlang.whistl.ui.components.MinTouchTarget
@@ -457,7 +458,11 @@ class AgentModeLayoutTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun modelMenuUsesLocalizedUnknownModelLabel() = measureModelMenu(AgentViewMode.Chat, detected = null)
+    fun modelMenuUsesActionLabelOnlyWithoutModelName() = measureModelMenu(AgentViewMode.Chat, detected = null)
+
+    @Test
+    @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
+    fun modelMenuUsesPortugueseActionLabelOnlyWithoutModelName() = measureModelMenu(AgentViewMode.Chat)
 
     private fun measureModelMenu(mode: AgentViewMode, detected: DetectedModel? = DetectedModel("sonnet", "Claude Sonnet")) {
         val state = measuredState().copy(
@@ -468,6 +473,7 @@ class AgentModeLayoutTest : ScreenHarness() {
         val catalog = ModelSwitcher.catalogs.first { it.id == "claude-code" }
         val model = AgentModelUiState(
             catalog = catalog,
+            catalogState = ModelCatalogState.Unavailable,
             detected = detected,
             canSwitch = true,
             effort = if (detected == null) null else "medium",
@@ -513,19 +519,13 @@ class AgentModeLayoutTest : ScreenHarness() {
         assertTrue("input ${inputWidthDp}dp / row ${rowWidthDp}dp", inputWidthDp >= rowWidthDp * .85f)
         composeRule.onNodeWithTag(AGENT_MODEL_CHIP_TAG).assertDoesNotExist()
         val app = RuntimeEnvironment.getApplication()
-        val modelDescription = app.getString(
-            R.string.agent_model_menu_description,
-            app.getString(R.string.agent_model_chip_with_effort, "Claude Sonnet", app.getString(R.string.agent_model_effort_medium)),
-        )
-        composeRule.onNode(hasTestTag(AGENT_COMPOSER_TAG) and hasAnyDescendant(hasContentDescription(modelDescription)))
+        val actionLabel = app.getString(R.string.agent_model_menu_action)
+        val actionDescription = app.getString(R.string.agent_model_menu_description)
+        composeRule.onNode(hasTestTag(AGENT_COMPOSER_TAG) and hasAnyDescendant(hasContentDescription(actionDescription)))
             .assertDoesNotExist()
-        val menuLabel = if (detected == null) app.getString(R.string.agent_model_chip) else app.getString(
-            R.string.agent_model_chip_with_effort,
-            detected.label,
-            app.getString(R.string.agent_model_effort_medium),
-        )
-        composeRule.onNodeWithText(menuLabel).assertExists()
-        composeRule.onNode(hasContentDescription(app.getString(R.string.agent_model_menu_description, menuLabel))).assertExists()
+        composeRule.onNodeWithText(actionLabel).assertExists()
+        composeRule.onNode(hasContentDescription(actionDescription)).assertExists()
+        composeRule.onNodeWithText("Claude Sonnet", substring = true).assertDoesNotExist()
 
         // The picker remains an overlay and is now positioned under the header, independent of the composer.
         composeRule.runOnIdle { menuOpen = false; pickerOpen = true }

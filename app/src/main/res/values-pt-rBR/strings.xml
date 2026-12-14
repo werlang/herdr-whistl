@@ -165,7 +165,20 @@
     <string name="agent_chat_image_attachment">Imagem</string>
 
     <!-- Model switcher (SPEC §2.5). Model and harness names are product names and are not translated. -->
-    <string name="agent_model_title">Trocar modelo</string>
+    <string name="agent_model_title">Alterar modelo</string>
+    <string name="agent_model_menu_action">Alterar modelo</string>
+    <string name="agent_model_menu_description">Alterar modelo</string>
+    <string name="agent_model_models_button">Modelos</string>
+    <string name="agent_model_back">Voltar</string>
+    <string name="agent_model_loading">Buscando modelos…</string>
+    <string name="agent_model_unavailable">O harness não informou os modelos.</string>
+    <string name="agent_model_staged_hint">Troca para %1$s ao soltar</string>
+    <string name="agent_model_staged_apply">Aplicar</string>
+    <string name="agent_model_staged_cancel">Cancelar</string>
+    <string name="agent_model_effort_hint">Aplica ao soltar</string>
+    <string name="agent_model_effort_hint_dragging">Solte para aplicar</string>
+    <string name="agent_model_effort_hint_staged">Escolha o esforço e solte para aplicar os dois</string>
+    <string name="agent_model_effort_slider_description">Nível de esforço: %1$s</string>
     <string name="agent_model_more">Mais modelos…</string>
     <string name="agent_model_other">Outro modelo…</string>
     <string name="agent_model_custom_label">ID do modelo</string>
@@ -180,9 +193,8 @@
     <string name="agent_model_effort">Esforço</string>
     <string name="agent_model_chip">Modelo</string>
     <string name="agent_model_pending">%1$s · …</string>
-    <string name="agent_model_chip_description">Modelo: %1$s. Trocar modelo.</string>
-    <string name="agent_model_menu_description">Modelo: %1$s. Trocar modelo.</string>
-    <string name="agent_model_chip_description_unknown">Trocar modelo.</string>
+    <string name="agent_model_chip_description">Modelo: %1$s. Alterar modelo.</string>
+    <string name="agent_model_chip_description_unknown">Alterar modelo.</string>
     <string name="agent_model_chip_description_pending">Trocando para %1$s.</string>
     <string name="agent_model_chip_description_offline">Trocar modelo fica desligado enquanto a máquina está offline.</string>
     <string name="agent_model_chip_description_finished">Trocar modelo fica desligado porque o agente terminou.</string>
@@ -190,18 +202,16 @@
     <string name="agent_model_flash_opened">Abriu %1$s</string>
     <string name="agent_model_flash_set">Modelo: %1$s</string>
     <string name="agent_model_flash_effort">Esforço: %1$s</string>
-    <string name="agent_model_note_default">Padrão</string>
-    <string name="agent_model_note_balanced">Equilibrado</string>
-    <string name="agent_model_note_deep_reasoning">Raciocínio profundo</string>
-    <string name="agent_model_note_fastest">Mais rápido</string>
-    <string name="agent_model_note_plan_with_opus">Plano com Opus</string>
-    <string name="agent_model_note_flagship">Principal</string>
-    <string name="agent_model_note_coding">Código</string>
-    <string name="agent_model_note_compact">Compacto</string>
+    <string name="agent_model_effort_default">Padrão</string>
+    <string name="agent_model_effort_auto">Auto</string>
+    <string name="agent_model_effort_none">Nenhum</string>
+    <string name="agent_model_effort_minimal">Mínimo</string>
     <string name="agent_model_effort_low">Baixo</string>
     <string name="agent_model_effort_medium">Médio</string>
     <string name="agent_model_effort_high">Alto</string>
+    <string name="agent_model_effort_xhigh">xAlto</string>
     <string name="agent_model_effort_max">Máximo</string>
+    <string name="agent_model_effort_ultra">Ultra</string>
     <!-- Nomes das teclas de atalho, para acessibilidade. Os glifos nas teclas não são traduzidos. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>
