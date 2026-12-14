@@ -3,6 +3,26 @@
 Where the implementation had to choose something the spec does not pin down. Read this with
 `SPEC.md`.
 
+## Send mode (`steer` / `queue`) and menu icons
+
+Per-terminal send mode lives in `data/SendModes.kt` and `platform/SharedPreferencesSendModesStore.kt` under the
+`whistl-send-modes` preferences file, keyed by `$machineId/$address` (the same key grammar as `PinnedAgents`) and
+defaulting to `SendMode.Steer`. `AgentViewModel` holds the in-memory FIFO queue for the open terminal: `onSend()`
+enqueues while `status == AgentStatus.Working` and `sendMode == SendMode.Queue` (clearing the field and flashing
+`AgentNotice.Queued` in the status bar), and otherwise sends immediately via `terminal.send`. A collector on the
+terminal's connection/lifecycle/status drains queued entries one at a time in order whenever the terminal is connected,
+live and `Idle` or `Done`, stopping between messages if the agent returns to `Working` or a send fails.
+
+Harness-side queue promotion (`promoteQueuedMessage` in the desktop mod's `steer.js` — polling the screen for
+Antigravity's `alt+m` hint or calling `opencode api` on the inbox) is intentionally omitted: Whistl has no local `hc`
+or `opencode api` bridge, and speculative screen scraping / key injection would be fragile over SSH. When a harness
+queues Enter on its own, the already-delivered message simply waits there as in `queue` mode and is never re-sent.
+
+Action items in overflow/hamburger menus (`AgentMenuSheet`, `SpaceMenuSheet`, `MachineMenuSheet`, `SpacesSortMenu`,
+`PickerSheet`, `FolderPickerSheet`) render a leading decorative icon (`contentDescription = null`) using
+`material-icons-core` only (plus existing app vectors `ic_pin`, `ic_folder`, `ChatModeIcon`, `TerminalModeIcon`),
+keeping touch targets ≥ 48 dp. The Agent menu's model entry keeps no leading icon rather than inventing an unclear one.
+
 ## Agent menu model picker
 
 The model popover is an overlay in the Agent screen, anchored below the header and aligned to its actions edge. Its

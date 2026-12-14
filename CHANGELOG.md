@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-terminal send mode (`Send now` / `Queue`).** The Agent menu now toggles whether messages sent while the agent
+  is working go out immediately (`steer`, the default) or wait in a FIFO queue until the agent becomes `idle` or `done`.
+  The preference is remembered per terminal on this device; the composer stays unchanged.
+- **Leading icons in overflow menus.** Action items across the Agent, Agents, Spaces, Space detail, Machines and Spaces
+  sort menus now show a leading icon beside each label while keeping ≥ 48 dp touch targets.
+
+### Changed
+
+- **Cleaner Agent header.** Removed the Terminal/Chat mode icon from the top bar; switching between Terminal and Chat
+  remains in the Agent `⋯` menu (`Show chat` / `Show terminal`).
+
 ## [0.16.1] - 2026-12-13
 
 ### Changed

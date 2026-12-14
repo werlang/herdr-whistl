@@ -190,15 +190,14 @@ and the label **New agent**.
    core refused it. With no agent anywhere, the empty list says how to start the
    first one — connect a machine, open a space and start one there — unlike an
    empty filter, which says "No agents with this status."
-5. **Agent** — a tmux-like **terminal**, with a **Terminal / Chat** switch and Terminal as the default. The
-   switch is one 48 dp icon in the header, next to the options: it shows the surface that is current — a chat bubble
-   in Chat, a terminal prompt in Terminal — and its localized description states both the state and the action
-   ("Chat shown. Show terminal."). There is no switch strip between the header and the terminal, so the terminal keeps
-   every line the composer does not need. The Agent screen's action sheet repeats the switch in words as **Show chat**
-   or **Show terminal** and closes after it; the Agents list and the Space detail keep their menus unchanged. The
-   switch changes only the surface: the terminal stream stays attached while Chat shows, so toggling back keeps the
-   emulator's canvas, cursor, alternate screen, scrollback, pane size, scroll position and IME state, and restores the
-   input row's line-by-line semantics. Terminal mode is otherwise the screen described below: a full-height monospace
+5. **Agent** — a tmux-like **terminal**, with a **Terminal / Chat** switch and Terminal as the default. There is no
+   mode icon in the header and no switch strip between the header and the terminal, so the header stays uncluttered and
+   the terminal keeps every line the composer does not need. The Agent screen's action sheet offers the switch in words
+   as **Show chat** or **Show terminal** and closes after it; the Agents list and the Space detail keep their menus
+   unchanged. The switch changes only the surface: the terminal stream stays attached while Chat shows, so toggling back
+   keeps the emulator's canvas, cursor, alternate screen, scrollback, pane size, scroll position and IME state, and
+   restores the input row's line-by-line semantics. Terminal mode is otherwise the screen described below: a full-height
+   monospace
    screen, a one-line status bar
    `[machine] space · agent    status`, where the pair is `space / tab` from the Herdr document (never the dynamic
    title), then a horizontally scrolling **shortcut key bar**, then a text field + Send. The screen is the
@@ -257,9 +256,9 @@ and the label **New agent**.
    identifies them. Replies still use the shared composer or Terminal. Those four adapters are the whole read matrix: every other
    `KnownAgents` entry enters Chat with `NoAdapter` and its canonical display name, and an unknown program enters with
    its own defensive program identity; the terminal's Whistl name and dynamic title are never a harness name. The
-   surface says why in both cases ("The Chat does not read <name> sessions yet; use Terminal."), and no reader is opened
-   and no poll runs. A plain shell with no harness identity keeps the generic reason. The header icon and the sheet action
-   always switch, so the reason is reachable. The transcript is
+   The surface says why in both cases ("The Chat does not read <name> sessions yet; use Terminal."), and no reader is
+   opened and no poll runs. A plain shell with no harness identity keeps the generic reason. The sheet action always
+   switches, so the reason is reachable. The transcript is
    read-only: nothing is written, installed or left behind on the machine.
    On opening an agent, and after Jump to latest, the initial window starts at the most recent user prompt inside the
    bounded tail, so Chat opens on the current turn instead of every entry the tail happened to contain; when earlier
@@ -362,13 +361,25 @@ and the label **New agent**.
    choice after six seconds instead of leaving the chip pending, and a later screen reading takes precedence. A
    refusal (offline, gone, blocked or refused) shows the existing notice and leaves the chip ready for a clean retry.
    None of this adds a `machine.exec` call or writes anything on the machine.
+   **Send mode (`steer` / `queue`).** Each terminal remembers its own send mode on this device (persisted per
+   `machineId/address` in app preferences, defaulting to `steer`, matching the Herdr desktop mod's `loadSendMode` /
+   `toggleSendMode`). The toggle lives in the Agent screen's action sheet — never in the composer, which keeps only the
+   text field and Send — and shows the active state ("Send now" / "Queue"; "Enviar agora" / "Enfileirar" in Portuguese).
+   While the agent is `working`, `queue` holds each submitted message in a per-screen FIFO queue and dispatches them in
+   order once the agent becomes `idle` or `done` (stopping between entries if the agent starts `working` again); `steer`
+   sends immediately via `terminal.send` (as does `queue` whenever the agent is not `working`, keeping `force` for
+   `blocked`). Harness-side queue promotion (the desktop mod's `promoteQueuedMessage` in `steer.js`, which presses
+   Antigravity's screen-hinted "send immediately" key or patches OpenCode's local inbox API) is deliberately left out:
+   the mobile app talks to herdr-core over SSH without local `hc` / `opencode api` orchestration or speculative screen
+   scraping, so if a harness queues Enter on its own, the message waits there as in `queue` mode and is never resent.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
    Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
-   also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.
+   also offer **Show chat** or **Show terminal** (the surface not currently shown), the per-terminal **Send mode**
+   toggle, and the model entry when supported, closing after those actions.
    Close & Remove asks inside the sheet, then closes the screen. Dismissing the sheet also drops the question or the
    rename field, so it reopens on the actions.
    The status lives only in the status bar, never repeated in the header: the
-   header holds the back arrow, the name and address, the current-mode icon, the agent options, and — while the machine
+   header holds the back arrow, the name and address, the agent options, and — while the machine
    can be retried — Reconnect.
    While the machine has no connection (offline or connecting), the screen keeps
    the agent's last known status and space; its status bar says `offline`, and `finished ·
@@ -451,7 +462,11 @@ Spacing on a 4dp grid; screen gutter 16dp. Touch targets ≥48dp. Status is
 never color-only: always a text label next to the dot. Every icon-only button
 has a content description. Dynamic type: layouts must survive 1.3× font scale.
 Bottom sheets (ModalBottomSheet) for every create/menu/confirm flow, as in the
-prototype. Motion: Material defaults; respect "remove animations".
+prototype. Action rows in overflow/hamburger menus and action sheets across the app (Agents, Spaces, Space detail,
+Machines, Agent, and Spaces sort menu) carry a decorative leading icon (`contentDescription = null`, because the label
+already names the action) from `material-icons-core` — never `material-icons-extended` — reusing existing app vectors
+where core lacks a glyph (pin, chat, terminal, folder), while keeping touch targets ≥48dp and leaving the Agent menu's
+model entry without an invented icon. Motion: Material defaults; respect "remove animations".
 
 ## 4. Architecture
 
