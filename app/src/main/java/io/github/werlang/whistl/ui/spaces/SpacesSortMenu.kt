@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.SpaceSort
 import io.github.werlang.whistl.data.SpaceSortMode
@@ -45,6 +47,7 @@ import io.github.werlang.whistl.ui.components.MinTouchTarget
 
 internal const val SPACES_SORT_BUTTON_TAG = "spaces-sort-button"
 internal const val SPACES_SORT_MENU_TAG = "spaces-sort-menu"
+internal const val SPACES_SORT_PINNED_ICON_TAG = "spaces-sort-pinned-icon"
 
 /** Header control and popup for the sort preference of the Spaces destination. */
 @Composable
@@ -87,6 +90,13 @@ internal fun SpacesSortMenu(sort: SpaceSort, onMode: (SpaceSortMode) -> Unit, on
                 SortTooltip(stringResource(R.string.spaces_sort_pinned_first_hint)) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.spaces_sort_pinned_first)) },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_pin),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp).testTag(SPACES_SORT_PINNED_ICON_TAG),
+                            )
+                        },
                         trailingIcon = { Checkbox(checked = sort.pinnedFirst, onCheckedChange = null) },
                         modifier = Modifier.semantics {
                             role = Role.Checkbox

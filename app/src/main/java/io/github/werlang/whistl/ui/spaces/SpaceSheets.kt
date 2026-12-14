@@ -9,6 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,6 +45,7 @@ import io.github.werlang.whistl.ui.components.machineStatusColor
 import io.github.werlang.whistl.ui.components.machineStatusLabelRes
 import io.github.werlang.whistl.ui.components.whistlButtonColors
 import io.github.werlang.whistl.ui.machines.MachineStatus
+import io.github.werlang.whistl.ui.machines.SHEET_ROW_ICON_SIZE
 import io.github.werlang.whistl.ui.machines.SheetRow
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
 import io.github.werlang.whistl.ui.theme.WhistlMono
@@ -57,6 +64,14 @@ const val NEW_SPACE_CREATE_TAG: String = "new-space-create"
 
 /** The test tag of the New space sheet's Add machine button, shown when no machine is added. */
 const val NEW_SPACE_ADD_MACHINE_TAG: String = "new-space-add-machine"
+
+/** Test tags for decorative leading icons in [SpaceMenuSheet]. */
+const val SPACE_MENU_ICON_NEW_AGENT_TAG: String = "space-menu-icon-new-agent"
+const val SPACE_MENU_ICON_PIN_TAG: String = "space-menu-icon-pin"
+const val SPACE_MENU_ICON_MOVE_UP_TAG: String = "space-menu-icon-move-up"
+const val SPACE_MENU_ICON_MOVE_DOWN_TAG: String = "space-menu-icon-move-down"
+const val SPACE_MENU_ICON_RENAME_TAG: String = "space-menu-icon-rename"
+const val SPACE_MENU_ICON_CLOSE_TAG: String = "space-menu-icon-close"
 
 /** The test tag of the row menu sheet. */
 const val SPACE_MENU_SHEET_TAG: String = "space-menu-sheet"
@@ -305,6 +320,14 @@ fun SpaceMenuSheet(
                     // Opening the space's screen is always allowed: it is the screen that says whether an agent can be
                     // started right now (0.6.4).
                     enabled = true,
+                    leadingIcon = { tint ->
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_NEW_AGENT_TAG),
+                        )
+                    },
                     modifier = Modifier.testTag(MENU_SPACE_NEW_AGENT_TAG),
                     onClick = newAgent,
                 )
@@ -312,6 +335,14 @@ fun SpaceMenuSheet(
             SheetRow(
                 text = stringResource(if (ref.pinned) R.string.space_menu_unpin else R.string.space_menu_pin),
                 enabled = !ref.offline,
+                leadingIcon = { tint ->
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pin),
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_PIN_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_SPACE_PIN_TAG),
                 onClick = onPin,
             )
@@ -319,12 +350,28 @@ fun SpaceMenuSheet(
                 SheetRow(
                     text = stringResource(R.string.space_menu_move_up),
                     enabled = !ref.offline && ref.canMoveUp,
+                    leadingIcon = { tint ->
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_MOVE_UP_TAG),
+                        )
+                    },
                     modifier = Modifier.testTag(MENU_SPACE_MOVE_UP_TAG),
                     onClick = onMoveUp,
                 )
                 SheetRow(
                     text = stringResource(R.string.space_menu_move_down),
                     enabled = !ref.offline && ref.canMoveDown,
+                    leadingIcon = { tint ->
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_MOVE_DOWN_TAG),
+                        )
+                    },
                     modifier = Modifier.testTag(MENU_SPACE_MOVE_DOWN_TAG),
                     onClick = onMoveDown,
                 )
@@ -332,6 +379,14 @@ fun SpaceMenuSheet(
             SheetRow(
                 text = stringResource(R.string.space_menu_rename),
                 enabled = !ref.offline,
+                leadingIcon = { tint ->
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_RENAME_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_SPACE_RENAME_TAG),
                 onClick = onRename,
             )
@@ -339,6 +394,14 @@ fun SpaceMenuSheet(
                 text = stringResource(R.string.space_menu_close),
                 enabled = !ref.offline,
                 danger = true,
+                leadingIcon = { tint ->
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(SPACE_MENU_ICON_CLOSE_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_SPACE_CLOSE_TAG),
                 onClick = onClose,
             )

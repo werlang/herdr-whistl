@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import io.github.werlang.whistl.R
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.ui.agentLabelRes
+import io.github.werlang.whistl.ui.agent.TerminalModeIcon
 import io.github.werlang.whistl.ui.agents.AgentMenuSheet
 import io.github.werlang.whistl.ui.agents.NoticeBar
 import io.github.werlang.whistl.ui.components.MiddleEllipsisPath
@@ -64,6 +67,7 @@ import io.github.werlang.whistl.ui.components.machineStatusColor
 import io.github.werlang.whistl.ui.components.machineStatusLabelRes
 import io.github.werlang.whistl.ui.components.whistlButtonColors
 import io.github.werlang.whistl.ui.machines.MachineStatus
+import io.github.werlang.whistl.ui.machines.SHEET_ROW_ICON_SIZE
 import io.github.werlang.whistl.ui.spaces.CloseSpaceSheet
 import io.github.werlang.whistl.ui.spaces.FolderState
 import io.github.werlang.whistl.ui.spaces.RenameSpaceSheet
@@ -542,6 +546,7 @@ fun PickerSheet(
                     is StartChoice.Known -> ChoiceRow(
                         title = choice.agent.displayName,
                         subtitle = null,
+                        icon = Icons.Filled.PlayArrow,
                         tag = pickerAgentTag(choice.agent.id),
                         enabled = !picker.starting,
                         onClick = { onChoose(choice) },
@@ -550,6 +555,7 @@ fun PickerSheet(
                     StartChoice.Terminal -> ChoiceRow(
                         title = stringResource(R.string.picker_terminal),
                         subtitle = stringResource(R.string.picker_terminal_sub),
+                        icon = TerminalModeIcon,
                         tag = PICKER_TERMINAL_TAG,
                         enabled = !picker.starting,
                         onClick = { onChoose(StartChoice.Terminal) },
@@ -579,33 +585,51 @@ fun PickerSheet(
 }
 
 /**
- * One choice of the picker: its title, an optional line under it, and a 48 dp touch target.
+ * One choice of the picker: a decorative leading icon, its title, an optional line under it, and a 48 dp touch target.
  *
  * @param title the choice's title.
  * @param subtitle the line under the title, or `null`.
+ * @param icon decorative leading icon for the choice.
  * @param tag the test tag.
  * @param enabled whether it can be tapped.
  * @param onClick called when tapped.
  */
 @Composable
-private fun ChoiceRow(title: String, subtitle: String?, tag: String, enabled: Boolean, onClick: () -> Unit) {
-    Column(
+private fun ChoiceRow(
+    title: String,
+    subtitle: String?,
+    icon: ImageVector,
+    tag: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val contentColor = if (enabled) MaterialTheme.colorScheme.onSurface else LocalWhistlTokens.current.muted
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = MinTouchTarget)
             .testTag(tag)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else LocalWhistlTokens.current.muted,
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(SHEET_ROW_ICON_SIZE),
         )
-        if (subtitle != null) {
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = LocalWhistlTokens.current.muted)
+        Spacer(Modifier.width(12.dp))
+        Column(verticalArrangement = Arrangement.Center) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+            )
+            if (subtitle != null) {
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = LocalWhistlTokens.current.muted)
+            }
         }
     }
 }

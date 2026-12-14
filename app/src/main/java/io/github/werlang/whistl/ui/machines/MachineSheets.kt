@@ -9,8 +9,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -18,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -56,6 +63,14 @@ const val MENU_REMOVE_TAG: String = "menu-remove"
 /** The test tag of the Edit machine row of the card menu. */
 const val MENU_EDIT_TAG: String = "menu-edit"
 
+/** Test tags for decorative leading icons in [MachineMenuSheet]. */
+const val MACHINE_MENU_ICON_EDIT_TAG: String = "machine-menu-icon-edit"
+const val MACHINE_MENU_ICON_RECONNECT_TAG: String = "machine-menu-icon-reconnect"
+const val MACHINE_MENU_ICON_REMOVE_TAG: String = "machine-menu-icon-remove"
+
+/** Leading icon size shared across action sheet rows. */
+internal val SHEET_ROW_ICON_SIZE = 20.dp
+
 /**
  * The card menu (SPEC §2.1): Edit machine (phase 7 P2), Reconnect, which is off while the machine is connecting, and Remove
  * machine, which asks first.
@@ -87,18 +102,42 @@ fun MachineMenuSheet(
             Spacer(Modifier.size(8.dp))
             SheetRow(
                 text = stringResource(R.string.machine_edit),
+                leadingIcon = { tint ->
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(MACHINE_MENU_ICON_EDIT_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_EDIT_TAG),
                 onClick = onEdit,
             )
             SheetRow(
                 text = stringResource(R.string.machine_reconnect),
                 enabled = menu.reconnectEnabled,
+                leadingIcon = { tint ->
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(MACHINE_MENU_ICON_RECONNECT_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_RECONNECT_TAG),
                 onClick = onReconnect,
             )
             SheetRow(
                 text = stringResource(R.string.machine_remove),
                 danger = true,
+                leadingIcon = { tint ->
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(SHEET_ROW_ICON_SIZE).testTag(MACHINE_MENU_ICON_REMOVE_TAG),
+                    )
+                },
                 modifier = Modifier.testTag(MENU_REMOVE_TAG),
                 onClick = onRemove,
             )
@@ -295,10 +334,12 @@ internal fun FingerprintBlock(label: String?, value: String) {
 
 /**
  * One row of a sheet's actions: a full-width row, 48 dp tall, red when it is dangerous and muted when it is off.
+ * When [leadingIcon] is provided, it renders decoratively to the left of the label in the same resolved tint (SPEC §3).
  *
  * @param text the action's label.
  * @param enabled whether it can be tapped.
  * @param danger whether it is a destructive action.
+ * @param leadingIcon optional decorative icon receiving the resolved content colour.
  * @param modifier the modifier for the row.
  * @param onClick called when tapped.
  */
@@ -307,6 +348,7 @@ internal fun SheetRow(
     text: String,
     enabled: Boolean = true,
     danger: Boolean = false,
+    leadingIcon: (@Composable (Color) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -323,6 +365,10 @@ internal fun SheetRow(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leadingIcon != null) {
+            leadingIcon(color)
+            Spacer(Modifier.width(12.dp))
+        }
         Text(text = text, style = MaterialTheme.typography.bodyLarge, color = color)
     }
 }

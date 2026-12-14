@@ -9,10 +9,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -22,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -34,6 +39,7 @@ import io.github.werlang.whistl.ui.components.MiddleEllipsisPath
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.components.SheetDragHandle
 import io.github.werlang.whistl.ui.components.whistlButtonColors
+import io.github.werlang.whistl.ui.machines.SHEET_ROW_ICON_SIZE
 import io.github.werlang.whistl.ui.theme.LocalWhistlTokens
 
 /** The test tag of the folder picker sheet. */
@@ -119,13 +125,14 @@ fun FolderPickerSheet(
                         FolderRow(
                             label = "..", // i18n-ok: the parent folder's name in every locale
                             description = stringResource(R.string.space_folder_browse_up),
+                            isUp = true,
                             tag = FOLDER_PICKER_UP_TAG,
                             onClick = onUp,
                         )
                     }
                 }
                 items(ui.folders) { name ->
-                    FolderRow(label = "$name/", description = null, tag = null, onClick = { onEnter(name) }) // i18n-ok: a folder's own name from the machine
+                    FolderRow(label = "$name/", description = null, isUp = false, tag = null, onClick = { onEnter(name) }) // i18n-ok: a folder's own name from the machine
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -148,7 +155,7 @@ fun FolderPickerSheet(
 }
 
 @Composable
-private fun FolderRow(label: String, description: String?, tag: String?, onClick: () -> Unit) {
+private fun FolderRow(label: String, description: String?, isUp: Boolean, tag: String?, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -157,6 +164,22 @@ private fun FolderRow(label: String, description: String?, tag: String?, onClick
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (isUp) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowUp,
+                contentDescription = null,
+                tint = LocalWhistlTokens.current.muted,
+                modifier = Modifier.size(SHEET_ROW_ICON_SIZE),
+            )
+        } else {
+            Icon(
+                painter = painterResource(R.drawable.ic_folder),
+                contentDescription = null,
+                tint = LocalWhistlTokens.current.muted,
+                modifier = Modifier.size(SHEET_ROW_ICON_SIZE),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Text(
             text = description ?: label,
             style = MaterialTheme.typography.bodyLarge,
