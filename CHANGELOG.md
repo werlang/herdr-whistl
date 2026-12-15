@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Spaces, pins, and agents sync in real time with Herdr desktop.** Whistl now reads and writes the core's
+  `herdr-app` document as the single source of truth — opening, closing, renaming, moving, and pinning spaces
+  (via the per-space `"spaces-plus"` field) reflect immediately on both clients. Existing spaces from the legacy
+  `whistl` document are migrated once by id on first sync.
+- **Agents started in Whistl appear on the desktop, and agent pins sync across clients.** New agents carry the
+  `herdr.space` (and `herdr.tab` when present) labels alongside `whistl.space`, sub-agents inherit their parent's
+  space, and pinning an agent uses the shared `herdr.pinned` core label instead of local device storage.
+
 ## [0.16.1] - 2026-12-13
 
 ### Changed
