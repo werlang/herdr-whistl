@@ -536,7 +536,7 @@ private class FakeState {
             address = address,
             status = if (known != null) AgentStatus.Working else null,
             cwd = space.folder,
-            labels = mapOf(Agent.SPACE_LABEL to spaceId),
+            labels = mapOf(Agent.HERDR_SPACE_LABEL to spaceId, Agent.SPACE_LABEL to spaceId),
             name = known?.agent?.displayName ?: "shell",
         ).copy(argv = argv)
         terminals[machineId] = terminals[machineId].orEmpty() + started
@@ -565,6 +565,13 @@ private class FakeState {
             AgentAction.Close -> list.filterNot { it.address == address }
             is AgentAction.Rename -> list.map {
                 if (it.address == address) it.copy(labels = it.labels + (Agent.NAME_LABEL to action.name.trim())) else it
+            }
+            is AgentAction.SetPinned -> list.map {
+                if (it.address == address) {
+                    it.copy(labels = it.labels + (Agent.HERDR_PINNED_LABEL to if (action.pinned) "1" else ""))
+                } else {
+                    it
+                }
             }
         }
         publish()
@@ -769,7 +776,7 @@ private class FakeAgents(private val state: FakeState) : AgentsRepository {
 
     override val blockedCount: StateFlow<Int> = state.blockedFlow.asStateFlow()
 
-    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult =
+    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice, tabId: String?): StartResult =
         state.startTerminal(machineId, spaceId, choice)
 
     override suspend fun act(machineId: String, address: String, action: AgentAction): ActionResult =

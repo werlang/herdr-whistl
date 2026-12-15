@@ -83,7 +83,7 @@ class SpaceDetailViewModelTest {
         override suspend fun act(machineId: String, address: String, action: io.github.werlang.whistl.data.AgentAction): io.github.werlang.whistl.data.ActionResult =
             io.github.werlang.whistl.data.ActionResult.Gone
 
-        override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
+        override suspend fun start(machineId: String, spaceId: String, choice: StartChoice, tabId: String?): StartResult {
             started += choice
             return answer
         }

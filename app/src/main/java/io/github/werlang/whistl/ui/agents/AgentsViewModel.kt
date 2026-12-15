@@ -61,9 +61,12 @@ enum class AgentsFilter {
     NoSpace,
 }
 
-/** Whether a space claims this agent: the label the app writes, or a space record that still resolves (0.6.3). */
+/**
+ * Whether a doc space claims this agent: the same criterion as the desktop (0.7.7). A terminal whose label points at a
+ * space no longer in the document is unbound and belongs under `No space`.
+ */
 private val MachineAgent.isBound: Boolean
-    get() = space != null || agent.spaceId != null
+    get() = space != null
 
 /**
  * One row of the Agents list.
@@ -392,13 +395,14 @@ class AgentsViewModel(
     /** Stops the agent and removes it from the list. */
     fun close() = act(AgentAction.Close, AgentNotice.Closed)
 
-    /** Pins the sheet's agent, or unpins it. A pin is local: nothing is sent to the core. */
+    /** Pins the sheet's agent, or unpins it, through the shared pins implementation. */
     fun togglePin() {
         val row = open.value?.row ?: return
         val key = PinnedAgents.key(row.machineId, row.address)
+        val wasPinned = key in pins.pinned.value
         pins.toggle(key)
         open.value = null
-        notice.value = if (key in pins.pinned.value) AgentNotice.Pinned else AgentNotice.Unpinned
+        notice.value = if (wasPinned) AgentNotice.Unpinned else AgentNotice.Pinned
     }
 
     /** Hides the message the last action left. */

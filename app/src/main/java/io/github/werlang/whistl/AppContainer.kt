@@ -36,7 +36,7 @@ import io.github.werlang.whistl.platform.SharedPreferencesResolvedFolderCache
 import io.github.werlang.whistl.platform.SharedPreferencesSettingsStore
 import io.github.werlang.whistl.platform.SharedPreferencesSpacesCache
 import io.github.werlang.whistl.core.log.Log
-import io.github.werlang.whistl.data.DefaultPinnedAgents
+import io.github.werlang.whistl.data.CorePinnedAgents
 import io.github.werlang.whistl.data.DefaultLimitsRepository
 import io.github.werlang.whistl.data.HttpUpdateRepository
 import io.github.werlang.whistl.data.LimitsRepository
@@ -102,8 +102,12 @@ class AppContainer(
     /** This device's public key line, for the Add machine sheet. */
     val clientKey: ClientPublicKey = demo?.clientKey ?: live.clientKey
 
-    /** The agents the user pinned, kept on this device (SPEC §2.4). */
-    val pins: PinnedAgents = DefaultPinnedAgents(SharedPreferencesPinnedAgentsStore(context.applicationContext))
+    /** The agents the user pinned, backed by the shared `herdr.pinned` label; the old local store migrates once. */
+    val pins: PinnedAgents = CorePinnedAgents(
+        scope = scope,
+        agents = agents,
+        legacyStore = SharedPreferencesPinnedAgentsStore(context.applicationContext),
+    )
 
     /**
      * The machine the Spaces screen is filtered to, or `null` for every machine. Tapping a machine card sets it before

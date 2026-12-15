@@ -3,6 +3,8 @@ package io.github.werlang.whistl.data
 import io.github.werlang.whistl.domain.KnownAgents
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.RepoStack
+import io.github.werlang.whistl.support.desktopDocJson
+import io.github.werlang.whistl.support.desktopSpaceJson
 import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
 import io.github.werlang.whistl.support.snapshotPipe
@@ -119,7 +121,7 @@ class SpaceFolderResolutionTest {
         return Triple(h, machine, launches)
     }
 
-    /** The `whistl` document keeps the folder exactly as typed, after resolution and after an edit. */
+    /** The `herdr-app` document keeps the folder exactly as typed, after resolution and after an edit. */
     @Test
     fun theDocumentKeepsTheFolderAsTyped() = runTest {
         val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "web", "~/code/web"))))
@@ -127,7 +129,7 @@ class SpaceFolderResolutionTest {
 
         assertEquals(SpaceResult.Done("sp_a"), h.spaces.rename(id, "sp_a", "web-2"))
 
-        val folder = h.core.value!!.getValue("spaces").jsonArray.single().jsonObject.getValue("folder").jsonPrimitive.content
+        val folder = h.core.desktop!!.getValue("spaces").jsonArray.single().jsonObject.getValue("folder").jsonPrimitive.content
         assertEquals("~/code/web", folder)
     }
 
@@ -135,8 +137,11 @@ class SpaceFolderResolutionTest {
     @Test
     fun aDocumentChangeResolvesOnlyTheNewFolder() = runTest {
         val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "web", "~/code/web"))))
-        h.core.value = spacesDocJson(
-            listOf(spaceJson("sp_a", "web", "~/code/web"), spaceJson("sp_new", "new", "/srv/new")),
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceJson("sp_a", "web", "~/code/web"),
+                desktopSpaceJson("sp_new", "new", "/srv/new"),
+            ),
         )
 
         h.docChanges.notifyChanged(id)
@@ -364,7 +369,7 @@ class SpaceFolderResolutionTest {
         assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_live", claude))
         assertEquals("/home/workspaces/x", launches.single().getValue("cwd").jsonPrimitive.content)
         assertTrue("live folder must be probed before launch", "/home/workspaces/x" in h.core.probeFolders)
-        val storedFolder = h.core.value!!.getValue("spaces").jsonArray
+        val storedFolder = h.core.desktop!!.getValue("spaces").jsonArray
             .first { it.jsonObject.getValue("id").jsonPrimitive.content == "sp_live" }
             .jsonObject.getValue("folder").jsonPrimitive.content
         assertEquals("live folder must never be written back to the core document", "", storedFolder)

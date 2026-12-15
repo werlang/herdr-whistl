@@ -19,6 +19,10 @@ data class Agent(val terminal: Terminal) {
     val spaceId: String?
         get() = terminal.labels[SPACE_LABEL] ?: terminal.labels[HERDR_SPACE_LABEL]
 
+    /** Whether the terminal carries a non-empty `herdr.pinned` label, the shared pin written by the desktop and Whistl. */
+    val isPinned: Boolean
+        get() = !terminal.labels[HERDR_PINNED_LABEL].isNullOrEmpty()
+
     /**
      * The name to show: the one the user gave it in Whistl, else the Herdr desktop's tab, else the core's own name, else the
      * program's name, else the address. The screens with the desktop's tab map call [terminalDisplayName] with the tab name;
@@ -51,6 +55,9 @@ data class Agent(val terminal: Terminal) {
 
         /** The hc label that carries a name the user chose. */
         const val NAME_LABEL: String = "whistl.name"
+
+        /** The shared terminal pin label: any non-empty value means pinned; the desktop's `terminal.pin` writes it too. */
+        const val HERDR_PINNED_LABEL: String = "herdr.pinned"
     }
 }
 

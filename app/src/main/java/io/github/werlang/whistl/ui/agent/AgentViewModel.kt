@@ -1103,8 +1103,8 @@ class AgentViewModel(
     }
 
     /**
-     * Pins this agent, or unpins it, in the same store the Agents list and the Space detail write. A pin is local: nothing
-     * is sent to the core, and the sheet closes as it does on the lists.
+     * Pins this agent, or unpins it, through the same shared pins implementation the Agents list and the Space detail
+     * write (the core's `herdr.pinned` label in the app), and closes the sheet as it does on the lists.
      */
     fun onTogglePin() {
         pins.toggle(pinKey)

@@ -15,8 +15,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 
 /**
- * An in-memory core for the `whistl` document and the terminal list, with hc's compare-and-set rule: a `doc.set` whose
- * version is not the stored one fails with `conflict` (SPEC §5). Plugged into [FakeMachineConnector.commandReply].
+ * An in-memory core for the `whistl` and `herdr-app` documents and the terminal list, with hc's compare-and-set rule:
+ * a `doc.set` whose version is not the stored one fails with `conflict` (SPEC §5). Plugged into
+ * [FakeMachineConnector.commandReply].
  *
  * @param initialValue the document value at the start, or `null` for a never-written document.
  * @param initialVersion the version at the start.
@@ -26,16 +27,26 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
     var value: JsonObject? = initialValue
 
     /**
-     * The Herdr desktop's document value, answered by `doc.get` for [HERDR_DOCUMENT], or `null` when the desktop keeps no
-     * spaces. It is a document of its own: the desktop's spaces are adopted from it (0.7.3).
+     * The Herdr desktop's document value, answered by `doc.get` and written by `doc.set` for [HERDR_DOCUMENT], or `null`
+     * when the document was never written. It is the single source of truth for spaces.
      */
     var desktop: JsonObject? = null
 
     /** Whether `doc.get` for the desktop document answers an error, as an unavailable core would. */
     var desktopReadFails: Boolean = false
 
-    /** The stored version. */
+    /** The stored compare-and-set version of the documents. */
     var version: Long = initialVersion
+
+    /**
+     * Alias for [version], for tests that name the Herdr desktop document's version. Reading or writing it reads or bumps
+     * the same compare-and-set counter as [version], so either field can simulate a concurrent writer.
+     */
+    var desktopVersion: Long
+        get() = version
+        set(value) {
+            version = value
+        }
 
     /** Terminals `terminal.list` returns. */
     val terminals: MutableList<JsonObject> = mutableListOf()
@@ -107,8 +118,8 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
     }
 
     /**
-     * Runs just before each `doc.set` is checked. A test uses it to play a concurrent writer: it changes [value] and
-     * bumps [version], so the pending write conflicts.
+     * Runs just before each `doc.set` is checked. A test uses it to play a concurrent writer: it changes [value] or
+     * [desktop] and bumps [version] (or [desktopVersion]), so the pending write conflicts.
      */
     var beforeSet: (FakeCoreDoc) -> Unit = {}
 
@@ -136,7 +147,8 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
                         ),
                     )
                 }
-                val stored = if (name == HERDR_DOCUMENT) desktop else value
+                val desktopDoc = name == HERDR_DOCUMENT
+                val stored = if (desktopDoc) desktop else value
                 reply(
                     mapOf<String, JsonElement>("value" to (stored ?: JsonNull), "version" to JsonPrimitive(version)),
                 )
@@ -144,13 +156,16 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
 
             "doc.set" -> {
                 beforeSet(this)
+                val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val desktopDoc = name == HERDR_DOCUMENT
                 val sent = params["version"]?.jsonPrimitive?.long
                 if (sent == version) {
-                    value = params["value"]?.jsonObject
+                    val next = params["value"]?.jsonObject
+                    if (desktopDoc) desktop = next else value = next
                     version += 1
                     reply(mapOf<String, JsonElement>("version" to JsonPrimitive(version)))
                 } else {
-                    conflict(sent)
+                    conflict(name, sent, version)
                 }
             }
 
@@ -168,6 +183,8 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
             )
 
             "terminal.rm" -> removeProbe(params) ?: removeTerminal(params)
+
+            "terminal.label" -> labelTerminal(params)
 
             "machine.exec" -> machineExec(params)
 
@@ -299,6 +316,24 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
             )
         }
         return reply(mapOf<String, JsonElement>("turn" to JsonPrimitive(0)))
+    }
+
+    /**
+     * `terminal.label`: merges the given labels into the terminal's label map and returns the updated terminal, or
+     * `not_found` when the address is unknown. The real core keeps the other labels, which lets rename and pin labels
+     * coexist with the space labels.
+     */
+    private fun labelTerminal(params: JsonObject): JsonObject? {
+        val address = params.getValue("terminal").jsonPrimitive.content
+        val terminal = terminalObject(address) ?: return notFound(address)
+        val labels = params["labels"]?.jsonObject ?: JsonObject(emptyMap())
+        val existing = terminal["labels"]?.jsonObject ?: JsonObject(emptyMap())
+        val updated = JsonObject(
+            terminal + ("labels" to JsonObject(existing + labels)),
+        )
+        val index = terminals.indexOf(terminal)
+        if (index >= 0) terminals[index] = updated
+        return reply(updated)
     }
 
     /** `terminal.rm` of a terminal in [terminals]: refused while it is live (kind `live`), otherwise removed. */
@@ -433,11 +468,11 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
     private fun reply(result: Map<String, JsonElement>): JsonObject =
         JsonObject(mapOf<String, JsonElement>("jsonrpc" to JsonPrimitive("2.0"), "result" to JsonObject(result)))
 
-    private fun conflict(sent: Long?): JsonObject = errorReply(
+    private fun conflict(name: String, sent: Long?, currentVersion: Long): JsonObject = errorReply(
         JsonObject(
             mapOf<String, JsonElement>(
                 "code" to JsonPrimitive(-32000),
-                "message" to JsonPrimitive("document \"whistl\" is at version $version, not $sent"),
+                "message" to JsonPrimitive("document \"$name\" is at version $currentVersion, not $sent"),
                 "data" to JsonObject(
                     mapOf<String, JsonElement>(
                         "kind" to JsonPrimitive("conflict"),

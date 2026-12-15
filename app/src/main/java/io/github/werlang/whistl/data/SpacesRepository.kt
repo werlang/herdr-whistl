@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.data
 
 import io.github.werlang.whistl.core.rpc.Conflict
+import io.github.werlang.whistl.core.rpc.DocValue
 import io.github.werlang.whistl.core.rpc.HcClient
 import io.github.werlang.whistl.core.rpc.HcException
 import io.github.werlang.whistl.core.rpc.NotFound
@@ -24,15 +25,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import java.util.concurrent.ConcurrentHashMap
 
-/** The document every core keeps its spaces in (SPEC §5). */
+/** The legacy document earlier Whistl versions kept spaces in (SPEC §5). It is migrated once into [HERDR_DOCUMENT]. */
 const val WHISTL_DOCUMENT: String = "whistl"
+
+/** Unknown top-level key in the legacy [WHISTL_DOCUMENT] marking its one-time migration as done. */
+const val MIGRATED_TO_HERDR_APP: String = "migratedToHerdrApp"
 
 /** The folder a new space gets when none is typed (SPEC §1). */
 const val DEFAULT_FOLDER: String = "~"
 
-/** Write attempts for one space change before a conflict is reported (see [docReadModifyWrite]). */
+/** Write attempts for one space change before a conflict is reported (see [herdrDocReadModifyWrite]). */
 private const val MAX_ATTEMPTS: Int = 5
 
 /** Give a transient folder probe failure one more chance after the other spaces have been checked. */
@@ -122,8 +131,11 @@ sealed interface SpaceResult {
 }
 
 /**
- * The spaces on each machine, and the edits to them (SPEC §1, §5). Every write goes through the `whistl` document's
- * compare-and-set loop, so a concurrent writer's change survives.
+ * The spaces on each machine, and the edits to them (SPEC §1, §5).
+ *
+ * The desktop's [HERDR_DOCUMENT] is the single source of truth. Every write goes through a compare-and-set loop on it that
+ * keeps every space object raw, so `tabs`, per-tab `root` and unknown fields survive; a concurrent writer's change survives
+ * too. The legacy [WHISTL_DOCUMENT] is imported into it once per machine and never read as authority again.
  */
 interface SpacesRepository {
     /**
@@ -154,7 +166,7 @@ interface SpacesRepository {
     suspend fun rename(machineId: String, spaceId: String, name: String): SpaceResult
 
     /**
-     * Pins or unpins a space.
+     * Pins or unpins a space by writing `spaces-plus.pinned` in its object in [HERDR_DOCUMENT].
      *
      * @param machineId the machine.
      * @param spaceId the space.
@@ -164,7 +176,8 @@ interface SpacesRepository {
     suspend fun setPinned(machineId: String, spaceId: String, pinned: Boolean): SpaceResult
 
     /**
-     * Moves a space one place up within its pinned group. At the top of the group nothing changes.
+     * Moves a space one place up within its pinned group by reordering [HERDR_DOCUMENT]'s `spaces` array. At the top of the
+     * group nothing changes.
      *
      * @param machineId the machine.
      * @param spaceId the space.
@@ -173,7 +186,8 @@ interface SpacesRepository {
     suspend fun moveUp(machineId: String, spaceId: String): SpaceResult
 
     /**
-     * Moves a space one place down within its pinned group. At the bottom of the group nothing changes.
+     * Moves a space one place down within its pinned group by reordering [HERDR_DOCUMENT]'s `spaces` array. At the bottom of
+     * the group nothing changes.
      *
      * @param machineId the machine.
      * @param spaceId the space.
@@ -182,7 +196,8 @@ interface SpacesRepository {
     suspend fun moveDown(machineId: String, spaceId: String): SpaceResult
 
     /**
-     * Closes a space: kills the live agents that match it, then removes it from the document.
+     * Closes a space: kills the live agents that match it, then removes it from [HERDR_DOCUMENT]. Because that document is
+     * the single source of truth, the space is gone for good and does not come back on a later refresh.
      *
      * @param machineId the machine.
      * @param spaceId the space.
@@ -194,9 +209,11 @@ interface SpacesRepository {
 /**
  * The default [SpacesRepository] (round p3r2).
  *
- * The `whistl` document of each machine is read when the machine connects, and again when the events channel reports a
- * `doc` change for it. The last copy is kept in [SpacesCache], so an offline machine still shows its spaces, flagged
- * offline. Writes run through [docReadModifyWrite] with the machine's live client.
+ * [HERDR_DOCUMENT] of each machine is read when the machine connects, and again when the events channel reports a `doc`
+ * change for it. The last copy is kept in [SpacesCache], so an offline machine still shows its spaces, flagged offline.
+ * Writes run through [herdrDocReadModifyWrite] with the machine's live client. On the first refresh the legacy
+ * [WHISTL_DOCUMENT] spaces missing from [HERDR_DOCUMENT] are imported by id and the legacy document is marked
+ * [MIGRATED_TO_HERDR_APP] so a later close can never re-import them.
  *
  * On each connection the folders of the spaces are resolved (see [FolderResolver]) in a job of their own, so a slow probe
  * never holds up the connection state. Only the current connection's verdict can enable starting an agent.
@@ -241,6 +258,13 @@ class DefaultSpacesRepository(
     /** One refresh at a time per machine: a connection refresh and a doc-triggered one must not overwrite each other. */
     private val refreshLocks = ConcurrentHashMap<String, Mutex>()
 
+    /**
+     * Machines whose legacy [WHISTL_DOCUMENT] migration ran in this process. The persisted marker in the legacy document
+     * is the cross-restart source of truth; this guard also keeps an old Whistl client that drops unknown fields from
+     * becoming authoritative again during the same session.
+     */
+    private val migratedMachines = ConcurrentHashMap.newKeySet<String>()
+
     /** One coherent desktop read: the tabs by id, and the spaces by id (the first entry of a duplicate id). */
     private data class DesktopRead(val tabs: Map<String, DesktopTab>, val spaces: Map<String, DesktopSpace>)
 
@@ -265,9 +289,7 @@ class DefaultSpacesRepository(
             is Validation.Invalid -> return SpaceResult.Rejected(SpaceField.Name, r.reason)
         }
         val id = ids.next()
-        val written = write(machineId) { doc ->
-            doc.withSpace(SpaceRecord(id = id, name = spaceName, folder = path, pinned = false, order = doc.nextOrder()))
-        }
+        val written = write(machineId) { doc -> doc.appendSpace(id, spaceName, path) }
         if (!written) return SpaceResult.MachineOffline
         // The new folder is resolved now, on this connection, not when the core's doc event comes back (phase 4 r2, F4).
         resolveFolders(machineId)
@@ -279,15 +301,17 @@ class DefaultSpacesRepository(
             is Validation.Valid -> r.value
             is Validation.Invalid -> return SpaceResult.Rejected(SpaceField.Name, r.reason)
         }
-        // A deliberate name stops following the desktop document: the explicit marker is what a later refresh and a restart
-        // read, so the absence of herdrName cannot make this look like an old adopted record.
-        return change(machineId, spaceId) {
-            it.mapSpace(spaceId) { space -> space.copy(name = spaceName, herdrName = null, nameOverride = true) }
+        // The desktop document is the single source of truth: a Whistl Rename updates its name directly, keeping every
+        // other field of the space (tabs, root, unknown keys, spaces-plus) untouched.
+        return change(machineId, spaceId) { doc ->
+            doc.mapSpace(spaceId) { raw -> HerdrSpace(raw).withName(spaceName).raw }
         }
     }
 
     override suspend fun setPinned(machineId: String, spaceId: String, pinned: Boolean): SpaceResult =
-        change(machineId, spaceId) { it.mapSpace(spaceId) { space -> space.copy(pinned = pinned) } }
+        change(machineId, spaceId) { doc ->
+            doc.mapSpace(spaceId) { raw -> HerdrSpace(raw).withPinned(pinned).raw }
+        }
 
     override suspend fun moveUp(machineId: String, spaceId: String): SpaceResult =
         change(machineId, spaceId) { it.moved(spaceId, up = true) }
@@ -301,12 +325,15 @@ class DefaultSpacesRepository(
         val known = documents[machineId]?.spaces.orEmpty()
         val knownTabs = desktopReads[machineId]?.tabs.orEmpty().mapValues { (_, tab) -> tab.spaceId }
         try {
-            for (terminal in client.terminalList().terminals) {
-                val match = matchSpace(
+            val terminals = client.terminalList().terminals
+            val byAddress = terminals.associateBy { it.address }
+            for (terminal in terminals) {
+                val match = resolveTerminalSpace(
                     terminal,
                     known,
-                    { resolutionOf(machineId, it.folder).resolvedPath() },
-                    { tab -> knownTabs[tab] },
+                    terminalsByAddress = byAddress,
+                    resolvedPath = { resolutionOf(machineId, it.folder).resolvedPath() },
+                    tabSpaceId = { tab -> knownTabs[tab] },
                 )
                 if (terminal.state == TerminalState.Live && match?.id == spaceId) {
                     try {
@@ -323,23 +350,24 @@ class DefaultSpacesRepository(
     }
 
     /** Applies one edit to an existing space, after checking that the space is there. */
-    private suspend fun change(machineId: String, spaceId: String, transform: (SpacesDocument) -> SpacesDocument): SpaceResult {
+    private suspend fun change(machineId: String, spaceId: String, transform: (HerdrDocument) -> HerdrDocument): SpaceResult {
         if (documents[machineId]?.hasSpace(spaceId) == false) return SpaceResult.UnknownSpace(spaceId)
         return if (write(machineId, transform)) SpaceResult.Done(spaceId) else SpaceResult.MachineOffline
     }
 
     /**
-     * Runs [change] through the compare-and-set loop on the machine's live client. Returns `false` when the machine is
-     * not connected or the connection drops during the write.
+     * Runs [change] through the compare-and-set loop on [HERDR_DOCUMENT] with the machine's live client. Returns `false` when
+     * the machine is not connected or the connection drops during the write.
      */
-    private suspend fun write(machineId: String, change: (SpacesDocument) -> SpacesDocument): Boolean {
+    private suspend fun write(machineId: String, change: (HerdrDocument) -> HerdrDocument): Boolean {
         val client = leases[machineId]?.client() ?: return false
         val written = try {
-            docReadModifyWrite(client, WHISTL_DOCUMENT, MAX_ATTEMPTS, change)
+            herdrDocReadModifyWrite(client, MAX_ATTEMPTS, change)
         } catch (e: TransportLost) {
             return false
         }
-        remember(machineId, written)
+        rememberDesktopRead(machineId, written)
+        remember(machineId, written.toSpacesDocument())
         return true
     }
 
@@ -355,6 +383,7 @@ class DefaultSpacesRepository(
                 folderCache.remove(id)
                 desktopReads.remove(id)
                 refreshLocks.remove(id)
+                migratedMachines.remove(id)
             }
         }
         for (id in current) {
@@ -410,9 +439,9 @@ class DefaultSpacesRepository(
     }
 
     /**
-     * Reads the document from the live client and keeps it. A read that fails keeps the copy already held. Refreshes of one
-     * machine are serialized: a connection refresh and a doc-triggered refresh can arrive together, and the older desktop
-     * read must not win the compare-and-set of the newer one.
+     * Reads the desktop document from the live client, runs the one-time legacy migration if needed, and keeps it. A read
+     * that fails keeps the copy already held. Refreshes of one machine are serialized: a connection refresh and a
+     * doc-triggered refresh can arrive together, and the older desktop read must not win the compare-and-set of the newer one.
      */
     private suspend fun refresh(id: String) {
         refreshLocks.getOrPut(id) { Mutex() }.withLock { refreshLocked(id) }
@@ -422,86 +451,128 @@ class DefaultSpacesRepository(
     private suspend fun refreshLocked(id: String) {
         val client = leases[id]?.client() ?: return
         val read = try {
-            client.docGet(WHISTL_DOCUMENT)
+            client.docGet(HERDR_DOCUMENT)
         } catch (e: HcException) {
             return
         }
-        val doc = try {
-            SpacesDocument.fromJson(read.value)
-        } catch (e: DocumentException) {
-            return
-        }
-        remember(id, adoptDesktopSpaces(id, client, doc, read.version))
+        val current = HerdrDocument.fromJson(read.value)
+        val herdr = migrateLegacyWhistl(id, client, current)
+        rememberDesktopRead(id, herdr)
+        remember(id, herdr.toSpacesDocument())
         resolveFolders(id)
     }
 
+    /** Stores the tab and space maps of one coherent desktop document snapshot. */
+    private fun rememberDesktopRead(machineId: String, document: HerdrDocument) {
+        val value = document.toJson()
+        desktopReads[machineId] = DesktopRead(
+            tabs = parseDesktopTabs(value),
+            spaces = indexDesktopSpaces(parseDesktopSpaces(value)),
+        )
+    }
+
     /**
-     * The document with the Herdr desktop's spaces added (0.7.3), and the desktop's tab map kept for the machine.
+     * Imports spaces from the legacy [WHISTL_DOCUMENT] into [HERDR_DOCUMENT] once.
      *
-     * The desktop keeps its spaces in [HERDR_DOCUMENT] on the same core, and labels the terminals it starts with
-     * `herdr.space` and those ids, and with `herdr.tab` and the id of the tab they run in. Adopting the missing ones, id
-     * included, is what makes a space made on the desktop usable here without retyping the folder — and makes its agents
-     * resolve to it by label or tab instead of by cwd. Its spaces are deduplicated by id only: the desktop may keep
-     * several spaces on the same folder, and each is a space of its own.
-     *
-     * The space's name is the desktop's `name`; its folder is optional and may be blank. The tabs are kept with their ids,
-     * their owning space and their names. An adopted space's name and folder follow later desktop changes until the user
-     * renames it here ([syncDesktopSpaces]); a Rename stops only the name, never the folder.
-     *
-     * A desktop document that cannot be read leaves the document and the tab map as they are. A desktop document with
-     * nothing new still refreshes the tab map and names, so a terminal can resolve by tab even when no space is adopted. A
-     * write that fails still shows the adopted spaces: they come back on the next refresh.
+     * Runs only when the legacy document is an object without `"migratedToHerdrApp": true` and has a non-empty `spaces`
+     * array. Every legacy space whose id is not already in [current] (or the latest document on a CAS conflict) is appended
+     * with its id kept verbatim (`sp_...` included), its name and folder, `tabs: []`, and `"spaces-plus": {"pinned": true}`
+     * only when it was pinned. Duplicate folders are preserved; identity is always the id. Once the import succeeds, or
+     * when there was nothing missing, the legacy document is marked migrated via compare-and-set, keeping its old spaces and
+     * unknown fields untouched so an old Whistl client does not break and a later close in `herdr-app` can never re-import
+     * from stale legacy data.
      *
      * @param machineId the machine.
      * @param client the machine's live client.
-     * @param doc the document this app holds.
-     * @param initialVersion the version of [WHISTL_DOCUMENT] that [doc] was read from.
-     * @return the document to keep.
+     * @param current the document just read from [HERDR_DOCUMENT].
+     * @return [current] or the document after migration.
      */
-    private suspend fun adoptDesktopSpaces(
+    private suspend fun migrateLegacyWhistl(
         machineId: String,
         client: HcClient,
-        doc: SpacesDocument,
-        initialVersion: Long,
-    ): SpacesDocument {
-        var base = doc
-        var version = initialVersion
-        var attempts = 0
-        while (true) {
-            val desktopValue = try {
-                client.docGet(HERDR_DOCUMENT).value
-            } catch (e: HcException) {
-                // A document that cannot be read keeps the last tab map and names; a blank folder on a stale map is no worse than
-                // no name at all.
-                return base
-            }
-            val tabs = parseDesktopTabs(desktopValue)
-            val desktop = parseDesktopSpaces(desktopValue)
-            desktopReads[machineId] = DesktopRead(tabs, indexDesktopSpaces(desktop))
-            val synced = syncDesktopSpaces(base.spaces, desktop)
-            val missing = adoptedSpaces(synced, desktop)
-            if (synced == base.spaces && missing.isEmpty()) return base
-            val merged = SpacesDocument(synced + missing, base.unknownFields)
+        current: HerdrDocument,
+    ): HerdrDocument {
+        if (machineId in migratedMachines) return current
+        val legacyRead = try {
+            client.docGet(WHISTL_DOCUMENT)
+        } catch (e: HcException) {
+            return current
+        }
+        val legacyRoot = legacyRead.value as? JsonObject ?: return current
+        if ((legacyRoot[MIGRATED_TO_HERDR_APP] as? JsonPrimitive)?.booleanOrNull == true) {
+            migratedMachines.add(machineId)
+            return current
+        }
+        val legacy = try {
+            SpacesDocument.fromJson(legacyRead.value)
+        } catch (e: DocumentException) {
+            return current
+        }
+        if (legacy.spaces.isEmpty()) return current
+        val orderedLegacy = sortSpaces(legacy.spaces)
+        val knownIds = current.spaces.mapNotNull { HerdrSpace(it).id }.toSet()
+        val migrated = if (orderedLegacy.none { it.id !in knownIds }) {
+            current
+        } else {
             try {
-                client.docSet(WHISTL_DOCUMENT, merged.toJson(), version)
-                return merged
+                herdrDocReadModifyWrite(client, MAX_ATTEMPTS) { doc ->
+                    val ids = doc.spaces.mapNotNull { HerdrSpace(it).id }.toMutableSet()
+                    val toAdd = orderedLegacy.filter { ids.add(it.id) }
+                    if (toAdd.isEmpty()) {
+                        doc
+                    } else {
+                        doc.copy(spaces = doc.spaces + toAdd.map(::legacySpaceToJson))
+                    }
+                }
             } catch (e: Conflict) {
-                attempts++
-                if (attempts >= MAX_ATTEMPTS) return merged
-                // Re-read whistl first so the next attempt reads herdr against the latest whistl version.
-                val read = try {
-                    client.docGet(WHISTL_DOCUMENT)
-                } catch (e: HcException) {
-                    return merged
-                }
-                base = try {
-                    SpacesDocument.fromJson(read.value)
-                } catch (e: DocumentException) {
-                    return merged
-                }
-                version = read.version
+                return current
             } catch (e: HcException) {
-                return merged
+                return current
+            }
+        }
+        markLegacyMigrated(client, legacyRead)
+        migratedMachines.add(machineId)
+        return migrated
+    }
+
+    /** The `herdr-app` object for a space imported from [WHISTL_DOCUMENT]. */
+    private fun legacySpaceToJson(space: SpaceRecord): JsonObject {
+        val fields = LinkedHashMap<String, JsonElement>()
+        fields["id"] = JsonPrimitive(space.id)
+        fields["name"] = JsonPrimitive(space.name)
+        fields["folder"] = JsonPrimitive(space.folder)
+        fields["tabs"] = JsonArray(emptyList())
+        if (space.pinned) {
+            fields[SPACES_PLUS_KEY] = JsonObject(mapOf(SPACES_PLUS_PINNED_KEY to JsonPrimitive(true)))
+        }
+        return JsonObject(fields)
+    }
+
+    /**
+     * Writes `"migratedToHerdrApp": true` into [WHISTL_DOCUMENT] via compare-and-set, keeping every field already there.
+     * A conflict re-reads and retries up to [MAX_ATTEMPTS]; failure is not fatal because the next refresh re-checks.
+     */
+    private suspend fun markLegacyMigrated(client: HcClient, firstRead: DocValue) {
+        var conflicts = 0
+        var pendingRead: DocValue? = firstRead
+        while (true) {
+            val read = pendingRead ?: try {
+                client.docGet(WHISTL_DOCUMENT)
+            } catch (e: HcException) {
+                return
+            }
+            pendingRead = null
+            val root = read.value as? JsonObject ?: return
+            if ((root[MIGRATED_TO_HERDR_APP] as? JsonPrimitive)?.booleanOrNull == true) return
+            val updated = JsonObject(root + (MIGRATED_TO_HERDR_APP to JsonPrimitive(true)))
+            try {
+                client.docSet(WHISTL_DOCUMENT, updated, read.version)
+                return
+            } catch (e: Conflict) {
+                conflicts++
+                if (conflicts >= MAX_ATTEMPTS) return
+            } catch (e: HcException) {
+                return
             }
         }
     }

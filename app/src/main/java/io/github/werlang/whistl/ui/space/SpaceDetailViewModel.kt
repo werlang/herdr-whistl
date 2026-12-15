@@ -437,12 +437,13 @@ class SpaceDetailViewModel(
     /** Stops the agent and removes it. */
     fun close() = actFromSheet(AgentAction.Close, AgentNotice.Closed)
 
-    /** Pins the sheet's agent, or unpins it. Nothing is sent to the core. */
+    /** Pins the sheet's agent, or unpins it, through the shared pins implementation. */
     fun togglePin() {
         val row = sheets.value.menu?.row ?: return
         val key = PinnedAgents.key(row.machineId, row.address)
+        val wasPinned = key in pins.pinned.value
         pins.toggle(key)
-        val notice = if (key in pins.pinned.value) AgentNotice.Pinned else AgentNotice.Unpinned
+        val notice = if (wasPinned) AgentNotice.Unpinned else AgentNotice.Pinned
         sheets.value = sheets.value.copy(menu = null, notice = notice)
     }
 

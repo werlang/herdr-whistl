@@ -39,21 +39,32 @@ class AgentStartTest {
     private val claude = KnownAgents.table.first { it.id == "claude" }
 
     /**
-     * A `terminal.run` request for [argv] in [cwd], labelled with [space]. Its keys are those of the request in `run.json`.
+     * A `terminal.run` request for [argv] in [cwd], labelled with both the desktop and Whistl space labels and,
+     * optionally, the desktop tab label. Its keys are those of the request in `run.json`.
      *
      * @param argv the program and its arguments.
      * @param cwd the working directory.
      * @param space the space label.
+     * @param tabId the optional desktop tab label.
      * @return the request.
      */
-    private fun runRequest(argv: List<String>, cwd: String = WEB, space: String = SPACE): JsonObject = buildJsonObject {
+    private fun runRequest(
+        argv: List<String>,
+        cwd: String = WEB,
+        space: String = SPACE,
+        tabId: String? = null,
+    ): JsonObject = buildJsonObject {
         put("jsonrpc", "2.0")
         put("id", 0)
         put("method", "terminal.run")
         putJsonObject("params") {
             putJsonArray("argv") { argv.forEach { add(JsonPrimitive(it)) } }
             put("cwd", cwd)
-            putJsonObject("labels") { put("whistl.space", space) }
+            putJsonObject("labels") {
+                put("herdr.space", space)
+                put("whistl.space", space)
+                if (tabId != null) put("herdr.tab", tabId)
+            }
             put("no_parent", true)
             put("no_notify", true)
         }
@@ -260,6 +271,17 @@ class AgentStartTest {
 
         assertEquals(StartResult.UnknownSpace, agents.start(MACHINE, "sp_gone", StartChoice.Terminal))
         assertTrue(pipe.written.isEmpty())
+    }
+
+    /** An explicit tab id is written as the `herdr.tab` label beside both space labels. */
+    @Test
+    fun aStartWithATabIdAlsoWritesTheHerdrTabLabel() = runTest {
+        val pipe = scriptedPipe(
+            Exchange("run claude in tab tb1", runRequest(claude.argv, tabId = "tb1"), runFixture.response),
+        )
+        val (agents, _) = repo(this, pipe)
+
+        assertEquals(StartResult.Started("t15s"), agents.start(MACHINE, SPACE, StartChoice.Known(claude), tabId = "tb1"))
     }
 
     private companion object {

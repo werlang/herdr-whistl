@@ -13,22 +13,27 @@ https://claude.ai/artifact/GErDLM34YhtZjk5vTV9j3a
 | Concept | What it is | Where it lives |
 |---|---|---|
 | **Machine** | A computer reachable over SSH that runs herdr-core. | App storage (connection settings, pinned host key, credentials encrypted). |
-| **Space** | A named folder on one machine where agents work. Pure app abstraction. | A JSON document named `whistl` in **that machine's** core (`doc.get` / `doc.set`), cached locally. |
-| **Agent** | A terminal on a machine's core, started in the space's folder. | The core. Membership is the terminal label `whistl.space=<space id>`, or the desktop's `herdr.space` / `herdr.tab` resolved to a space. |
+| **Space** | A named folder on one machine where agents work. Pure app abstraction. | The core's `herdr-app` document (the desktop's and Whistl's single source of truth), cached locally. The legacy `whistl` document is migrated once and never authoritative again. |
+| **Agent** | A terminal on a machine's core, started in the space's folder. | The core. Membership is a terminal resolved to a doc space by its `herdr.space` / `whistl.space` label, its `herdr.tab`, its `cwd`, or its parent/ancestor chain (sub-agents). Pinning is the shared terminal label `herdr.pinned`. |
 
 An agent belongs to the first of these matches on its machine: the
 `whistl.space` label from this app, or `herdr.space` from Herdr desktop,
 naming a space by id; the `herdr.tab` label naming a tab the desktop's
 document maps to a space; a space whose folder equals the terminal's `cwd`,
-the deepest folder winning when spaces nest. Otherwise the agent shows under
-"No space" in the Agents tab. The desktop's own spaces are adopted with their
-ids (§5), so a space made there works here without retyping the folder.
+the deepest folder winning when spaces nest. A sub-agent (a terminal whose
+`parent` names another terminal on the same machine) that matches no space
+directly inherits the space of its parent/ancestor. Otherwise the agent
+shows under "No space" in the Agents tab; a terminal whose space was closed
+also falls there.
 
-**Names.** A space's identity is its `id`; its label is the desktop document's
-`name`. The folder is an optional attribute, never a name: a space with
-`folder: ""` is still shown, with its name, and keeps no invented folder line.
-A blank folder is not `/`: it never matches a terminal by `cwd`, is never
-probed, and cannot start an agent until it has a folder.
+**Names.** A space's identity is its `id`; its label is the `herdr-app`
+document's `name`. A blank or missing name follows the desktop's naming rule:
+the last path segment of a non-blank `folder` (`~/code/web-app` -> `web-app`),
+falling back to the `id` only when both name and folder are blank. The folder
+is an optional attribute: a space with `folder: ""` is still shown, with its
+name, and keeps no invented folder line. A blank folder is not `/`: it never
+matches a terminal by `cwd`, is never probed, and cannot start an agent until
+it has a folder.
 
 A terminal's name is the first available of: the `whistl.name` rename; the
 Herdr desktop tab whose id is the terminal's `herdr.tab`, by exact id; the
@@ -165,15 +170,18 @@ and the label **New agent**.
    An empty list says "Tap + to start an agent or a terminal."; a space that is
    gone shows a "Space not found" card with an explanation and **Back to
    Spaces**.
-4. **Agents** — every agent in a space on connected machines, plus **No
-   space** for terminals no space claims; filter chips All / Needs you /
-   Working / Idle / No space with counts. Pinned agents come first; inside
-   the pinned and the unpinned groups the agents that need you (blocked or
-   error) come first, then the other live terminals, then the finished ones,
-   newest order-significant update first (appearance and lifecycle state or
-   status changes; metadata churn such as `title`, `foreground`, `turn`,
-   `keep`, or `labels` does not advance recency so active agents keep a
-   stable order).
+4. **Agents** — every agent in a doc space on connected machines (including
+   sub-agents inheriting their ancestor's space), plus **No space** for
+   terminals no space claims (including terminals whose space was closed);
+   filter chips All / Needs you / Working / Idle / No space with counts.
+   Pinned agents come first; the pin is the core label `herdr.pinned`, shared
+   with the desktop (the old device-only store migrates once when matching
+   live terminals appear). Inside the pinned and the unpinned groups the
+   agents that need you (blocked or error) come first, then the other live
+   terminals, then the finished ones, newest order-significant update first
+   (appearance and lifecycle state or status changes; metadata churn such as
+   `title`, `foreground`, `turn`, `keep`, or `labels` does not advance recency
+   so active agents keep a stable order).
    Each row has an **action sheet** (its overflow button, or a long press), the
    same component the agent's own screen opens: the agent's name and address,
    then **Interrupt** (only while the agent is live), **Close & Remove** in the
@@ -500,7 +508,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   the dynamic `OC | <title>` names the session; Antigravity uses the PID for its descriptor hint, a process-start resume
   flag in argv and the workspace URI in `conversation_summaries.db` when neither is available); it never polls a separate
   target just to repair it.
-- `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
+- `terminal.run {argv, cwd, labels: {herdr.space, whistl.space, herdr.tab?}, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
   colour and no cell attributes. The Agent screen does not use it any more (phase
@@ -813,51 +821,69 @@ and a name outside the table is labelled and started by its own command. Droppin
 unknown names is how a machine with five CLIs showed only the two that happened
 to be in the table.
 
-The `whistl` document on each machine:
+### Spaces: `herdr-app` is the single source of truth (0.7.7)
+
+The desktop keeps its spaces in `herdr-app` on each machine's core. Whistl
+reads and writes that same document via `doc.get` / `doc.set` compare-and-set
+and keeps a copy in `SpacesCache` for offline display. Its top-level JSON
+contains only `spaces`; every space has `id`, `name`, `folder` and `tabs`:
 
 ```json
-{ "v": 1, "spaces": [ { "id": "sp_<16 hex>", "name": "web-app", "folder": "~/code/web-app", "pinned": true, "order": 0,
-  "herdrName": "web-app", "nameOverride": false } ] }
+{ "spaces": [ { "id": "sp_<16 hex>", "name": "web-app", "folder": "~/code/web-app",
+  "tabs": [ { "id": "tb…", "name": "Claude Code", "root": { … } } ],
+  "spaces-plus": { "pinned": true } } ] }
 ```
 
-`herdrName` and `nameOverride` are optional adoptions of the desktop document:
-`herdrName` is the last imported name and `nameOverride` marks a Rename made
-here. A document without them (an older version) still reads, with `null` and
-`false`. Unknown fields are preserved on write (round-trip `JsonObject`).
-
-### The Herdr desktop's spaces (0.7.3)
-
-The desktop keeps its spaces in a second document on the same core,
-`herdr-app`: each space has an `id`, a `folder`, a `name` and `tabs`, each tab
-with an `id`. Every refresh reads both documents.
-
-- **Adoption keeps the desktop's id and deduplicates by id only.** A desktop
-  space missing from `whistl` is appended with its `name`, its optional
-  `folder` and `herdrName`. The folder is not a key: the desktop may keep
-  several spaces on the same folder, and each of them is adopted, so none of
-  their terminals is left under "No space". A trailing slash, or a hand-made
-  space on the same folder, does not hide one either.
-- **Adopted names and folders follow the desktop until a Rename.** On each
-  successful read, a record whose id is in the desktop document takes that
-  document's current `folder` (including `""`), and its `name` unless
-  `nameOverride` marks a Rename made here. A record without markers from an
-  older version is treated as imported and aligned on the first refresh;
-  because the old version stored an imported name and a local Rename in the
-  same field, a legacy local Rename with no marker may be replaced once by this
-  migration. A Rename after the upgrade persists across refreshes and restarts.
-  Pin state and order are never taken from the desktop.
+- **Every write is raw-preserving.** Each space object stays a raw
+  `JsonObject`: writes preserve `tabs`, per-tab `root`, unknown tab fields,
+  unknown space fields on both mutated and untouched spaces, and unknown keys
+  inside `spaces-plus`. No extra top-level key is ever written. A new space
+  appends `{ "id", "name", "folder", "tabs": [] }`. Identity is always the
+  `id`; duplicate folders are distinct spaces.
+- **Array order is manual order.** `SpaceRecord.order` is the space's index in
+  `herdr-app`'s `spaces` array. Move up/down swaps the raw object with its
+  neighbour inside the same pinned group, preserving `SpaceOps` semantics.
+  Rename updates `name`; close kills the live terminals belonging to the space
+  then removes it from the array (and it never comes back); create appends.
+- **Pin is `spaces-plus.pinned`.** `setPinned(true|false)` updates that key
+  inside the space's `spaces-plus` object, keeping any other keys there. On
+  read, pinned iff `spaces-plus.pinned == true`; absent or `false` is unpinned.
+  The `spaces-plus` mod is optional: without it Whistl's pin still lives in
+  the document and the desktop preserves it.
+- **Unnamed spaces** use the desktop's rule: `defaultSpaceName(folder)` for a
+  non-blank folder, falling back to the `id` only when both name and folder are
+  blank.
+- **One-time legacy migration.** On refresh, if the old `whistl` document
+  (`{ "v": 1, "spaces": [ { "id", "name", "folder", "pinned", "order" } ] }`)
+  has no `"migratedToHerdrApp": true` and a non-empty `spaces` array, each
+  legacy space whose id is not already in `herdr-app` is appended with its
+  `sp_...` id, name, folder, `tabs: []`, and `spaces-plus.pinned = true` when
+  it was pinned; duplicate folders are preserved. The legacy document is then
+  marked `"migratedToHerdrApp": true` via CAS while keeping its old spaces and
+  unknown fields, so old Whistl clients keep working and new Whistl never
+  treats `whistl` as authority again — closing a migrated space cannot
+  re-import it.
 - **The tab map is kept per machine, in memory.** One successful read gives
   `spaces[].tabs[].id`, their owning `spaces[].id` and their names; the owner
   and the name published together come from the same read. A failed read keeps
   the last map. It is never written to the document.
 - **Matching precedence** is: `whistl.space` / `herdr.space` by space id;
   `herdr.tab` through the tab map; then `cwd` (exact folder first, then the
-  deepest folder that is a prefix); then no space.
+  deepest folder that is a prefix); else, for a sub-agent (`parent`), the
+  space its parent/ancestor resolves to on the same machine (cycle-guarded);
+  then no space. The Agents list's `All` / status chips show terminals bound
+  to a doc space plus their sub-agents; a terminal whose space was closed is
+  under `No space`.
+- **Starting an agent** writes both `herdr.space=<id>` (so the desktop creates
+  a new tab in that space, or attaches to `herdr.tab=<tab id>` when given) and
+  `whistl.space=<id>` for compatibility. Agent pinning uses the shared
+  `herdr.pinned` terminal label (`"1"` pinned, `""` unpinned); the old local
+  pin store is migrated once onto matching live terminals.
 - **An unknown desktop label asks for one immediate refresh.** When a terminal
   arrives with a `herdr.space` or `herdr.tab` that resolves to no known space
   on its machine, the app requests one re-read of the documents, deduplicated
-  per (machine, label). The adopted space then appears without waiting for a
-  `doc` event, and a label the desktop's document does not hold cannot cause a
+  per (machine, label). The space then appears without waiting for a `doc`
+  event, and a label the desktop's document does not hold cannot cause a
   refresh loop.
 
 ## 6. Security (non-negotiable)

@@ -26,6 +26,8 @@ fun terminalJson(
     app: String? = null,
     // The optional foreground object hc reports (observed, not in SPEC §5).
     foreground: JsonObject? = null,
+    // The spawning terminal address for a sub-agent, or null for a top-level terminal.
+    parent: String? = null,
 ): JsonObject = JsonObject(
     mapOf<String, JsonElement>(
         "address" to JsonPrimitive(address),
@@ -44,6 +46,7 @@ fun terminalJson(
         "created_ms" to JsonPrimitive(1794006620358L),
         "finished_ms" to JsonNull,
         "pid" to JsonPrimitive(4242),
+        "parent" to (parent?.let { JsonPrimitive(it) } ?: JsonNull),
         "signal" to JsonNull,
         "reason" to JsonNull,
         "foreground" to (foreground ?: JsonNull),
@@ -192,8 +195,9 @@ fun desktopSpaceJson(
     name: String,
     folder: String,
     tabs: List<JsonObject> = emptyList(),
+    extra: Map<String, JsonElement> = emptyMap(),
 ): JsonObject = JsonObject(
-    mapOf(
+    extra + mapOf(
         "id" to JsonPrimitive(id),
         "name" to JsonPrimitive(name),
         "folder" to JsonPrimitive(folder),

@@ -64,12 +64,32 @@ class DesktopSpacesTest {
         assertEquals(listOf("", "", "", "", "/root", "", "", "", ""), desktop.map { it.folder })
     }
 
-    /** A space whose name is missing gets its id, never a path segment: the folder is an attribute, not a label. */
+    /** An unnamed space follows the desktop's naming rule: the last folder segment, and the id only when the folder is blank too. */
     @Test
-    fun aSpaceWithoutANameTakesItsIdNotItsFolder() {
-        val desktop = parseDesktopSpaces(document("""{"spaces": [{"id": "sp1", "folder": "/home/p/web/"}]}"""))
+    fun aSpaceWithoutANameTakesTheFoldersLastNameOrItsIdWhenTheFolderIsBlank() {
+        val desktop = parseDesktopSpaces(
+            document("""{"spaces": [
+                {"id": "sp1", "name": "", "folder": "/home/p/web/"},
+                {"id": "sp2", "folder": "~"},
+                {"id": "sp3", "name": "", "folder": "/"},
+                {"id": "sp4", "name": "", "folder": ""},
+                {"id": "sp5"}
+            ]}"""),
+        )
 
-        assertEquals("sp1", desktop.single().name)
+        assertEquals(listOf("web", "~", "/", "sp4", "sp5"), desktop.map { it.name })
+    }
+
+    /** The pin state is the namespaced spaces-plus field; absent or false is unpinned. */
+    @Test
+    fun itReadsTheSpacesPlusPinFlag() {
+        val desktop = parseDesktopSpaces(document("""{"spaces": [
+            {"id": "sp1", "name": "a", "folder": "/a", "spaces-plus": {"pinned": true, "other": 1}},
+            {"id": "sp2", "name": "b", "folder": "/b", "spaces-plus": {"pinned": false}},
+            {"id": "sp3", "name": "c", "folder": "/c"}
+        ]}"""))
+
+        assertEquals(listOf(true, false, false), desktop.map { it.pinned })
     }
 
     /** An adopted space keeps the desktop's id, so the desktop's `herdr.space` label resolves to it. */

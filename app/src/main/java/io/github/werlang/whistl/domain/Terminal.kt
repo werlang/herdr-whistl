@@ -49,6 +49,7 @@ data class Foreground(
  * @property foreground the foreground process, when hc reports one. The chat adapters use it to find the running
  *   conversation: Claude Code the PID, Codex the PID/cwd/argv descriptor hint, and OpenCode the cwd while the dynamic
  *   title names the session; a partial event may leave fields `null`.
+ * @property parent the address of the terminal that spawned this one (a sub-agent), or `null` for a top-level terminal.
  */
 data class Terminal(
     val address: String,
@@ -70,4 +71,5 @@ data class Terminal(
     val where: String? = null,
     val agentApp: String? = null,
     val foreground: Foreground? = null,
+    val parent: String? = null,
 )
