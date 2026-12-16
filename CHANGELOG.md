@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-16
+
 ### Changed
 
 - **Spaces, pins, and agents sync in real time with Herdr desktop.** Whistl now reads and writes the core's
