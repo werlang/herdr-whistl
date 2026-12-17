@@ -1,5 +1,7 @@
 package io.github.werlang.whistl.data
 
+import io.github.werlang.whistl.domain.Agent
+import io.github.werlang.whistl.domain.Terminal
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -102,6 +104,70 @@ private fun JsonObject.text(key: String): String? =
  */
 fun parseDesktopTabSpaces(value: JsonElement?): Map<String, String> =
     parseDesktopTabs(value).mapValues { (_, tab) -> tab.spaceId }
+
+/**
+ * The desktop tab each terminal pane block belongs to, read from the tabs' `root` trees.
+ *
+ * Each tab's `root` is a tree of nodes (`row`, `column`, `block`) linked by `children`; a pane is a `block` whose
+ * `content.terminal` names the terminal address. The map is keyed by terminal address and keeps the first tab that
+ * holds it. A malformed node, tab or space is skipped, and a document of another shape yields the empty map; nothing
+ * throws.
+ *
+ * @param value the `value` of `doc.get` for [HERDR_DOCUMENT], or `null`.
+ * @return each terminal pane's tab id, keyed by the terminal address.
+ */
+fun parseDesktopTerminalTabs(value: JsonElement?): Map<String, String> {
+    val root = value as? JsonObject ?: return emptyMap()
+    val spaces = root["spaces"] as? JsonArray ?: return emptyMap()
+    val result = LinkedHashMap<String, String>()
+    for (spaceElement in spaces) {
+        val space = spaceElement as? JsonObject ?: continue
+        val tabs = space["tabs"] as? JsonArray ?: continue
+        for (tabElement in tabs) {
+            val tab = tabElement as? JsonObject ?: continue
+            val tabId = tab.text("id")?.takeIf { it.isNotBlank() } ?: continue
+            val tabRoot = tab["root"] as? JsonObject ?: continue
+            collectTerminalTabs(tabRoot, tabId, result)
+        }
+    }
+    return result
+}
+
+/** Walks one tab's `root` tree depth-first, recording each terminal pane's first tab. */
+private fun collectTerminalTabs(node: JsonObject, tabId: String, result: MutableMap<String, String>) {
+    if (node.text("type") == "block") {
+        val terminal = (node["content"] as? JsonObject)?.text("terminal")?.takeIf { it.isNotBlank() }
+        if (terminal != null) result.putIfAbsent(terminal, tabId)
+    }
+    val children = node["children"] as? JsonArray ?: return
+    for (child in children) {
+        val childObject = child as? JsonObject ?: continue
+        collectTerminalTabs(childObject, tabId, result)
+    }
+}
+
+/**
+ * Which Herdr desktop tab holds [terminal] (SPEC §1, §2.4).
+ *
+ * The terminal's own pane block in a tab's `root` wins, matched by its exact address in [terminalTabs]. Otherwise a
+ * top-level terminal's `herdr.tab` label names its tab by id, but only when the tab exists in [knownTabIds]. A
+ * sub-agent (`parent` set) never resolves to its parent's tab.
+ *
+ * @param terminal the terminal to resolve.
+ * @param terminalTabs the tab of each terminal pane, from [parseDesktopTerminalTabs].
+ * @param knownTabIds the tab ids the machine's desktop document holds.
+ * @return the tab id, or `null` when the terminal is in no desktop tab.
+ */
+fun agentTabId(
+    terminal: Terminal,
+    terminalTabs: Map<String, String>,
+    knownTabIds: Set<String>,
+): String? {
+    terminalTabs[terminal.address]?.takeIf { it.isNotBlank() }?.let { return it }
+    if (terminal.parent != null) return null
+    val label = terminal.labels[Agent.HERDR_TAB_LABEL]?.takeIf { it.isNotBlank() } ?: return null
+    return label.takeIf { it in knownTabIds }
+}
 
 /**
  * The desktop's spaces that this app does not have yet.

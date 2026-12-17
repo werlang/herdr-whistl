@@ -329,9 +329,9 @@ class AgentsViewModelTest {
         assertEquals("OpenCode", vm.state.value.rows.single().name)
     }
 
-    /** The explicit Whistl rename wins over the desktop tab and over `where`. */
+    /** The desktop tab's name wins over a leftover `whistl.name` label, `where` and the started name. */
     @Test
-    fun aCustomNameWinsOverTheDesktopTab() = runTest {
+    fun aDesktopTabNameWinsOverTheWhistlLabel() = runTest {
         val terminal = terminalJson(
             "t-named",
             name = null,
@@ -345,7 +345,7 @@ class AgentsViewModelTest {
 
         val (_, vm) = listingWithDesktop(gladcodeDesktop(), terminal)
 
-        assertEquals("Deploy", vm.state.value.rows.single().name)
+        assertEquals("Claude Code", vm.state.value.rows.single().name)
     }
 
     /** The explicit name the core was given is preserved when no tab or where supplies one. */

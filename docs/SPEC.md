@@ -35,19 +35,25 @@ name, and keeps no invented folder line. A blank folder is not `/`: it never
 matches a terminal by `cwd`, is never probed, and cannot start an agent until
 it has a folder.
 
-A terminal's name is the first available of: the `whistl.name` rename; the
-Herdr desktop tab whose id is the terminal's `herdr.tab`, by exact id; the
-tab name in `labels.where` (or the top-level `where` older `hc ls` output
-composes), with the matched space's exact `name / ` prefix removed; when the
-space was renamed here, the raw desktop name is used for that prefix, because
-the Herdr text does not change with the Whistl name. An empty or non-string
-`where` is ignored so the next source is read, and a blank tab after the
-separator is not a name; the terminal's explicit core `name`; the core's
-`status.app` (kept when a later status event carries only a string); the program's file
-name; the address. The dynamic `title` is never used. With no space context,
-`where` falls back to its last ` / ` segment, which is why the exact tab id is
-tried first. This rule is the same on the Spaces card, Space detail, Agents
-list, Agent header and finished-agent notification.
+A terminal's desktop tab is resolved from the `herdr-app` document: the tab
+whose `root` tree contains (recursively through `children`) a `block` whose
+`content.terminal` equals the terminal's address; otherwise, only for a
+terminal with no `parent` (a sub-agent never takes its parent's tab), the tab
+whose id is the terminal's `herdr.tab` label when that tab exists in the
+document; otherwise none. A terminal's name is the first available of: the
+non-blank `name` of that desktop tab (so a name set or renamed on the desktop
+shows here); the non-blank `whistl.name` label; the tab name in `labels.where`
+(or the top-level `where` older `hc ls` output composes), with the matched
+space's exact `name / ` prefix removed; when the space was renamed here, the
+raw desktop name is used for that prefix, because the Herdr text does not
+change with the Whistl name. An empty or non-string `where` is ignored so the
+next source is read, and a blank tab after the separator is not a name; the
+terminal's explicit core `name`; the core's `status.app` (kept when a later
+status event carries only a string); the program's file name; the address.
+The dynamic `title` is never used. With no space context, `where` falls back
+to its last ` / ` segment, which is why the resolved tab is tried first. This
+rule is the same on the Spaces card, Space detail, Agents list, Agent header
+and finished-agent notification.
 
 ## 2. Screens (see prototype)
 
@@ -190,10 +196,19 @@ and the label **New agent**.
    Close & Remove asks once, inside the sheet itself, with Cancel and an
    error-coloured confirm. Acting from the list does not open the terminal's
    stream: it takes the machine's lease, sends one command and releases it.
-   Rename writes the `whistl.name` label — the core cannot rename a live
-   terminal — and that label wins over the desktop tab, `where` and every name
-   the terminal was started with, on the row, the card, the Agent header and
-   the notification. Every action reports itself under the chips: interrupted,
+   Rename writes the `name` of the agent's Herdr desktop tab in the `herdr-app`
+   document when the terminal resolves to one (the §1 resolution: its pane
+   block in a tab `root`, else a top-level terminal's `herdr.tab`), keeping
+   every other space, tab, `root` and unknown field untouched, and clears a
+   non-blank `whistl.name` label best-effort once the tab is renamed. Panes in
+   the same desktop tab share that tab's name, and a sub-agent never renames
+   its parent's tab. When the terminal is in no tab — the desktop document is
+   absent, the agent is not in a tab yet, or it is a sub-agent — Rename falls
+   back to writing the `whistl.name` label. The resolved desktop tab's
+   non-blank name wins over `whistl.name`, `where` and every name the terminal
+   was started with, on the row, the card, the Agent header and the
+   notification; a blank or missing tab name falls through the §1 order. A
+   blank name is refused without sending anything. Every action reports itself under the chips: interrupted,
    closed, renamed, pinned, unpinned, machine offline, agent already gone, or the
    core refused it. With no agent anywhere, the empty list says how to start the
    first one — connect a machine, open a space and start one there — unlike an

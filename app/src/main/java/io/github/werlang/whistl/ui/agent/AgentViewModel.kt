@@ -1040,7 +1040,9 @@ class AgentViewModel(
     }
 
     /**
-     * Saves the typed name as the terminal's `whistl.name` label, the same action the Agents list uses (0.7.6).
+     * Saves the typed name through the Rename action the Agents list uses (0.7.6): it renames the agent's Herdr desktop tab
+     * when the terminal resolves to one, clearing a leftover `whistl.name`, and falls back to the terminal's `whistl.name`
+     * label when the terminal is in no tab.
      *
      * An empty name is refused here rather than sent to the core, and the header takes the new name at once because the list
      * and this screen read the same terminal.

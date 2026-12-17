@@ -1,8 +1,10 @@
 package io.github.werlang.whistl.data
 
+import io.github.werlang.whistl.domain.Terminal
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -245,6 +247,100 @@ class DesktopSpacesTest {
         assertEquals(listOf("/p/two", "/p/three"), adopted.map { it.folder })
         assertEquals(listOf(1, 2), adopted.map { it.order })
     }
+
+    /**
+     * Terminal panes are read recursively from each tab's `root` tree, nested in rows and columns; mod blocks are ignored,
+     * malformed nodes and tabs are skipped, and the first tab holding an address wins.
+     */
+    @Test
+    fun itReadsTerminalPanesFromNestedTabRoots() {
+        val tabs = parseDesktopTerminalTabs(document("""
+            {"spaces": [
+              {"id": "sp1", "tabs": [
+                {"id": "tb1", "root": {"id": "r1", "type": "row", "children": [
+                  {"id": "c1", "type": "column", "children": [
+                    {"id": "b1", "type": "block", "content": {"terminal": "t1"}},
+                    {"id": "m1", "type": "block", "content": {"mod": "chat"}, "size": {"w": 1}}
+                  ]},
+                  "malformed",
+                  {"id": "bad", "type": "block", "content": {"terminal": 123}},
+                  {"id": "no-type", "content": {"terminal": "t-ignored"}}
+                ]}},
+                {"id": "tb2", "root": {"id": "b2", "type": "block", "content": {"terminal": "t2"}}},
+                {"id": "tb_noroot", "root": "nope"},
+                {"id": "", "root": {"type": "block", "content": {"terminal": "t-blank-tab"}}}
+              ]},
+              {"id": "sp2", "tabs": [
+                {"id": "tb3", "root": {"type": "row", "children": [
+                  {"id": "b3", "type": "block", "content": {"terminal": "t1"}}
+                ]}}
+              ]},
+              "malformed space"
+            ]}
+        """))
+
+        assertEquals(mapOf("t1" to "tb1", "t2" to "tb2"), tabs)
+    }
+
+    /** A missing or differently shaped document yields no terminal panes and never throws. */
+    @Test
+    fun aTerminalTabDocumentOfAnotherShapeYieldsNothing() {
+        assertTrue(parseDesktopTerminalTabs(null).isEmpty())
+        assertTrue(parseDesktopTerminalTabs(document("""{"spaces": "nope"}""")).isEmpty())
+        assertTrue(parseDesktopTerminalTabs(document("""{"spaces": [{"id": "sp1", "tabs": "nope"}]}""")).isEmpty())
+        assertTrue(parseDesktopTerminalTabs(document("""{"spaces": [{"id": "sp1", "tabs": [{"id": "tb1", "root": []}]}]}""")).isEmpty())
+    }
+
+    /** The pane block in a tab `root` resolves the terminal's tab first, then a top-level terminal's existing `herdr.tab`. */
+    @Test
+    fun agentTabIdResolvesPaneThenTheTopLevelTabLabel() {
+        val known = setOf("tb-root", "tb-label")
+        val pane = terminal("t1", labels = mapOf("herdr.tab" to "tb-label"))
+        assertEquals(
+            "a pane block wins over the label",
+            "tb-root",
+            agentTabId(pane, mapOf("t1" to "tb-root"), known),
+        )
+        assertEquals(
+            "the label resolves when the terminal is in no pane",
+            "tb-label",
+            agentTabId(pane, emptyMap(), known),
+        )
+    }
+
+    /** A sub-agent never takes its parent's tab from `herdr.tab`, and an unknown or blank tab id resolves to none. */
+    @Test
+    fun aSubAgentOrUnknownLabelHasNoDesktopTab() {
+        val child = terminal("t-child", labels = mapOf("herdr.tab" to "tb-label"), parent = "t-parent")
+        assertNull(agentTabId(child, emptyMap(), setOf("tb-label")))
+        assertNull(agentTabId(terminal("t1", labels = mapOf("herdr.tab" to "tb-missing")), emptyMap(), setOf("tb-label")))
+        assertNull(agentTabId(terminal("t1", labels = mapOf("herdr.tab" to "")), emptyMap(), setOf("tb-label")))
+        assertNull(agentTabId(terminal("t1"), emptyMap(), setOf("tb-label")))
+    }
+
+    private fun terminal(
+        address: String,
+        labels: Map<String, String> = emptyMap(),
+        parent: String? = null,
+    ) = Terminal(
+        address = address,
+        name = null,
+        argv = listOf("sh"),
+        cwd = null,
+        labels = labels,
+        state = null,
+        status = null,
+        turn = 0,
+        exitCode = null,
+        createdMs = null,
+        finishedMs = null,
+        title = null,
+        pid = null,
+        signal = null,
+        reason = null,
+        keep = false,
+        parent = parent,
+    )
 
     private fun record(id: String, folder: String) =
         SpaceRecord(id = id, name = folder.substringAfterLast('/'), folder = folder, pinned = false, order = 0)

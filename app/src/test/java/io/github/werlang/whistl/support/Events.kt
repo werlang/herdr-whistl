@@ -205,7 +205,33 @@ fun desktopSpaceJson(
     ),
 )
 
-/** A Herdr desktop document: `{ "spaces": [...] }`. */
+    /** A Herdr desktop document: `{ "spaces": [...] }`. */
 fun desktopDocJson(spaces: List<JsonObject>): JsonObject = JsonObject(
     mapOf("spaces" to JsonArray(spaces)),
 )
+
+/** A Herdr desktop tab with a `root` tree. */
+fun desktopTabWithRootJson(id: String, name: String? = null, root: JsonObject): JsonObject = JsonObject(
+    mapOf<String, JsonElement>("id" to JsonPrimitive(id)) +
+        (name?.let { mapOf("name" to JsonPrimitive(it)) } ?: emptyMap()) +
+        mapOf("root" to root),
+)
+
+/** A desktop tab tree node of the given type; `children` is included only when non-empty. */
+fun desktopNodeJson(
+    id: String,
+    type: String,
+    content: JsonObject? = null,
+    children: List<JsonElement> = emptyList(),
+): JsonObject {
+    val fields = LinkedHashMap<String, JsonElement>()
+    fields["id"] = JsonPrimitive(id)
+    fields["type"] = JsonPrimitive(type)
+    content?.let { fields["content"] = it }
+    if (children.isNotEmpty()) fields["children"] = JsonArray(children)
+    return JsonObject(fields)
+}
+
+/** A terminal pane block whose `content.terminal` is [address]. */
+fun desktopTerminalBlock(id: String, address: String): JsonObject =
+    desktopNodeJson(id, "block", JsonObject(mapOf("terminal" to JsonPrimitive(address))))

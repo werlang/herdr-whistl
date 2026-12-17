@@ -35,6 +35,12 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
     /** Whether `doc.get` for the desktop document answers an error, as an unavailable core would. */
     var desktopReadFails: Boolean = false
 
+    /** The `kind` put in the error data when [desktopReadFails] is set, or `null` to omit the data object. */
+    var desktopReadErrorKind: String? = null
+
+    /** When set, `doc.get` for the desktop document throws this instead of answering. */
+    var desktopReadFailure: Throwable? = null
+
     /** The stored compare-and-set version of the documents. */
     var version: Long = initialVersion
 
@@ -137,15 +143,15 @@ class FakeCoreDoc(initialValue: JsonObject? = null, initialVersion: Long = 1) {
         return when (method) {
             "doc.get" -> {
                 val name = params["name"]?.jsonPrimitive?.contentOrNull
+                if (name == HERDR_DOCUMENT) desktopReadFailure?.let { throw it }
                 if (name == HERDR_DOCUMENT && desktopReadFails) {
-                    return errorReply(
-                        JsonObject(
-                            mapOf<String, JsonElement>(
-                                "code" to JsonPrimitive(-32603),
-                                "message" to JsonPrimitive("the desktop document is unavailable"),
-                            ),
-                        ),
-                    )
+                    val error = LinkedHashMap<String, JsonElement>()
+                    error["code"] = JsonPrimitive(-32603)
+                    error["message"] = JsonPrimitive("the desktop document is unavailable")
+                    desktopReadErrorKind?.let {
+                        error["data"] = JsonObject(mapOf("kind" to JsonPrimitive(it)))
+                    }
+                    return errorReply(JsonObject(error))
                 }
                 val desktopDoc = name == HERDR_DOCUMENT
                 val stored = if (desktopDoc) desktop else value

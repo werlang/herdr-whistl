@@ -7,6 +7,7 @@ import io.github.werlang.whistl.core.rpc.HcException
 import io.github.werlang.whistl.core.rpc.NotFound
 import io.github.werlang.whistl.core.rpc.TransportLost
 import io.github.werlang.whistl.domain.Rejection
+import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.domain.Validation
 import io.github.werlang.whistl.domain.validateFolder
@@ -62,10 +63,12 @@ private val transientFolderErrors = setOf(
  *   entry is the typed error the space row shows.
  * @property tabSpaces the space each Herdr desktop tab belongs to, keyed by tab id (0.7.3). Agents whose `herdr.tab` label
  *   names one of these resolve to the owning space. Empty until the desktop's document has been read.
- * @property tabNames the desktop's own tab names, keyed by tab id. A terminal's `herdr.tab` gets its name here before any
- *   `where` fallback; the map is per machine, like [tabSpaces].
+ * @property tabNames the desktop's own tab names, keyed by tab id. A terminal that resolves to a tab gets the tab's
+ *   non-blank name here first; the map is per machine, like [tabSpaces].
  * @property desktopSpaceNames the raw `name` the desktop's document gives each space id. It is the context for a `where`
  *   prefix after the user renaming the Whistl space, because the Herdr text keeps the desktop name.
+ * @property terminalTabs the desktop tab that holds each terminal pane, keyed by terminal address. A terminal's exact
+ *   pane block in the tab's `root` resolves it here before any `herdr.tab` label is considered.
  */
 data class MachineSpaces(
     val machineId: String,
@@ -75,6 +78,7 @@ data class MachineSpaces(
     val tabSpaces: Map<String, String> = emptyMap(),
     val tabNames: Map<String, String> = emptyMap(),
     val desktopSpaceNames: Map<String, String> = emptyMap(),
+    val terminalTabs: Map<String, String> = emptyMap(),
 ) {
     /**
      * The resolution of a space's folder.
@@ -128,6 +132,22 @@ sealed interface SpaceResult {
 
     /** The machine is not connected, so nothing can be written. */
     data object MachineOffline : SpaceResult
+}
+
+/** What came of renaming an agent's desktop tab ([SpacesRepository.renameAgentTab]). */
+sealed interface TabRename {
+    /**
+     * The desktop tab's `name` was written.
+     *
+     * @property tabId the tab whose name changed.
+     */
+    data class Renamed(val tabId: String) : TabRename
+
+    /** The terminal is in no desktop tab (or the desktop has no document): nothing was written. */
+    data object NoTab : TabRename
+
+    /** The machine is not connected, or the connection dropped during the write. */
+    data object Offline : TabRename
 }
 
 /**
@@ -194,6 +214,22 @@ interface SpacesRepository {
      * @return the result of the edit.
      */
     suspend fun moveDown(machineId: String, spaceId: String): SpaceResult
+
+    /**
+     * Renames the Herdr desktop tab that holds [terminal] in [HERDR_DOCUMENT], replacing only that tab's `name`.
+     *
+     * Resolves the terminal's tab with [agentTabId] (the pane block's address in a tab `root`, else a top-level
+     * terminal's `herdr.tab` label when the tab exists). The first read checks that the document and tab exist, so no
+     * write is attempted when there is no tab. The compare-and-set write re-resolves the tab on every attempt and leaves
+     * the document unchanged when the tab vanished meanwhile, reporting [TabRename.NoTab]. A document read error other
+     * than a lost connection is [TabRename.NoTab]; a [Conflict] after the allowed attempts propagates.
+     *
+     * @param machineId the machine.
+     * @param terminal the terminal whose tab is renamed.
+     * @param name the new tab name.
+     * @return what happened.
+     */
+    suspend fun renameAgentTab(machineId: String, terminal: Terminal, name: String): TabRename
 
     /**
      * Closes a space: kills the live agents that match it, then removes it from [HERDR_DOCUMENT]. Because that document is
@@ -265,8 +301,15 @@ class DefaultSpacesRepository(
      */
     private val migratedMachines = ConcurrentHashMap.newKeySet<String>()
 
-    /** One coherent desktop read: the tabs by id, and the spaces by id (the first entry of a duplicate id). */
-    private data class DesktopRead(val tabs: Map<String, DesktopTab>, val spaces: Map<String, DesktopSpace>)
+    /**
+     * One coherent desktop read: the tabs by id, the spaces by id (the first entry of a duplicate id), and the tab of
+     * each terminal pane block.
+     */
+    private data class DesktopRead(
+        val tabs: Map<String, DesktopTab>,
+        val spaces: Map<String, DesktopSpace>,
+        val terminalTabs: Map<String, String>,
+    )
 
     override fun groups(): StateFlow<List<MachineSpaces>> = view.asStateFlow()
 
@@ -306,6 +349,31 @@ class DefaultSpacesRepository(
         return change(machineId, spaceId) { doc ->
             doc.mapSpace(spaceId) { raw -> HerdrSpace(raw).withName(spaceName).raw }
         }
+    }
+
+    override suspend fun renameAgentTab(machineId: String, terminal: Terminal, name: String): TabRename {
+        val client = leases[machineId]?.client() ?: return TabRename.Offline
+        val check = try {
+            client.docGet(HERDR_DOCUMENT)
+        } catch (e: TransportLost) {
+            return TabRename.Offline
+        } catch (e: HcException) {
+            return TabRename.NoTab
+        }
+        if (HerdrDocument.fromJson(check.value).spaces.isEmpty()) return TabRename.NoTab
+        if (agentTabId(terminal, parseDesktopTerminalTabs(check.value), parseDesktopTabs(check.value).keys) == null) {
+            return TabRename.NoTab
+        }
+        var resolvedTab: String? = null
+        val written = write(machineId) { doc ->
+            val value = doc.toJson()
+            val tabId = agentTabId(terminal, parseDesktopTerminalTabs(value), parseDesktopTabs(value).keys)
+            resolvedTab = tabId
+            if (tabId == null) doc else doc.withTabName(tabId, name)
+        }
+        if (!written) return TabRename.Offline
+        val tabId = resolvedTab ?: return TabRename.NoTab
+        return TabRename.Renamed(tabId)
     }
 
     override suspend fun setPinned(machineId: String, spaceId: String, pinned: Boolean): SpaceResult =
@@ -462,12 +530,13 @@ class DefaultSpacesRepository(
         resolveFolders(id)
     }
 
-    /** Stores the tab and space maps of one coherent desktop document snapshot. */
+    /** Stores the tab, space and terminal-pane maps of one coherent desktop document snapshot. */
     private fun rememberDesktopRead(machineId: String, document: HerdrDocument) {
         val value = document.toJson()
         desktopReads[machineId] = DesktopRead(
             tabs = parseDesktopTabs(value),
             spaces = indexDesktopSpaces(parseDesktopSpaces(value)),
+            terminalTabs = parseDesktopTerminalTabs(value),
         )
     }
 
@@ -651,6 +720,7 @@ class DefaultSpacesRepository(
                 tabSpaces = tabs.mapValues { (_, tab) -> tab.spaceId },
                 tabNames = tabs.mapNotNull { (id, tab) -> tab.name?.let { id to it } }.toMap(),
                 desktopSpaceNames = desktop?.spaces.orEmpty().mapValues { (_, space) -> space.name },
+                terminalTabs = desktop?.terminalTabs.orEmpty(),
             )
         }
     }

@@ -33,6 +33,7 @@ import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.FolderResolution
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
+import io.github.werlang.whistl.data.TabRename
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.data.defaultSpaceName
 import io.github.werlang.whistl.data.hasSpace
@@ -547,8 +548,8 @@ private class FakeState {
 
     /**
      * Acts on a demo agent: the list's menu, on the fake core (phase 9, SPEC §2.4). Stopping finishes the terminal,
-     * closing removes it, renaming writes the `whistl.name` label, and an interrupt changes nothing because the demo
-     * agents are not really running.
+     * closing removes it, renaming writes the `whistl.name` label (the demo has no desktop document, so it uses the
+     * label fallback), and an interrupt changes nothing because the demo agents are not really running.
      *
      * @param machineId the machine.
      * @param address the terminal address.
@@ -843,6 +844,8 @@ private class FakeSpaces(private val state: FakeState) : SpacesRepository {
 
     override suspend fun moveDown(machineId: String, spaceId: String): SpaceResult =
         change(machineId, spaceId) { doc -> doc.moved(spaceId, up = false) }
+
+    override suspend fun renameAgentTab(machineId: String, terminal: Terminal, name: String): TabRename = TabRename.NoTab
 
     override suspend fun close(machineId: String, spaceId: String): SpaceResult {
         val known = state.document(machineId) ?: return SpaceResult.UnknownSpace(spaceId)

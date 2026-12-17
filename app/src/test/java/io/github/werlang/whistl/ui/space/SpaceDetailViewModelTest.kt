@@ -13,6 +13,7 @@ import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
+import io.github.werlang.whistl.data.TabRename
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.AgentStatus
@@ -128,6 +129,12 @@ class SpaceDetailViewModelTest {
             moved += "up"
             return SpaceResult.Done(spaceId)
         }
+
+        override suspend fun renameAgentTab(
+            machineId: String,
+            terminal: Terminal,
+            name: String,
+        ): TabRename = TabRename.NoTab
 
         override suspend fun moveDown(machineId: String, spaceId: String): SpaceResult {
             moved += "down"

@@ -125,6 +125,36 @@ data class HerdrDocument(val spaces: List<JsonObject> = emptyList()) {
     )
 
     /**
+     * Replaces the `name` of the tab whose `id` is [tabId] with [name], keeping every other space, tab, `root` and unknown
+     * field exactly as it was. Every field of the matching tab other than `name` is preserved. When no tab has that id the
+     * document is returned unchanged.
+     *
+     * @param tabId the tab to rename.
+     * @param name the new tab name.
+     * @return the document with that tab renamed, or this document when the tab is absent.
+     */
+    fun withTabName(tabId: String, name: String): HerdrDocument {
+        var changed = false
+        val updated = spaces.map { space ->
+            if (changed) return@map space
+            val tabs = space["tabs"] as? JsonArray ?: return@map space
+            var tabChanged = false
+            val updatedTabs = tabs.map { element ->
+                val tab = element as? JsonObject
+                if (!tabChanged && tab != null && tab.string("id") == tabId) {
+                    tabChanged = true
+                    changed = true
+                    JsonObject(tab + ("name" to JsonPrimitive(name)))
+                } else {
+                    element
+                }
+            }
+            if (tabChanged) JsonObject(space + ("tabs" to JsonArray(updatedTabs))) else space
+        }
+        return if (changed) copy(spaces = updated) else this
+    }
+
+    /**
      * Removes every space object whose id is [id].
      *
      * @param id the space id.

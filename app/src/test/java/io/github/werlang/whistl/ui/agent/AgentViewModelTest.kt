@@ -160,7 +160,7 @@ class AgentViewModelTest {
         assertEquals("Claude Code", vm.state.value.name)
     }
 
-    /** A name the user set in Whistl arrives as `whistl.name` and the open header shows it. */
+    /** A name the user set in Whistl arrives as `whistl.name` and the open header shows it when the terminal is in no tab. */
     @Test
     fun theHeaderShowsTheWhistlName() = runTest {
         val terminal = terminalJson(
@@ -168,7 +168,6 @@ class AgentViewModelTest {
             name = null,
             labels = mapOf(
                 "herdr.space" to "sp9aed68",
-                "herdr.tab" to "tb1",
                 "whistl.name" to "Deploy",
             ),
         )
