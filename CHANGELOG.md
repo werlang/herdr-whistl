@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Agent renames sync both ways with the Herdr desktop.** Renaming an agent now writes its desktop tab's `name` in the
+  core's `herdr-app` document and clears any leftover `whistl.name` label, and the tab's name wins on screen so a rename
+  made on the desktop shows immediately. Terminals in no desktop tab (the desktop document is absent, the agent is not in
+  a tab yet, or it is a sub-agent) still fall back to the `whistl.name` label, as does a blank tab name; panes in the same
+  desktop tab share one name.
+
 ## [0.17.0] - 2026-12-16
 
 ### Changed
