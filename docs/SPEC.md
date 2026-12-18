@@ -370,7 +370,11 @@ and the label **New agent**.
      `Slider` with a custom thumb (at least 48 dp touch target, visually a ~28–32 dp bright circle), localized stop
      labels, and the active/previewed stop in text. Dragging previews without sending any command; releasing the slider
      (or tapping a stop label) applies the effort — together with any staged model — once and closes the popover.
-     Releasing on the stop already in use without a staged model closes the popover without sending anything. When the
+     Releasing on the stop already in use without a staged model closes the popover without sending anything only when
+     that effort was really observed in the footer or successfully sent; with an unknown effort, releasing on any stop
+     sends. A footer that shows an effort replaces the remembered one when no switch is pending; for OpenCode a footer
+     with no effort means `default`, while on the other harnesses a footer with no effort keeps the remembered one.
+     Applying a model with the `default` stop does not leave the previous model's effort remembered. When the
      harness or current model exposes no effort levels (or discovery returned none), the popover opens directly on the
      model list with no empty slider.
    - **Model list (second screen):** shows a back button to the effort screen (preserving any staged model) whenever an
@@ -389,13 +393,31 @@ and the label **New agent**.
    arrays (nothing interpolated): Claude Code (`claude -p --input-format stream-json --output-format stream-json
    --verbose --no-session-persistence --bare` initialize handshake), OpenCode (`opencode api GET /api/model` and
    `GET /api/provider`), Codex (`codex app-server` `model/list` JSON-RPC handshake), and Antigravity (`agy models`).
-   Results are cached per machine and harness for 60 seconds (5 seconds for Codex while no catalog has been discovered
-   yet); a failed refresh keeps the last good catalog. When a harness has no discovery command or discovery fails with
-   no cached catalog, the popover shows an honest empty state ("The harness did not report models"/"O harness não
-   informou os modelos") alongside the native picker action and, where supported, the custom model id field.
-   Model and effort changes keep Whistl's `terminal.send` path (`/model <id>`, `/effort <level>`, Antigravity family
-   variant ids, or Codex `--reasoning=<level>`); a second tap while a switch is pending sends nothing. For Claude Code,
-   applying a staged model together with an effort sends `/model <id>` followed shortly by `/effort <level>`. A custom
+   Results are cached per machine and harness for 60 seconds, or 5 seconds for every harness while no catalog has been
+   discovered yet; a failed refresh keeps the last good catalog. For OpenCode, a valid but empty answer is retried up to
+   two more times, 750 ms apart, inside the same discovery call before it counts as empty. When a harness has no
+   discovery command or discovery fails with no cached catalog, the popover shows an honest empty state ("The harness
+   did not report models"/"O harness não informou os modelos") alongside the native picker action and, where supported,
+   the custom model id field.
+   Model and effort changes use Whistl's `terminal.send` path (`/model <id>`, `/effort <level>`, Antigravity family
+   variant ids, or Codex `--reasoning=<level>`), except OpenCode, which switches through its server API:
+   `opencode api --data <json> POST /api/session/<sessionId>/model` with
+   `{"model":{"id":<model id without provider prefix>,"providerID":<provider id>,"variant":<effort or "default">}}`,
+   the JSON built by serialization and the session id validated as `ses_…` before it enters the path. The session id
+   comes from one fresh OpenCode transcript read through the Chat seam, never from Chat's own reader. One request
+   carries the model and effort; an effort-only change re-sends the current model reference with the new variant.
+   Placeholder titles and the waiting-for-session transcript states (`WaitingMetadata`, `WaitingTranscript`) mean
+   OpenCode has no session yet; a missing transcript service, `WaitingDatabase`, `ReadError`, a timeout or an exception
+   ends refused with the existing refused notice. When there is no session yet or the API call fails, nothing is sent
+   to the terminal and no `/model <id>` text fallback is used: the switch ends refused, with a notice that OpenCode
+   needs a first message before its model can be changed here when there is no session yet, or the existing refused
+   notice otherwise. OpenCode's footer resolves a model name shared by several providers to the row whose provider
+   label also appears on the line, preferring the longest provider label; if it is still ambiguous an effort-only change
+   opens the model list instead of guessing. A second tap while a switch is pending sends nothing. For Claude Code,
+   applying a staged model together with an effort sends `/model <id>` followed shortly by `/effort <level>`; if the
+   follow-up effort command is refused — whether the footer has already confirmed the model or not — the model stays as
+   sent, any unapplied effort is dropped (an effort the footer itself reported stays), the matching notice is shown, and
+   state belonging to a newer switch or another terminal is left untouched. A custom
    id is trimmed and refused when blank, over 128 characters or containing whitespace or an ISO control character. A
    native picker closes the popover, returns Chat to Terminal so the picker is visible, and flashes the opened command.
    A pending switch stays visible until the terminal confirmation line or footer confirms it within six seconds (flashing

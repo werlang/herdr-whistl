@@ -25,10 +25,34 @@ The popover follows the desktop `agent-chat` mod's two-screen structure (`model-
 - **Faithful discovery:** curated model lists and `ModelNote` were removed. `MachineModelCatalogRepository` discovers
   models over the live machine's `machine.exec` using fixed `argv` arrays (no user input interpolated): Claude Code's
   `stream-json` initialize handshake, OpenCode's `GET /api/model` + `GET /api/provider`, Codex's `app-server`
-  `model/list` FIFO script, and Antigravity's `agy models`. Results are cached per `(machineId, harnessId)` for 60 s
-  (5 s for Codex until a catalog lands); failed refreshes retain the last good catalog, and harnesses with no catalog
-  show an honest "The harness did not report models" state alongside the native picker and optional custom id. Switching
-  continues to use `ModelSwitcher`'s `terminal.send` path.
+  `model/list` FIFO script, and Antigravity's `agy models`. Results are cached per `(machineId, harnessId)` for 60 s,
+  or 5 s for every harness while no catalog has landed yet; an OpenCode answer that is valid but empty is retried twice,
+  750 ms apart, inside the same discovery call (virtual-time friendly `delay`); failed refreshes retain the last good
+  catalog, and harnesses with no catalog show an honest "The harness did not report models" state alongside the native
+  picker and optional custom id.
+- **Switching:** Claude Code, Codex and Antigravity keep `ModelSwitcher`'s `terminal.send` path (`/model <id>`,
+  `/effort <level>`, family variant ids or `--reasoning=<effort>`); a Claude follow-up `/effort` that is refused keeps
+  the model as sent, drops any unapplied effort (keeping an effort the footer itself reported) and shows the matching
+  notice even if the footer already confirmed the model before the follow-up; a newer switch or another terminal
+  fingerprint is left untouched. OpenCode switches through its server API
+  instead: `ModelCatalogRepository.switchOpenCodeModel` runs `opencode api --data <json> POST
+  /api/session/<sessionId>/model` over a short machine lease, building `{"model":{"id","providerID","variant"}}` with
+  kotlinx.serialization and validating the `ses_…` id before it enters the path. The raw model id comes from discovery
+  (`ModelOption.providerModelId`, preserving slashes) plus the provider id. One request carries model and effort; an
+  effort-only change re-sends the current model ref with the new variant, `default` is explicit. The session id comes
+  from one fresh reader opened on the OpenCode transcript seam and refreshed once, never from Chat's reader;
+  placeholder title, `WaitingMetadata` and `WaitingTranscript` mean no session yet and fail with the first-message
+  notice, while a missing service, `WaitingDatabase`, `ReadError`, timeout or exception ends refused with the existing
+  notice. Nothing is ever sent as `/model` text to OpenCode. `AgentViewModel` keeps the same pending, double-tap,
+  footer-confirmation and 6 s settle states.
+- **Observed effort:** a footer effort replaces `modelEffort` while no switch is pending (OpenCode's footer without an
+  effort means `default`; other harnesses keep the remembered value). Releasing on an effort only skips sending when it
+  matches an effort really observed or successfully sent, and opening the picker never stores an assumed default. Applying
+  a model with `default` (or no effort stops) replaces the old model's remembered effort instead of carrying it over.
+- **OpenCode footer resolution:** when several provider rows share a label, `TerminalModelParser` prefers the row whose
+  provider label is also on the line, longest provider label first (`OpenCode Go` before `OpenCode`); if several remain,
+  the detected model is marked ambiguous and an effort-only change opens the model list instead of sending to a guessed
+  provider.
 
 ## Chat transcripts
 

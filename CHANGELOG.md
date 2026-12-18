@@ -7,11 +7,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **Model control rebuilt with effort slider and live harness catalogs.** The Agent action sheet now labels the entry
-  simply "Change model" / "Alterar modelo". Opening it lands on a discrete effort slider with a large handle that
-  applies on release and closes the popover, with the searchable model list on a second screen (or shown directly when a
-  harness has no effort levels). Curated model lists and invented notes were replaced by live discovery from Claude
-  Code, OpenCode, Codex and Antigravity over `machine.exec`, degrading honestly when a harness does not report models.
+- **Model control rebuilt with effort slider and live model catalogs.** The Agent action sheet now says "Change model" /
+  "Alterar modelo". Opening it lands on an effort slider with a large handle that applies on release and closes the
+  popover, with a searchable model list on a second screen (or shown directly when a harness has no effort levels).
+  Model lists come from each harness itself. OpenCode now switches models reliably, picks the right provider when
+  several offer the same model, shows the effort actually in use, explains when it needs a first message, and waits
+  briefly when its catalog is still starting. Claude's follow-up effort refusal no longer shows an effort as applied.
 
 ### Fixed
 
