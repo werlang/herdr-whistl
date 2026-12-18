@@ -458,13 +458,26 @@ class AgentModeLayoutTest : ScreenHarness() {
 
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun modelMenuUsesActionLabelOnlyWithoutModelName() = measureModelMenu(AgentViewMode.Chat, detected = null)
+    fun modelMenuUsesActionLabelOnlyWithoutModelName() = measureModelMenu(
+        AgentViewMode.Chat,
+        expectedAction = "Change model",
+        expectedAbsentEffort = "Medium",
+    )
 
     @Test
     @Config(qualifiers = "pt-rBR-w411dp-h891dp-xxhdpi")
-    fun modelMenuUsesPortugueseActionLabelOnlyWithoutModelName() = measureModelMenu(AgentViewMode.Chat)
+    fun modelMenuUsesPortugueseActionLabelOnlyWithoutModelName() = measureModelMenu(
+        AgentViewMode.Chat,
+        expectedAction = "Alterar modelo",
+        expectedAbsentEffort = "Médio",
+    )
 
-    private fun measureModelMenu(mode: AgentViewMode, detected: DetectedModel? = DetectedModel("sonnet", "Claude Sonnet")) {
+    private fun measureModelMenu(
+        mode: AgentViewMode,
+        detected: DetectedModel? = DetectedModel("sonnet", "Claude Sonnet", "medium"),
+        expectedAction: String = "Change model",
+        expectedAbsentEffort: String = "Medium",
+    ) {
         val state = measuredState().copy(
             mode = mode,
             menuOpen = true,
@@ -518,14 +531,12 @@ class AgentModeLayoutTest : ScreenHarness() {
         println("AgentComposerWidth mode=$mode width=${inputWidthDp}dp row=${rowWidthDp}dp")
         assertTrue("input ${inputWidthDp}dp / row ${rowWidthDp}dp", inputWidthDp >= rowWidthDp * .85f)
         composeRule.onNodeWithTag(AGENT_MODEL_CHIP_TAG).assertDoesNotExist()
-        val app = RuntimeEnvironment.getApplication()
-        val actionLabel = app.getString(R.string.agent_model_menu_action)
-        val actionDescription = app.getString(R.string.agent_model_menu_description)
-        composeRule.onNode(hasTestTag(AGENT_COMPOSER_TAG) and hasAnyDescendant(hasContentDescription(actionDescription)))
+        composeRule.onNode(hasTestTag(AGENT_COMPOSER_TAG) and hasAnyDescendant(hasContentDescription(expectedAction)))
             .assertDoesNotExist()
-        composeRule.onNodeWithText(actionLabel).assertExists()
-        composeRule.onNode(hasContentDescription(actionDescription)).assertExists()
+        composeRule.onNodeWithText(expectedAction).assertExists()
+        composeRule.onNode(hasContentDescription(expectedAction)).assertExists()
         composeRule.onNodeWithText("Claude Sonnet", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText(expectedAbsentEffort, substring = true).assertDoesNotExist()
 
         // The picker remains an overlay and is now positioned under the header, independent of the composer.
         composeRule.runOnIdle { menuOpen = false; pickerOpen = true }
