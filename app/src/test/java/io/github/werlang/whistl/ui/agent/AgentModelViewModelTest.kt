@@ -1,5 +1,10 @@
 package io.github.werlang.whistl.ui.agent
 
+import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
+import io.github.werlang.whistl.core.chat.ChatRead
+import io.github.werlang.whistl.core.chat.ChatReadStatus
+import io.github.werlang.whistl.core.chat.ChatTranscriptReader
+import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.data.ConnectionState
 import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.MachineModelCatalogRepository
@@ -9,6 +14,7 @@ import io.github.werlang.whistl.domain.ModelControl
 import io.github.werlang.whistl.domain.ModelSwitchFailure
 import io.github.werlang.whistl.domain.ModelSwitchKind
 import io.github.werlang.whistl.domain.ModelSwitchPhase
+import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.support.FakeCoreDoc
 import io.github.werlang.whistl.support.FakePins
 import io.github.werlang.whistl.support.InMemorySettingsStore
@@ -27,6 +33,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -61,6 +68,16 @@ class AgentModelViewModelTest {
     private fun RepoStack.sentTexts(): List<String> =
         sent("terminal.send").map { it.params().getValue("text").jsonPrimitive.content }
 
+    private fun RepoStack.execArgvs(): List<List<String>> =
+        sent("machine.exec").map { request ->
+            request.params().getValue("argv").jsonArray.map { it.jsonPrimitive.content }
+        }
+
+    private fun RepoStack.openCodeSwitchCalls(): List<List<String>> =
+        execArgvs().filter { argv ->
+            argv.getOrNull(0) == "opencode" && argv.getOrNull(1) == "api" && argv.getOrNull(4) == "POST"
+        }
+
     private val claudeDiscoveryPayload: String =
         """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[""" +
             """{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-4-6","description":"Default model","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
@@ -69,7 +86,148 @@ class AgentModelViewModelTest {
             """{"value":"haiku","displayName":"Claude Haiku","resolvedModel":"claude-haiku-4-5","description":"Fast replies","supportsEffort":false,"supportedEffortLevels":[]}""" +
             """]}}}"""
 
+    private val openCodeModelsPayload: String =
+        """{"data":[""" +
+            """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode-go","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"},{"id":"max"}]},""" +
+            """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"}]},""" +
+            """{"modelID":"glm/glm-5","providerID":"opencode-go","name":"GLM 5","type":"chat","variants":[{"id":"low"},{"id":"high"}]},""" +
+            """{"modelID":"plain-model","providerID":"opencode-go","name":"Plain Model","type":"chat","variants":[]}""" +
+            """]}"""
+
+    private val openCodeProvidersPayload: String =
+        """{"data":[{"id":"opencode-go","name":"OpenCode Go"},{"id":"opencode","name":"OpenCode"}]}"""
+
+    private val codexDiscoveryPayload: String =
+        """{"jsonrpc":"2.0","id":2,"result":{"data":[""" +
+            """{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]}""" +
+            """]}}"""
+
     private val fixedClock = Clock { 100_000L }
+
+    /** A fake OpenCode transcript seam returning a scripted read and counting reader use. */
+    private class FakeOpenCodeChat(
+        var status: ChatReadStatus = ChatReadStatus.Ready,
+        var sessionId: String? = "ses_abc123",
+    ) : ChatTranscriptService {
+        var opens = 0
+        var refreshes = 0
+        val refreshesByReader = mutableListOf<Int>()
+        var onRefresh: (suspend () -> ChatRead)? = null
+
+        override fun identify(terminal: Terminal): ChatHarnessIdentity =
+            ChatHarnessIdentity.Supported(adapterId = "opencode", displayName = "OpenCode")
+
+        override fun supports(terminal: Terminal): Boolean = true
+
+        override fun open(machineId: String, terminal: Terminal): ChatTranscriptReader {
+            opens++
+            val index = refreshesByReader.size
+            refreshesByReader += 0
+            return object : ChatTranscriptReader {
+                override val hasEarlier: Boolean = false
+
+                override suspend fun refresh(): ChatRead {
+                    refreshes++
+                    refreshesByReader[index] = refreshesByReader[index] + 1
+                    onRefresh?.let { return it() }
+                    return ChatRead(status = status, sessionId = sessionId)
+                }
+
+                override suspend fun earlier(): ChatRead = refresh()
+
+                override suspend fun latest(): ChatRead = refresh()
+            }
+        }
+    }
+
+    /** A live OpenCode terminal with live discovery and a scripted API switch reply. */
+    private suspend fun TestScope.openOpenCode(
+        screen: String = "Build · DeepSeek V4.1 Flash OpenCode Go · max",
+        title: String = "OC | Build feature",
+        switchReply: FakeCoreDoc.ExecReply = FakeCoreDoc.ExecReply(code = 0),
+        chat: FakeOpenCodeChat? = FakeOpenCodeChat(),
+    ): Triple<RepoStack, AgentViewModel, FakeOpenCodeChat?> {
+        val terminal = terminalJson(
+            "t1",
+            title = title,
+            foreground = foregroundJson(pid = 77, name = "opencode", argv = listOf("opencode")),
+        )
+        val h = RepoStack(this)
+        h.core.terminals += terminal
+        h.core.screens["t1"] = screen
+        h.core.execHandler = { argv ->
+            when {
+                argv == ModelCatalogDiscovery.OPENCODE_MODELS_ARGV ->
+                    FakeCoreDoc.ExecReply(stdout = openCodeModelsPayload)
+
+                argv == ModelCatalogDiscovery.OPENCODE_PROVIDERS_ARGV ->
+                    FakeCoreDoc.ExecReply(stdout = openCodeProvidersPayload)
+
+                argv.firstOrNull() == "opencode" && argv.getOrNull(1) == "api" && argv.getOrNull(4) == "POST" ->
+                    switchReply
+
+                else -> null
+            }
+        }
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, listOf(terminal))) }
+        h.addMachine()
+        runCurrent()
+        val settings = DefaultSettingsRepository(InMemorySettingsStore())
+        val catalogs = MachineModelCatalogRepository(h.machines, fixedClock)
+        val vm = AgentViewModel(
+            h.terminals,
+            h.agents,
+            h.machines,
+            settings,
+            "m1",
+            "t1",
+            FakePins(),
+            chat = chat,
+            modelCatalogs = catalogs,
+        )
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        return Triple(h, vm, chat)
+    }
+
+    /** A live Codex terminal with live discovery. */
+    private suspend fun TestScope.openCodex(
+        screen: String,
+    ): Triple<RepoStack, AgentViewModel, DefaultSettingsRepository> {
+        val terminal = terminalJson(
+            "t1",
+            foreground = foregroundJson(pid = 64, name = "codex", argv = listOf("codex")),
+        )
+        val h = RepoStack(this)
+        h.core.terminals += terminal
+        h.core.screens["t1"] = screen
+        h.core.execHandler = { argv ->
+            if (argv == ModelCatalogDiscovery.CODEX_ARGV) {
+                FakeCoreDoc.ExecReply(stdout = codexDiscoveryPayload)
+            } else {
+                null
+            }
+        }
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, listOf(terminal))) }
+        h.addMachine()
+        runCurrent()
+        val settings = DefaultSettingsRepository(InMemorySettingsStore())
+        val vm = AgentViewModel(
+            h.terminals,
+            h.agents,
+            h.machines,
+            settings,
+            "m1",
+            "t1",
+            FakePins(),
+            modelCatalogs = MachineModelCatalogRepository(h.machines, fixedClock),
+        )
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        return Triple(h, vm, settings)
+    }
 
     /** A live Claude Code terminal with live discovery wired through `machine.exec`. */
     private suspend fun TestScope.openClaude(
@@ -593,5 +751,416 @@ class AgentModelViewModelTest {
         runCurrent()
         assertFalse(vm.state.value.model.pickerOpen)
         assertTrue(h.sent("terminal.send").isEmpty())
+    }
+
+    @Test
+    fun openCodeReleaseAfterStagingSendsOneExactApiRequestAndNoTerminalText() = runTest {
+        val (h, vm, _) = openOpenCode()
+        assertEquals("opencode-go/deepseek/deepseek-v4.1-flash", vm.state.value.model.detected?.id)
+        assertEquals("max", vm.state.value.model.detected?.effort)
+
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        runCurrent()
+        vm.onSelectModel("opencode-go/glm/glm-5")
+        runCurrent()
+        assertFalse(vm.state.value.model.listOpen)
+
+        vm.onEffortSliderDrag(100f)
+        runCurrent()
+        assertTrue("dragging must never send", h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(
+            listOf(
+                listOf(
+                    "opencode",
+                    "api",
+                    "--data",
+                    """{"model":{"id":"glm/glm-5","providerID":"opencode-go","variant":"high"}}""",
+                    "POST",
+                    "/api/session/ses_abc123/model",
+                ),
+            ),
+            h.openCodeSwitchCalls(),
+        )
+        assertTrue("OpenCode must never send model text", h.sentTexts().isEmpty())
+        val pending = vm.state.value.model.phase as ModelSwitchPhase.Pending
+        assertEquals("opencode-go/glm/glm-5", pending.targetId)
+        assertEquals("high", pending.targetEffort)
+        assertEquals(ModelSwitchKind.Model, pending.kind)
+        assertFalse(vm.state.value.model.pickerOpen)
+    }
+
+    @Test
+    fun openCodeEffortOnlyResendsTheCurrentModelRefWithTheNewVariant() = runTest {
+        val (h, vm, _) = openOpenCode()
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertFalse(vm.state.value.model.listOpen)
+        assertEquals(4, vm.state.value.model.effortStops().size)
+
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        runCurrent()
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(
+            listOf(
+                listOf(
+                    "opencode",
+                    "api",
+                    "--data",
+                    """{"model":{"id":"deepseek/deepseek-v4.1-flash","providerID":"opencode-go","variant":"high"}}""",
+                    "POST",
+                    "/api/session/ses_abc123/model",
+                ),
+            ),
+            h.openCodeSwitchCalls(),
+        )
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun openCodeDefaultStopSendsDefaultVariantAndForgetsThePreviousEffort() = runTest {
+        val (h, vm, _) = openOpenCode()
+        assertEquals("max", vm.state.value.model.effort)
+
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opencode-go/glm/glm-5")
+        runCurrent()
+        vm.onEffortSliderDrag(0f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        val call = h.openCodeSwitchCalls().single()
+        assertEquals(
+            """{"model":{"id":"glm/glm-5","providerID":"opencode-go","variant":"default"}}""",
+            call[3],
+        )
+        assertEquals("default", vm.state.value.model.effort)
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun openCodeWithoutAReadySessionSendsNothingAndShowsTheHonestNotice() = runTest {
+        val chat = FakeOpenCodeChat(status = ChatReadStatus.WaitingMetadata, sessionId = null)
+        val (h, vm, _) = openOpenCode(chat = chat)
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.NoSession, failed.failure)
+        assertEquals(AgentNotice.OpenCodeNeedsMessage, vm.state.value.notice)
+    }
+
+    @Test
+    fun openCodeWaitingTranscriptAlsoAsksForFirstMessage() = runTest {
+        val chat = FakeOpenCodeChat(status = ChatReadStatus.WaitingTranscript, sessionId = null)
+        val (h, vm, _) = openOpenCode(chat = chat)
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.NoSession, failed.failure)
+        assertEquals(AgentNotice.OpenCodeNeedsMessage, vm.state.value.notice)
+    }
+
+    @Test
+    fun openCodeReadFailuresAreRefusedWithTheExistingNotice() = runTest {
+        for (status in listOf(ChatReadStatus.ReadError, ChatReadStatus.WaitingDatabase)) {
+            val chat = FakeOpenCodeChat(status = status, sessionId = "ses_abc123")
+            val (h, vm, _) = openOpenCode(chat = chat)
+            vm.onOpenModelPicker()
+            vm.onOpenModelList()
+            vm.onSelectModel("opencode-go/plain-model")
+            runCurrent()
+
+            assertTrue(h.openCodeSwitchCalls().isEmpty())
+            assertTrue(h.sentTexts().isEmpty())
+            val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+            assertEquals(ModelSwitchFailure.Refused, failed.failure)
+            assertEquals(AgentNotice.Refused, vm.state.value.notice)
+        }
+    }
+
+    @Test
+    fun openCodeMissingServiceAndReadExceptionAreRefused() = runTest {
+        val (missingH, missingVm, _) = openOpenCode(chat = null)
+        missingVm.onOpenModelPicker()
+        missingVm.onOpenModelList()
+        missingVm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+        assertTrue(missingH.openCodeSwitchCalls().isEmpty())
+        assertTrue(missingH.sentTexts().isEmpty())
+        assertEquals(
+            ModelSwitchFailure.Refused,
+            (missingVm.state.value.model.phase as ModelSwitchPhase.Failed).failure,
+        )
+        assertEquals(AgentNotice.Refused, missingVm.state.value.notice)
+
+        val failing = FakeOpenCodeChat().apply {
+            onRefresh = { throw IllegalStateException("transcript read failed") }
+        }
+        val (failingH, failingVm, _) = openOpenCode(chat = failing)
+        failingVm.onOpenModelPicker()
+        failingVm.onOpenModelList()
+        failingVm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+        assertTrue(failingH.openCodeSwitchCalls().isEmpty())
+        assertTrue(failingH.sentTexts().isEmpty())
+        assertEquals(
+            ModelSwitchFailure.Refused,
+            (failingVm.state.value.model.phase as ModelSwitchPhase.Failed).failure,
+        )
+        assertEquals(AgentNotice.Refused, failingVm.state.value.notice)
+    }
+
+    @Test
+    fun openCodeSessionReadTimeoutIsRefused() = runTest {
+        val hanging = FakeOpenCodeChat().apply {
+            onRefresh = {
+                kotlinx.coroutines.delay(20_000)
+                ChatRead(status = ChatReadStatus.Ready, sessionId = "ses_abc123")
+            }
+        }
+        val (h, vm, _) = openOpenCode(chat = hanging)
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+        advanceTimeBy(8_001)
+        runCurrent()
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.Refused, failed.failure)
+        assertEquals(AgentNotice.Refused, vm.state.value.notice)
+    }
+
+    @Test
+    fun openCodeSwitchWithChatActiveLeavesTheChatReaderUntouched() = runTest {
+        val chat = FakeOpenCodeChat()
+        val (_, vm, _) = openOpenCode(chat = chat)
+        try {
+            vm.onScreenVisible(true)
+            vm.onLifecycleStarted(true)
+            vm.onMode(AgentViewMode.Chat)
+            runCurrent()
+            assertEquals(1, chat.opens)
+            assertEquals(listOf(1), chat.refreshesByReader)
+
+            vm.onOpenModelPicker()
+            vm.onOpenModelList()
+            vm.onSelectModel("opencode-go/plain-model")
+            runCurrent()
+
+            assertEquals(2, chat.opens)
+            assertEquals(listOf(1, 1), chat.refreshesByReader)
+        } finally {
+            vm.onMode(AgentViewMode.Terminal)
+            vm.onScreenVisible(false)
+            vm.onLifecycleStarted(false)
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun openCodePlaceholderTitleHasNoSessionAndSendsNothing() = runTest {
+        val (h, vm, _) = openOpenCode(title = "OpenCode")
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.NoSession, failed.failure)
+        assertEquals(AgentNotice.OpenCodeNeedsMessage, vm.state.value.notice)
+    }
+
+    @Test
+    fun openCodeApiFailureFailsAndDoesNotRememberTheEffort() = runTest {
+        val (h, vm, _) = openOpenCode(
+            switchReply = FakeCoreDoc.ExecReply(code = 1, stderr = "not accepted"),
+        )
+        assertEquals("max", vm.state.value.model.effort)
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(1, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        assertEquals(1, h.openCodeSwitchCalls().size)
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.Refused, failed.failure)
+        assertEquals(AgentNotice.Refused, vm.state.value.notice)
+        assertEquals("max", vm.state.value.model.effort)
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun openCodeDoubleTapSendsOneApiRequest() = runTest {
+        val (h, vm, _) = openOpenCode()
+        vm.onSelectModel("opencode-go/plain-model")
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+
+        assertEquals(1, h.openCodeSwitchCalls().size)
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun openCodeAmbiguousFooterEffortReleaseOpensTheModelListWithoutSending() = runTest {
+        val (h, vm, _) = openOpenCode(screen = "Build · DeepSeek V4.1 Flash · high")
+        val detected = vm.state.value.model.detected
+        assertNotNull(detected)
+        assertTrue(detected!!.ambiguous)
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        if (!vm.state.value.model.listOpen) {
+            vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(1, vm.state.value.model.effortStops().size))
+            vm.onEffortSliderRelease()
+            runCurrent()
+        }
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+        assertTrue(vm.state.value.model.pickerOpen)
+        assertTrue(vm.state.value.model.listOpen)
+    }
+
+    @Test
+    fun aNewerFooterEffortReplacesTheRememberedOne() = runTest {
+        val (h, vm, _) = openClaude(screen = "Claude Sonnet · high · 12% context left")
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertEquals("high", vm.state.value.model.effort)
+        vm.onCloseModelPicker()
+        runCurrent()
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HClaude Sonnet · low · 12% context left\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertEquals("low", vm.state.value.model.effort)
+        assertEquals("low", vm.state.value.model.previewEffort())
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun releasingOnAnUnobservedAssumedDefaultStillSends() = runTest {
+        val (h, vm, _) = openCodex("Model set to gpt-5.4")
+        val detected = vm.state.value.model.detected
+        assertEquals("gpt-5.4", detected?.id)
+        assertNull(detected?.effort)
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertNull("opening must not store an assumed default", vm.state.value.model.effort)
+        assertEquals("medium", vm.state.value.model.previewEffort())
+
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model --reasoning=medium"), h.sentTexts())
+    }
+
+    @Test
+    fun claudeFollowUpEffortRefusalKeepsTheModelWithoutRememberingTheEffort() = runTest {
+        val (h, vm, _) = openClaude()
+        h.connector.commandReply = { request ->
+            val reply = h.core.handle(request)
+            if (request.method() == "terminal.send") {
+                val text = request.params().getValue("text").jsonPrimitive.content
+                if (text == "/model opus") {
+                    h.core.terminals[0] = terminalJson(
+                        "t1",
+                        status = "blocked",
+                        foreground = foregroundJson(pid = 42, name = "claude", argv = listOf("claude")),
+                    )
+                }
+            }
+            reply
+        }
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opus")
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model opus"), h.sentTexts())
+
+        advanceTimeBy(400)
+        runCurrent()
+        assertEquals(listOf("/model opus", "/effort max"), h.sentTexts())
+        assertEquals(AgentNotice.Blocked, vm.state.value.notice)
+        assertEquals("opus", vm.state.value.model.chosen?.id)
+        assertNull(vm.state.value.model.chosen?.effort)
+        assertNull(vm.state.value.model.effort)
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+    }
+
+    @Test
+    fun claudeFollowUpRefusalAfterFooterConfirmationStillShowsNoticeAndDropsEffort() = runTest {
+        val (h, vm, _) = openClaude()
+        h.connector.commandReply = { request ->
+            val reply = h.core.handle(request)
+            if (request.method() == "terminal.send") {
+                val text = request.params().getValue("text").jsonPrimitive.content
+                if (text == "/model opus") {
+                    h.core.terminals[0] = terminalJson(
+                        "t1",
+                        status = "blocked",
+                        foreground = foregroundJson(pid = 42, name = "claude", argv = listOf("claude")),
+                    )
+                }
+            }
+            reply
+        }
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opus")
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model opus"), h.sentTexts())
+
+        // The footer confirms the model before the 350 ms follow-up delay elapses.
+        h.connector.streams.last().send("\r\nModel set to opus\r\n".toByteArray(Charsets.UTF_8))
+        advanceTimeBy(100)
+        runCurrent()
+        val confirmed = vm.state.value.model.phase
+        assertTrue("phase was $confirmed", confirmed is ModelSwitchPhase.Confirmed)
+        assertEquals("opus", (confirmed as ModelSwitchPhase.Confirmed).detected.id)
+
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("/model opus", "/effort max"), h.sentTexts())
+        assertEquals(AgentNotice.Blocked, vm.state.value.notice)
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Confirmed)
+        assertNull(vm.state.value.model.effort)
+        assertEquals("opus", vm.state.value.model.chosen?.id)
     }
 }

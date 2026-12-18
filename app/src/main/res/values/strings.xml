@@ -64,6 +64,7 @@
     <string name="agent_notice_finished_a11y">This program has finished. It is read-only.</string>
     <string name="agent_notice_blocked">The program refused the text. Try again.</string>
     <string name="agent_notice_refused">The machine did not accept that. Try again.</string>
+    <string name="agent_notice_opencode_needs_message">OpenCode needs a first message before its model can be changed here.</string>
 
     <!-- Agent chat (SPEC §2.5). Terminal is the default surface; the transcript is normalized and never parsed from the screen. -->
     <string name="agent_view_terminal">Terminal</string>

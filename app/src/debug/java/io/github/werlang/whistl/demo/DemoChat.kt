@@ -13,6 +13,9 @@ import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.TerminalHarness
 import io.github.werlang.whistl.domain.Terminal
 
+/** A valid `ses_…` id so demo OpenCode model switches keep the session seam happy. */
+private const val DEMO_SESSION_ID: String = "ses_demo"
+
 /** The conversation a demo agent shows, and the state a screenshot can put it in. */
 data class DemoConversation(
     val status: ChatReadStatus = ChatReadStatus.Ready,
@@ -69,7 +72,7 @@ class DemoChatTranscriptService : ChatTranscriptService {
             status = conversation.status,
             items = conversation.items,
             hasEarlier = hasEarlier,
-            sessionId = "demo",
+            sessionId = DEMO_SESSION_ID,
         )
 
         override suspend fun earlier(): ChatRead {
@@ -81,7 +84,7 @@ class DemoChatTranscriptService : ChatTranscriptService {
                 status = ChatReadStatus.Ready,
                 items = combined,
                 hasEarlier = false,
-                sessionId = "demo",
+                sessionId = DEMO_SESSION_ID,
             )
         }
 

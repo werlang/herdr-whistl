@@ -13,6 +13,7 @@ import io.github.werlang.whistl.core.chat.TerminalHarness
  * @property efforts the effort levels this model supports, ordered low to high, as reported by the harness.
  * @property defaultEffort the harness's default effort for this model, when reported.
  * @property resolvedId the concrete model id an alias (such as Claude's `sonnet`) resolves to, when reported.
+ * @property providerModelId the raw provider-side model id without the provider prefix, when reported.
  */
 data class ModelOption(
     val id: String,
@@ -23,6 +24,7 @@ data class ModelOption(
     val efforts: List<String> = emptyList(),
     val defaultEffort: String? = null,
     val resolvedId: String? = null,
+    val providerModelId: String? = null,
 )
 
 data class ModelProvider(val id: String, val label: String)
@@ -194,11 +196,13 @@ data class ModelCatalog(
  * @property id the complete model id, including an effort variant when the harness uses one.
  * @property label the product name shown in the popover header and flash.
  * @property effort the effort level encoded in [id] or reported in the footer, or `null` when unknown.
+ * @property ambiguous whether several catalog rows matched the footer and could not be told apart.
  */
 data class DetectedModel(
     val id: String,
     val label: String,
     val effort: String? = null,
+    val ambiguous: Boolean = false,
 )
 
 /** Why a model switch could not be sent. */
@@ -214,6 +218,9 @@ enum class ModelSwitchFailure {
 
     /** The core refused the command for another reason. */
     Refused,
+
+    /** OpenCode has no ready session yet, so its model cannot be changed through the API. */
+    NoSession,
 }
 
 /** What the pending switch is waiting to confirm. */
@@ -557,6 +564,7 @@ object TerminalModelParser {
      * @param catalog the terminal's harness catalog.
      */
     fun matchesTarget(detected: DetectedModel, targetId: String, catalog: ModelCatalog): Boolean {
+        if (detected.ambiguous) return false
         if (detected.id.equals(targetId, ignoreCase = true)) return true
         val targetOption = catalog.optionFor(targetId)
         val detectedOption = catalog.optionFor(detected.id)
@@ -640,36 +648,84 @@ object TerminalModelParser {
         val ordered = catalog.models.sortedByDescending { opt ->
             maxOf(opt.id.length, opt.label.length, opt.resolvedId?.length ?: 0)
         }
-        ordered.forEach { option ->
-            val tokens = buildList {
-                add(option.label)
-                add(option.id)
-                option.resolvedId?.let(::add)
-                addAll(option.aliases)
+        if (catalog.id == "opencode") {
+            val candidates = ordered.mapNotNull { option ->
+                val token = optionTokens(option)
+                    .filter { containsToken(text, it) }
+                    .maxByOrNull { it.length }
+                    ?: return@mapNotNull null
+                option to token
             }
-            if (tokens.any { containsToken(text, it) }) {
-                val variantEffort = catalog.effortFor(option.id)
-                val footerEffort = variantEffort ?: option.efforts.firstOrNull { level ->
-                    !level.equals("default", ignoreCase = true) && containsToken(text, level)
-                }
-                return DetectedModel(option.id, option.label, footerEffort)
+            if (candidates.isEmpty()) return null
+            val longestMatch = candidates.maxOf { it.second.length }
+            val top = candidates.filter { it.second.length == longestMatch }
+            if (top.size == 1) return detectedOption(top.single().first, text, catalog)
+            // A shared model label must not move the session to another provider: prefer the row whose provider
+            // label is on the footer line outside the matched model name, longest provider label first
+            // (OpenCode Go before OpenCode).
+            val providerMatches = top.mapNotNull { (option, matchedToken) ->
+                val label = option.provider?.label?.trim().orEmpty()
+                if (label.isEmpty() || !containsToken(maskToken(text, matchedToken), label)) return@mapNotNull null
+                option to label.length
+            }
+            if (providerMatches.isNotEmpty()) {
+                val longestProvider = providerMatches.maxOf { it.second }
+                val best = providerMatches.filter { it.second == longestProvider }.map { it.first }
+                if (best.size == 1) return detectedOption(best.single(), text, catalog)
+                return detectedOption(best.first(), text, catalog, ambiguous = true)
+            }
+            return detectedOption(top.first().first, text, catalog, ambiguous = true)
+        }
+        ordered.forEach { option ->
+            if (optionTokens(option).any { containsToken(text, it) }) {
+                return detectedOption(option, text, catalog)
             }
         }
         return null
     }
 
+    /** Every token a catalog row can be named by. */
+    private fun optionTokens(option: ModelOption): List<String> = buildList {
+        add(option.label)
+        add(option.id)
+        option.resolvedId?.let(::add)
+        addAll(option.aliases)
+    }
+
+    /** The detected model for one resolved catalog row, reading the effort from [text] when named there. */
+    private fun detectedOption(
+        option: ModelOption,
+        text: String,
+        catalog: ModelCatalog,
+        ambiguous: Boolean = false,
+    ): DetectedModel {
+        val variantEffort = catalog.effortFor(option.id)
+        val footerEffort = variantEffort ?: option.efforts.firstOrNull { level ->
+            !level.equals("default", ignoreCase = true) && containsToken(text, level)
+        }
+        val effort = footerEffort ?: if (catalog.id == "opencode") "default" else null
+        return DetectedModel(option.id, option.label, effort, ambiguous)
+    }
+
+    /** The line with one already-matched model name blanked, so a provider name inside the model label is not counted. */
+    private fun maskToken(text: String, token: String): String =
+        Regex("(?i)(?<![A-Za-z0-9_.-])${Regex.escape(token)}(?![A-Za-z0-9_.-])")
+            .replaceFirst(text, " ")
+
     /** OpenCode footers may print `provider/model` without a discovered label. */
     private fun genericFooterModel(line: String): DetectedModel? {
-        MODEL_FOOTER.find(line)?.let { match ->
-            val id = ModelSwitchCommand.sanitizeModelId(match.groupValues[1]) ?: return null
-            return DetectedModel(id, id)
-        }
-        val token = line.split(' ', '·', '|', ',', '(', ')', '[', ']')
+        val id = MODEL_FOOTER.find(line)?.let { match ->
+            ModelSwitchCommand.sanitizeModelId(match.groupValues[1])
+        } ?: line.split(' ', '·', '|', ',', '(', ')', '[', ']')
             .firstOrNull { it.contains('/') && ModelSwitchCommand.sanitizeModelId(it) != null }
+            ?.let(ModelSwitchCommand::sanitizeModelId)
             ?: return null
-        val id = ModelSwitchCommand.sanitizeModelId(token) ?: return null
-        return DetectedModel(id, id)
+        val effort = OPENCODE_EFFORTS.firstOrNull { containsToken(line, it) } ?: "default"
+        return DetectedModel(id, id, effort)
     }
+
+    /** Known OpenCode footer effort words, used only when no catalog row matched. */
+    private val OPENCODE_EFFORTS: List<String> = listOf("minimal", "low", "medium", "high", "xhigh", "max", "default", "auto")
 
     /** A line short and decorated enough to be a footer rather than prose or a command line. */
     private fun looksLikeFooter(line: String): Boolean {

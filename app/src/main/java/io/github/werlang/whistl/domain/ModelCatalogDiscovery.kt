@@ -150,6 +150,12 @@ read_reply 2
             val rawModelId = (obj.string("modelID") ?: obj.string("id"))?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
             val providerId = obj.string("providerID")?.trim()?.takeIf { it.isNotEmpty() }
+            val providerPrefix = providerId?.let { "$it/" }
+            val providerModelId = if (providerPrefix != null && rawModelId.startsWith(providerPrefix)) {
+                rawModelId.removePrefix(providerPrefix)
+            } else {
+                rawModelId
+            }
             val fullId = if (providerId != null && !rawModelId.startsWith("$providerId/")) {
                 "$providerId/$rawModelId"
             } else {
@@ -180,6 +186,7 @@ read_reply 2
                 provider = provider,
                 efforts = efforts,
                 defaultEffort = if (efforts.isNotEmpty()) "default" else null,
+                providerModelId = providerId?.let { providerModelId },
             )
         }
         return DiscoveredModelCatalog(models = parsed)

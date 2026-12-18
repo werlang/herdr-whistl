@@ -63,6 +63,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.LimitsResult
+import io.github.werlang.whistl.core.chat.OpenCodeTranscriptCommand
 import io.github.werlang.whistl.data.ModelCatalogRepository
 import io.github.werlang.whistl.data.ModelCatalogResult
 import io.github.werlang.whistl.domain.DiscoveredModelCatalog
@@ -1032,4 +1033,12 @@ private class DemoModelCatalogs : ModelCatalogRepository {
         byHarness[harnessId]?.let(ModelCatalogResult::Ready) ?: ModelCatalogResult.Unavailable
 
     override fun cached(machineId: String, harnessId: String): DiscoveredModelCatalog? = byHarness[harnessId]
+
+    override suspend fun switchOpenCodeModel(
+        machineId: String,
+        sessionId: String,
+        modelId: String,
+        providerId: String,
+        variant: String,
+    ): Boolean = OpenCodeTranscriptCommand.isValidSessionId(sessionId)
 }

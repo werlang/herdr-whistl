@@ -92,6 +92,9 @@ enum class AgentNotice {
     /** The last action was refused by hc for another reason. Shown until the next action. */
     Refused,
 
+    /** OpenCode has no ready session yet, so its model can only be changed after a first message. */
+    OpenCodeNeedsMessage,
+
     /** A typed character is not a key the core can press. Shown until the next action. */
     NotTypable,
 
@@ -473,6 +476,9 @@ class AgentViewModel(
 
     /** The timer that settles an unconfirmed model switch after [ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS]. */
     private var modelTimeoutJob: Job? = null
+
+    /** Bumped for every switch a user starts, so a late follow-up from an older switch never edits the state. */
+    private var modelSwitchGeneration: Long = 0L
 
     /** The timer that hides a model status-bar flash. */
     private var modelFlashJob: Job? = null
@@ -1254,7 +1260,7 @@ class AgentViewModel(
                 modelSearch = "",
                 modelCustomOpen = false,
                 modelCustomId = "",
-                modelEffort = currentEffort ?: it.modelEffort,
+                modelEffort = observedEffortOf(own),
             )
         }
         if (effectiveCatalog.supportsDiscovery && modelCatalogs != null) {
@@ -1393,7 +1399,8 @@ class AgentViewModel(
         if (!current.model.canSwitch) return
         val option = catalog.optionFor(modelId) ?: return
         val own = interaction.value
-        val currentOption = committedModelIdOf(own)?.let(catalog::optionFor)
+        val ambiguousCurrent = own.detectedModel?.ambiguous == true
+        val currentOption = committedModelIdOf(own)?.takeUnless { ambiguousCurrent }?.let(catalog::optionFor)
         if (currentOption != null && currentOption.id.equals(option.id, ignoreCase = true)) {
             onCloseModelPicker()
             return
@@ -1437,7 +1444,32 @@ class AgentViewModel(
             return
         }
 
-        val currentEffort = currentEffortOf(own, catalog, targetId)?.lowercase()
+        if (catalog.id == "opencode") {
+            val option = resolveOpenCodeOption(own, catalog)
+            if (option == null) {
+                // Several providers share the label or the model is unknown: never send to a guessed provider.
+                interaction.update {
+                    it.copy(modelListOpen = true, modelListExplicit = true, stagedModel = null)
+                }
+                return
+            }
+            val observed = observedEffortOf(own)
+            if (observed != null && choice.equals(observed, ignoreCase = true)) {
+                onCloseModelPicker()
+                return
+            }
+            sendOpenCodeModel(
+                option = option,
+                targetId = option.id,
+                targetLabel = option.label,
+                targetEffort = choice,
+                kind = ModelSwitchKind.Effort,
+                replaceEffort = true,
+            )
+            return
+        }
+
+        val currentEffort = observedEffortOf(own)
         if (currentEffort != null && choice.equals(currentEffort, ignoreCase = true)) {
             // Released on the stop already in use: nothing to send, close the popover.
             onCloseModelPicker()
@@ -1454,6 +1486,7 @@ class AgentViewModel(
                     targetLabel = detected?.label.orEmpty(),
                     targetEffort = choice,
                     kind = ModelSwitchKind.Effort,
+                    replaceEffort = true,
                 )
             }
 
@@ -1473,6 +1506,7 @@ class AgentViewModel(
                     targetLabel = option?.label ?: variant,
                     targetEffort = choice,
                     kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
                 )
             }
 
@@ -1485,6 +1519,7 @@ class AgentViewModel(
                     targetLabel = detected?.label.orEmpty(),
                     targetEffort = choice,
                     kind = ModelSwitchKind.Effort,
+                    replaceEffort = true,
                 )
             }
 
@@ -1506,6 +1541,18 @@ class AgentViewModel(
     private fun applyModelAndEffort(catalog: ModelCatalog, option: ModelOption, chosenEffort: String?) {
         val normalizedEffort = chosenEffort?.takeUnless { it.equals("default", ignoreCase = true) }
         when {
+            catalog.id == "opencode" -> {
+                val variant = chosenEffort?.takeIf { it.isNotBlank() } ?: "default"
+                sendOpenCodeModel(
+                    option = option,
+                    targetId = option.id,
+                    targetLabel = option.label,
+                    targetEffort = variant,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
             catalog.familyFor(option.id) != null -> {
                 val variant = catalog.variantFor(option.id, normalizedEffort)
                 val command = ModelSwitchCommand.model(catalog, variant) ?: return
@@ -1515,6 +1562,7 @@ class AgentViewModel(
                     targetLabel = option.label,
                     targetEffort = catalog.effortFor(variant) ?: normalizedEffort,
                     kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
                 )
             }
 
@@ -1528,6 +1576,7 @@ class AgentViewModel(
                     targetLabel = option.label,
                     targetEffort = normalizedEffort,
                     kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
                 )
             }
 
@@ -1539,6 +1588,7 @@ class AgentViewModel(
                     targetLabel = option.label,
                     targetEffort = normalizedEffort,
                     kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
                 )
             }
 
@@ -1550,6 +1600,7 @@ class AgentViewModel(
                     targetLabel = option.label,
                     targetEffort = normalizedEffort,
                     kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
                 )
             }
         }
@@ -1575,6 +1626,7 @@ class AgentViewModel(
             targetLabel = option?.label ?: variant,
             targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
             kind = ModelSwitchKind.Model,
+            replaceEffort = true,
         )
     }
 
@@ -1596,8 +1648,8 @@ class AgentViewModel(
     }
 
     /**
-     * The one place a model command is sent. The phase is set before the coroutine starts and the switch is
-     * refused while another one is [ModelSwitchPhase.Pending], so a double tap sends exactly one command.
+     * The one place a terminal-text model command is sent. The phase is set before the coroutine starts and the
+     * switch is refused while another one is [ModelSwitchPhase.Pending], so a double tap sends exactly one command.
      */
     private fun sendModelCommand(
         command: String,
@@ -1606,6 +1658,7 @@ class AgentViewModel(
         targetEffort: String?,
         kind: ModelSwitchKind,
         followUpCommand: String? = null,
+        replaceEffort: Boolean = false,
     ) {
         val pending = ModelSwitchPhase.Pending(
             targetId = targetId,
@@ -1632,11 +1685,13 @@ class AgentViewModel(
                     modelFlash = null,
                     refusal = null,
                     lastKey = null,
-                    modelEffort = targetEffort ?: own.modelEffort,
+                    modelEffort = if (replaceEffort) targetEffort else targetEffort ?: own.modelEffort,
                 )
             }
         }
         if (previous.modelPhase is ModelSwitchPhase.Pending) return
+        val generation = ++modelSwitchGeneration
+        val fingerprint = modelFingerprint
         modelTimeoutJob?.cancel()
         viewModelScope.launch {
             val outcome = handle.value?.send(command, force = false) ?: TerminalAction.Offline
@@ -1656,27 +1711,46 @@ class AgentViewModel(
                     }
 
                     else -> {
+                        var followUpNotice: AgentNotice? = null
                         if (followUpCommand != null) {
                             delay(CLAUDE_EFFORT_FOLLOWUP_DELAY_MS)
-                            handle.value?.send(followUpCommand, force = false)
+                            val followUp = handle.value?.send(followUpCommand, force = false) ?: TerminalAction.Offline
+                            if (followUp != TerminalAction.Done) followUpNotice = followUp.notice()
                         }
-                        interaction.update {
-                            if (it.modelPhase == pending) {
-                                it.copy(
+                        val notice = followUpNotice
+                        val settledPending = if (notice != null) pending.copy(targetEffort = null) else pending
+                        interaction.update { current ->
+                            if (generation != modelSwitchGeneration || modelFingerprint != fingerprint) {
+                                return@update current
+                            }
+                            when {
+                                current.modelPhase == pending -> current.copy(
+                                    modelPhase = settledPending,
                                     // An effort switch with no known current model must not replace the remembered
-                                    // choice with an empty label.
+                                    // choice with an empty label. A refused follow-up effort is not remembered.
                                     chosenModel = if (targetId.isBlank()) {
-                                        it.chosenModel
+                                        current.chosenModel
                                     } else {
-                                        DetectedModel(targetId, targetLabel, targetEffort)
+                                        DetectedModel(targetId, targetLabel, if (notice != null) null else targetEffort)
                                     },
                                     detectedModel = null,
+                                    modelEffort = if (notice != null) null else current.modelEffort,
+                                    refusal = notice ?: current.refusal,
                                 )
-                            } else {
-                                it
+
+                                notice != null && current.modelPhase is ModelSwitchPhase.Confirmed &&
+                                    matchesConfirmedTarget(current, current.modelPhase.detected, targetId) ->
+                                    current.copy(
+                                        // The footer confirmed the model before the refused follow-up: show the notice
+                                        // and keep only an effort the footer itself reported.
+                                        modelEffort = current.modelPhase.detected.effort ?: current.detectedModel?.effort,
+                                        refusal = notice,
+                                    )
+
+                                else -> current
                             }
                         }
-                        if (interaction.value.modelPhase == pending) scheduleModelTimeout(pending)
+                        if (interaction.value.modelPhase == settledPending) scheduleModelTimeout(settledPending)
                     }
                 }
 
@@ -1697,6 +1771,179 @@ class AgentViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Switches an OpenCode session through its server API (SPEC §2.5). Nothing is ever sent to the terminal as text;
+     * the pending phase is set synchronously so a double tap is refused like any other harness.
+     */
+    private fun sendOpenCodeModel(
+        option: ModelOption,
+        targetId: String,
+        targetLabel: String,
+        targetEffort: String?,
+        kind: ModelSwitchKind,
+        replaceEffort: Boolean,
+    ) {
+        val pending = ModelSwitchPhase.Pending(
+            targetId = targetId,
+            targetLabel = targetLabel,
+            targetEffort = targetEffort,
+            command = "opencode api POST /api/session/model",
+            startedAtMs = System.nanoTime() / 1_000_000,
+            kind = kind,
+        )
+        val baseline = TerminalModelParser.tail(state.value.frame).joinToString("\n") // i18n-ok: a newline separator, not visible
+        val previous = interaction.getAndUpdate { own ->
+            if (own.modelPhase is ModelSwitchPhase.Pending) {
+                own
+            } else {
+                own.copy(
+                    modelPhase = pending,
+                    modelBaseline = baseline,
+                    modelPickerOpen = false,
+                    modelListOpen = false,
+                    modelListExplicit = false,
+                    stagedModel = null,
+                    effortDragging = false,
+                    modelCustomOpen = false,
+                    modelFlash = null,
+                    refusal = null,
+                    lastKey = null,
+                    modelEffort = if (replaceEffort) targetEffort else targetEffort ?: own.modelEffort,
+                )
+            }
+        }
+        if (previous.modelPhase is ModelSwitchPhase.Pending) return
+        ++modelSwitchGeneration
+        modelTimeoutJob?.cancel()
+        viewModelScope.launch {
+            val rawId = option.openCodeRawId()
+            val providerId = option.provider?.id?.takeIf { it.isNotBlank() }
+            val session = if (rawId != null && providerId != null) {
+                resolveOpenCodeSession(currentTerminal())
+            } else {
+                OpenCodeSession.Failed
+            }
+            val ready = session as? OpenCodeSession.Ready
+            val accepted = if (ready != null && rawId != null && providerId != null) {
+                val repo = modelCatalogs
+                if (repo == null) {
+                    false
+                } else {
+                    try {
+                        val variant = targetEffort?.takeIf { it.isNotBlank() } ?: "default"
+                        repo.switchOpenCodeModel(machineId, ready.sessionId, rawId, providerId, variant)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+            if (!accepted) {
+                val noSession = session is OpenCodeSession.None
+                val failure = if (noSession) ModelSwitchFailure.NoSession else ModelSwitchFailure.Refused
+                val notice = if (noSession) AgentNotice.OpenCodeNeedsMessage else AgentNotice.Refused
+                interaction.update {
+                    if (it.modelPhase == pending) {
+                        it.copy(
+                            modelPhase = ModelSwitchPhase.Failed(targetLabel, failure),
+                            modelEffort = previous.modelEffort,
+                            refusal = notice,
+                            modelBaseline = null,
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+            interaction.update {
+                if (it.modelPhase == pending) {
+                    it.copy(
+                        chosenModel = if (targetId.isBlank()) {
+                            it.chosenModel
+                        } else {
+                            DetectedModel(targetId, targetLabel, targetEffort)
+                        },
+                        detectedModel = null,
+                    )
+                } else {
+                    it
+                }
+            }
+            if (interaction.value.modelPhase == pending) scheduleModelTimeout(pending)
+        }
+    }
+
+    /**
+     * Resolves the current OpenCode session through the transcript seam (SPEC §2.5). It always opens a fresh reader and
+     * refreshes it once, never touching the Chat loop's reader; placeholder titles and waiting-for-session statuses mean
+     * OpenCode has no session yet, while every read failure is a refusal.
+     */
+    private suspend fun resolveOpenCodeSession(terminal: io.github.werlang.whistl.domain.Terminal?): OpenCodeSession {
+        if (terminal == null) return OpenCodeSession.Failed
+        if (OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)) return OpenCodeSession.None
+        val service = chat ?: return OpenCodeSession.Failed
+        val reader = service.open(machineId, terminal) ?: return OpenCodeSession.Failed
+        val read = try {
+            withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.refresh() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return OpenCodeSession.Failed
+        } ?: return OpenCodeSession.Failed
+        return when (read.status) {
+            ChatReadStatus.WaitingMetadata, ChatReadStatus.WaitingTranscript -> OpenCodeSession.None
+            ChatReadStatus.WaitingDatabase, ChatReadStatus.ReadError -> OpenCodeSession.Failed
+            ChatReadStatus.Ready -> {
+                val sessionId = read.sessionId ?: return OpenCodeSession.Failed
+                if (OpenCodeTranscriptCommand.isValidSessionId(sessionId)) {
+                    OpenCodeSession.Ready(sessionId)
+                } else {
+                    OpenCodeSession.Failed
+                }
+            }
+        }
+    }
+
+    /** Whether a confirmed model is the same target the follow-up was sent for. */
+    private fun matchesConfirmedTarget(own: Interaction, detected: DetectedModel, targetId: String): Boolean {
+        if (targetId.isBlank()) return false
+        val catalog = own.modelCatalog
+        return if (catalog != null) {
+            TerminalModelParser.matchesTarget(detected, targetId, catalog)
+        } else {
+            detected.id.equals(targetId, ignoreCase = true)
+        }
+    }
+
+    /** The raw provider model id for OpenCode, preserving slashes inside it. */
+    private fun ModelOption.openCodeRawId(): String? {
+        val providerId = provider?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = providerModelId?.takeIf { it.isNotBlank() } ?: id.removePrefix("$providerId/") // i18n-ok: model id prefix separator, not visible
+        return raw.takeIf { it.isNotBlank() }
+    }
+
+    /** The unique OpenCode catalog row currently shown, or `null` when the footer was ambiguous or unknown. */
+    private fun resolveOpenCodeOption(own: Interaction, catalog: ModelCatalog): ModelOption? {
+        if (own.detectedModel?.ambiguous == true) return null
+        val id = committedModelIdOf(own) ?: return null
+        val option = catalog.optionFor(id) ?: return null
+        return option.takeIf { it.openCodeRawId() != null && !it.provider?.id.isNullOrBlank() }
+    }
+
+    private sealed interface OpenCodeSession {
+        data class Ready(val sessionId: String) : OpenCodeSession
+
+        /** No session exists yet: placeholder title, WaitingMetadata or WaitingTranscript. */
+        data object None : OpenCodeSession
+
+        /** The session could not be read or resolved (failure, timeout, exception or missing service). */
+        data object Failed : OpenCodeSession
     }
 
     /** Queries the live harness catalog over `machine.exec` (respecting the repository's cache/retry window). */
@@ -1721,6 +1968,11 @@ class AgentViewModel(
                             modelCatalog = merged,
                             modelCatalogState = ModelCatalogState.Ready,
                             detectedModel = detected,
+                            modelEffort = if (own.modelPhase is ModelSwitchPhase.Pending) {
+                                own.modelEffort
+                            } else {
+                                detected?.effort ?: own.modelEffort
+                            },
                         )
                         if (nextWithCatalog.modelPickerOpen && !nextWithCatalog.effortDragging) {
                             val targetId = nextWithCatalog.stagedModel?.id ?: committedModelIdOf(nextWithCatalog)
@@ -1758,13 +2010,16 @@ class AgentViewModel(
         else -> (own.detectedModel ?: own.chosenModel ?: (phase as? ModelSwitchPhase.Confirmed)?.detected)?.id
     }
 
-    private fun currentEffortOf(own: Interaction, catalog: ModelCatalog, modelId: String?): String? {
-        val explicit = (own.modelPhase as? ModelSwitchPhase.Pending)?.targetEffort
-            ?: own.modelEffort
+    /** The effort really observed in the footer or successfully sent, without assuming a model default. */
+    private fun observedEffortOf(own: Interaction): String? =
+        (own.modelPhase as? ModelSwitchPhase.Pending)?.targetEffort
             ?: own.detectedModel?.effort
+            ?: own.modelEffort
             ?: own.chosenModel?.effort
             ?: (own.modelPhase as? ModelSwitchPhase.Confirmed)?.detected?.effort
-        if (explicit != null) return explicit
+
+    private fun currentEffortOf(own: Interaction, catalog: ModelCatalog, modelId: String?): String? {
+        observedEffortOf(own)?.let { return it }
         val option = modelId?.let(catalog::optionFor)
         return option?.defaultEffort ?: defaultEffort(catalog)
     }
@@ -1917,6 +2172,7 @@ class AgentViewModel(
                         modelPhase = ModelSwitchPhase.Confirmed(detected),
                         detectedModel = detected,
                         chosenModel = detected,
+                        modelEffort = detected.effort ?: next.modelEffort,
                     )
                 } else {
                     next
@@ -1926,6 +2182,7 @@ class AgentViewModel(
             else -> next.copy(
                 detectedModel = detected,
                 chosenModel = if (phase is ModelSwitchPhase.SentUnverified) detected else next.chosenModel,
+                modelEffort = detected.effort ?: next.modelEffort,
             )
         }
     }

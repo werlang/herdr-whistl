@@ -1245,6 +1245,7 @@ private fun noticeText(notice: AgentNotice): String = when (notice) {
     AgentNotice.HoldToSendKeys -> stringResource(R.string.agent_notice_hold_to_send_keys)
     AgentNotice.Blocked -> stringResource(R.string.agent_notice_blocked)
     AgentNotice.Refused -> stringResource(R.string.agent_notice_refused)
+    AgentNotice.OpenCodeNeedsMessage -> stringResource(R.string.agent_notice_opencode_needs_message)
 }
 
 /**

@@ -77,6 +77,18 @@ class ModelSwitcherTest {
             ),
         )
 
+    private fun discoveredOpenCode(): ModelCatalog = ModelSwitcher.catalogFor(terminal(argv = listOf("opencode")))!!
+        .withDiscovered(
+            ModelCatalogDiscovery.parseOpenCodeModelsResponse(
+                """{"data":[""" +
+                    """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode-go","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"},{"id":"max"}]},""" +
+                    """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"}]},""" +
+                    """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"deepseek","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"}]}""" +
+                    """]}""",
+                """{"data":[{"id":"opencode-go","name":"OpenCode Go"},{"id":"opencode","name":"OpenCode"},{"id":"deepseek","name":"DeepSeek"}]}""",
+            ),
+        )
+
     @Test
     fun noHarnessStartsWithInventedCuratedModels() {
         ModelSwitcher.catalogs.forEach { catalog ->
@@ -304,6 +316,46 @@ class ModelSwitcherTest {
         assertNull(TerminalModelParser.detect(frame("Build finished in 4.2 seconds"), claude))
         assertNull(TerminalModelParser.detect(frame("No model selected"), claude))
         assertNull(TerminalModelParser.detect(frame(""), claude))
+    }
+
+    @Test
+    fun openCodeFooterResolvesSharedLabelsByProviderLabelLongestFirst() {
+        val catalog = discoveredOpenCode()
+        val withLongest = TerminalModelParser.detect(
+            frame("Build · DeepSeek V4.1 Flash OpenCode Go · max"),
+            catalog,
+        )!!
+        assertEquals("opencode-go/deepseek/deepseek-v4.1-flash", withLongest.id)
+        assertEquals("max", withLongest.effort)
+        assertFalse(withLongest.ambiguous)
+
+        val withPlain = TerminalModelParser.detect(
+            frame("Build · DeepSeek V4.1 Flash OpenCode · high"),
+            catalog,
+        )!!
+        assertEquals("opencode/deepseek/deepseek-v4.1-flash", withPlain.id)
+        assertEquals("high", withPlain.effort)
+        assertFalse(withPlain.ambiguous)
+
+        val withoutEffort = TerminalModelParser.detect(
+            frame("Build · DeepSeek V4.1 Flash OpenCode Go"),
+            catalog,
+        )!!
+        assertEquals("opencode-go/deepseek/deepseek-v4.1-flash", withoutEffort.id)
+        assertEquals("default", withoutEffort.effort)
+
+        val ambiguous = TerminalModelParser.detect(
+            frame("Build · DeepSeek V4.1 Flash · high"),
+            catalog,
+        )!!
+        assertTrue(ambiguous.ambiguous)
+        assertFalse(
+            TerminalModelParser.matchesTarget(
+                ambiguous,
+                "opencode-go/deepseek/deepseek-v4.1-flash",
+                catalog,
+            ),
+        )
     }
 
     @Test

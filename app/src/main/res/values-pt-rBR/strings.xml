@@ -67,6 +67,7 @@
     <string name="agent_notice_finished_a11y">Este programa terminou. Ele é somente leitura.</string>
     <string name="agent_notice_blocked">O programa recusou o texto. Tente de novo.</string>
     <string name="agent_notice_refused">A máquina não aceitou. Tente de novo.</string>
+    <string name="agent_notice_opencode_needs_message">O OpenCode precisa de uma primeira mensagem antes de trocar o modelo aqui.</string>
 
     <!-- Agent chat (SPEC §2.5). Terminal é a superfície padrão; o transcript é normalizado, nunca lido da tela. -->
     <string name="agent_view_terminal">Terminal</string>

@@ -138,6 +138,13 @@ internal object OpenCodeTranscriptCommand {
     private const val MAX_TEXT_ARGUMENT: Int = 4096
 
     /**
+     * Whether [sessionId] has the exact `ses_…` shape OpenCode uses, before it is placed in an API path.
+     *
+     * @param sessionId the session id reported by the transcript reader.
+     */
+    fun isValidSessionId(sessionId: String): Boolean = SESSION_ID.matches(sessionId)
+
+    /**
      * Builds the argv for one poll.
      *
      * @param script the fixed Python body, read from [ASSET_PATH] by the app.

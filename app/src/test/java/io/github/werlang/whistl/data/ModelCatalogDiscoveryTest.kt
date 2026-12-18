@@ -19,8 +19,8 @@ import org.junit.Test
 
 /**
  * Live model catalog discovery for all four harnesses (Claude stream-json, OpenCode `/api/model` + `/api/provider`,
- * Codex app-server `model/list`, Antigravity `agy models`), plus cache TTLs, Codex 5 s retry, last-good retention,
- * and honest unavailable degradation (SPEC §2.5).
+ * Codex app-server `model/list`, Antigravity `agy models`), OpenCode's cold-server empty retry, cache TTLs with a 5 s
+ * retry while no catalog exists, last-good retention, and honest unavailable degradation (SPEC §2.5).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ModelCatalogDiscoveryTest {
@@ -267,5 +267,139 @@ class ModelCatalogDiscoveryTest {
         assertEquals(ModelCatalogResult.Unavailable, repo.discover("m1", "gemini"))
         val execsAfter = h.core.requests.count { it["method"].toString().contains("machine.exec") }
         assertEquals(execsBefore, execsAfter)
+    }
+
+    @Test
+    fun openCodeColdServerEmptyCatalogRetriesTwiceInOneDiscoverCall() = runTest {
+        val h = RepoStack(this)
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        var modelCalls = 0
+        h.core.execHandler = { argv ->
+            when (argv) {
+                ModelCatalogDiscovery.OPENCODE_MODELS_ARGV -> {
+                    modelCalls++
+                    if (modelCalls < 3) {
+                        FakeCoreDoc.ExecReply(stdout = """{"data":[]}""")
+                    } else {
+                        FakeCoreDoc.ExecReply(
+                            stdout = """{"data":[{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode-go","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"high"}]}]}""",
+                        )
+                    }
+                }
+
+                ModelCatalogDiscovery.OPENCODE_PROVIDERS_ARGV -> FakeCoreDoc.ExecReply(
+                    stdout = """{"data":[{"id":"opencode-go","name":"OpenCode Go"}]}""",
+                )
+
+                else -> null
+            }
+        }
+        h.addMachine()
+        runCurrent()
+
+        val repo = MachineModelCatalogRepository(h.machines, FakeClock())
+        val result = repo.discover("m1", "opencode") as ModelCatalogResult.Ready
+        assertEquals(3, modelCalls)
+        assertEquals(listOf("opencode-go/deepseek/deepseek-v4.1-flash"), result.catalog.models.map { it.id })
+        assertEquals("deepseek/deepseek-v4.1-flash", result.catalog.models.single().providerModelId)
+        assertEquals("OpenCode Go", result.catalog.models.single().provider?.label)
+    }
+
+    @Test
+    fun openCodeAlwaysEmptyCatalogIsUnavailableAfterThreeAttempts() = runTest {
+        val h = RepoStack(this)
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        var modelCalls = 0
+        h.core.execHandler = { argv ->
+            when (argv) {
+                ModelCatalogDiscovery.OPENCODE_MODELS_ARGV -> {
+                    modelCalls++
+                    FakeCoreDoc.ExecReply(stdout = """{"data":[]}""")
+                }
+
+                ModelCatalogDiscovery.OPENCODE_PROVIDERS_ARGV -> FakeCoreDoc.ExecReply(
+                    stdout = """{"data":[]}""",
+                )
+
+                else -> null
+            }
+        }
+        h.addMachine()
+        runCurrent()
+
+        val repo = MachineModelCatalogRepository(h.machines, FakeClock())
+        assertEquals(ModelCatalogResult.Unavailable, repo.discover("m1", "opencode"))
+        assertEquals(3, modelCalls)
+        assertNull(repo.cached("m1", "opencode"))
+    }
+
+    @Test
+    fun everyHarnessRetriesEveryFiveSecondsUntilReadyThenEverySixtySeconds() = runTest {
+        val h = RepoStack(this)
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        val calls = mutableMapOf<String, Int>()
+        val ready = mutableSetOf<String>()
+        h.core.execHandler = { argv ->
+            when (argv) {
+                ModelCatalogDiscovery.CLAUDE_ARGV -> {
+                    calls["claude-code"] = (calls["claude-code"] ?: 0) + 1
+                    if ("claude-code" in ready) {
+                        FakeCoreDoc.ExecReply(
+                            stdout = """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[{"value":"sonnet","displayName":"Claude Sonnet","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}}}""",
+                        )
+                    } else {
+                        FakeCoreDoc.ExecReply(code = 1)
+                    }
+                }
+
+                ModelCatalogDiscovery.ANTIGRAVITY_ARGV -> {
+                    calls["antigravity"] = (calls["antigravity"] ?: 0) + 1
+                    if ("antigravity" in ready) {
+                        FakeCoreDoc.ExecReply(stdout = "ID\tNAME\ngemini-4-neon-high\tGemini 4 Neon (High)\n")
+                    } else {
+                        FakeCoreDoc.ExecReply(code = 1)
+                    }
+                }
+
+                ModelCatalogDiscovery.OPENCODE_MODELS_ARGV -> {
+                    calls["opencode"] = (calls["opencode"] ?: 0) + 1
+                    if ("opencode" in ready) {
+                        FakeCoreDoc.ExecReply(
+                            stdout = """{"data":[{"modelID":"glm/glm-5","providerID":"opencode-go","name":"GLM 5","type":"chat","variants":[{"id":"high"}]}]}""",
+                        )
+                    } else {
+                        FakeCoreDoc.ExecReply(code = 1)
+                    }
+                }
+
+                ModelCatalogDiscovery.OPENCODE_PROVIDERS_ARGV -> FakeCoreDoc.ExecReply(
+                    stdout = """{"data":[{"id":"opencode-go","name":"OpenCode Go"}]}""",
+                )
+
+                else -> null
+            }
+        }
+        h.addMachine()
+        runCurrent()
+
+        val clock = FakeClock(1_000L)
+        val repo = MachineModelCatalogRepository(h.machines, clock)
+        for (harness in listOf("claude-code", "antigravity", "opencode")) {
+            assertEquals(ModelCatalogResult.Unavailable, repo.discover("m1", harness))
+            assertEquals(1, calls[harness])
+            clock.now += 4_000L
+            assertEquals(ModelCatalogResult.Unavailable, repo.discover("m1", harness))
+            assertEquals(1, calls[harness])
+            clock.now += 2_000L
+            ready += harness
+            assertTrue(repo.discover("m1", harness) is ModelCatalogResult.Ready)
+            assertEquals(2, calls[harness])
+            clock.now += 59_000L
+            assertTrue(repo.discover("m1", harness) is ModelCatalogResult.Ready)
+            assertEquals(2, calls[harness])
+            clock.now += 2_000L
+            assertTrue(repo.discover("m1", harness) is ModelCatalogResult.Ready)
+            assertEquals(3, calls[harness])
+        }
     }
 }
