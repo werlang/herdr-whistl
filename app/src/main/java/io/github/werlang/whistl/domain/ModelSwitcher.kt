@@ -648,12 +648,13 @@ object TerminalModelParser {
             }
             if (containsToken(text, option.label) || containsToken(text, family.id)) {
                 val effort = option.efforts.firstOrNull { containsToken(text, it) }
-                val variant = family.variants.firstOrNull { it.effort == effort }
-                    ?: family.variants.firstOrNull { it.effort == ModelCatalog.DEFAULT_EFFORT }
-                    ?: family.variants.firstOrNull()
-                if (variant != null) {
-                    return DetectedModel(variant.id, option.label, variant.effort)
+                if (effort != null) {
+                    val variant = family.variants.firstOrNull { it.effort == effort }
+                    if (variant != null) return DetectedModel(variant.id, option.label, variant.effort)
+                    return DetectedModel(option.id, option.label, effort)
                 }
+                // A family-only line reports no effort; an effort-less footer can confirm any variant of the family.
+                return DetectedModel(option.id, option.label, null)
             }
         }
         val ordered = catalog.models.sortedByDescending { opt ->

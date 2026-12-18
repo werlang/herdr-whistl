@@ -421,11 +421,19 @@ and the label **New agent**.
    the model list instead of guessing. A second tap while a switch is pending sends nothing. For every harness, a
    pending switch with a target effort is confirmed only when the footer reports the same effort (or reports none;
    OpenCode without an effort reads as `default`); a mismatch stays pending and settles as unverified after six seconds.
-   Codex's `extra high` footer reads as `xhigh`. For Claude Code, applying a staged model together with an effort sends
+   When that timeout settles, the latest frame is re-read once with the phase no longer pending, so a footer that still
+   reports the old effort replaces the remembered one; with no readable footer the chosen effort stays. A family-only
+   line (Antigravity's "Switched to Gemini 4 Neon") reports no effort, confirms any variant of that family while pending
+   and keeps the target variant/effort instead of inventing one, and never overwrites a remembered effort.
+   Codex's `extra high` footer reads as `xhigh`. A custom model id only remembers an effort when the sent variant id
+   itself carries one; the next footer sets it otherwise. For Claude Code, applying a staged model together with an
+   effort sends
    `/model <id>` followed shortly by `/effort <level>`; the follow-up is sent only if the switch is still current for
    the same foreground program. If the follow-up effort command is refused — whether the footer has already confirmed
    the model or not — the model stays as sent, any unapplied effort is dropped (an effort the footer itself reported
-   stays), the matching notice is shown, and state belonging to a newer switch or another terminal is left untouched.
+   stays), the matching notice is shown, and a model footer that already arrived is re-evaluated so it can confirm with
+   its reported effort while the refusal notice stays visible; state belonging to a newer switch or another terminal
+   is left untouched.
    The OpenCode POST is likewise sent only if the switch is still current for the same foreground program. A custom
    id is trimmed and refused when blank, over 128 characters or containing whitespace or an ISO control character. A
    native picker closes the popover, returns Chat to Terminal so the picker is visible, and flashes the opened command.

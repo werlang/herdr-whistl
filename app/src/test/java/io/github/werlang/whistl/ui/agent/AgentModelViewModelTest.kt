@@ -1518,4 +1518,166 @@ class AgentModelViewModelTest {
         assertTrue(h.openCodeSwitchCalls().isEmpty())
         assertTrue(h.sentTexts().isEmpty())
     }
+
+    @Test
+    fun timeoutReReadsTheLatestFrameAndRestoresTheObservedEffort() = runTest {
+        val (h, vm, _) = openClaude()
+        assertEquals("high", vm.state.value.model.detected?.effort)
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/effort max"), h.sentTexts())
+
+        // The harness keeps high; the footer is redrawn while pending, then the screen stays idle.
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HClaude Sonnet · high · 12% context left\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+
+        advanceTimeBy(ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS + 100)
+        runCurrent()
+        assertEquals(ModelSwitchPhase.SentUnverified, vm.state.value.model.phase)
+        assertEquals("high", vm.state.value.model.effort)
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/effort max", "/effort max"), h.sentTexts())
+    }
+
+    @Test
+    fun antigravityFamilyOnlyFooterKeepsTargetVariantAndDoesNotInventEffort() = runTest {
+        val terminal = terminalJson(
+            "t1",
+            foreground = foregroundJson(pid = 51, name = "agy", argv = listOf("agy")),
+        )
+        val h = RepoStack(this)
+        h.core.terminals += terminal
+        h.core.screens["t1"] = "gemini-4-neon-low · ready"
+        h.core.execHandler = { argv ->
+            if (argv == ModelCatalogDiscovery.ANTIGRAVITY_ARGV) {
+                FakeCoreDoc.ExecReply(
+                    stdout = "ID\tNAME\n" +
+                        "gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+                        "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n" +
+                        "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+                )
+            } else {
+                null
+            }
+        }
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, listOf(terminal))) }
+        h.addMachine()
+        runCurrent()
+        val vm = AgentViewModel(
+            h.terminals,
+            h.agents,
+            h.machines,
+            DefaultSettingsRepository(InMemorySettingsStore()),
+            "m1",
+            "t1",
+            FakePins(),
+            modelCatalogs = MachineModelCatalogRepository(h.machines, fixedClock),
+        )
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model gemini-4-neon-high"), h.sentTexts())
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[Hworking\r\nSwitched to Gemini 4 Neon\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        val phase = vm.state.value.model.phase
+        assertTrue("phase was $phase", phase is ModelSwitchPhase.Confirmed)
+        val confirmed = phase as ModelSwitchPhase.Confirmed
+        assertEquals("gemini-4-neon-high", confirmed.detected.id)
+        assertEquals("high", confirmed.detected.effort)
+        assertEquals("high", vm.state.value.model.effort)
+
+        // A later family-only line reports no effort and must not replace the remembered one.
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HGemini 4 Neon · ready\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals("high", vm.state.value.model.effort)
+    }
+
+    @Test
+    fun customIdDoesNotRememberAnEffortThatWasNotSent() = runTest {
+        val (h, vm, _) = openClaude()
+        assertEquals("high", vm.state.value.model.effort)
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onToggleCustomModel()
+        vm.onCustomModelChange(" company/custom-v2 ")
+        runCurrent()
+        vm.onSubmitCustomModel()
+        runCurrent()
+
+        assertEquals(listOf("/model company/custom-v2"), h.sentTexts())
+        val pending = vm.state.value.model.phase as ModelSwitchPhase.Pending
+        assertEquals("company/custom-v2", pending.targetId)
+        assertNull(pending.targetEffort)
+        assertNull(vm.state.value.model.effort)
+    }
+
+    @Test
+    fun refusedClaudeFollowUpRechecksAnArrivedModelFooterAndKeepsItsEffort() = runTest {
+        val (h, vm, _) = openClaude()
+        h.connector.commandReply = { request ->
+            val reply = h.core.handle(request)
+            if (request.method() == "terminal.send") {
+                val text = request.params().getValue("text").jsonPrimitive.content
+                if (text == "/model opus") {
+                    h.core.terminals[0] = terminalJson(
+                        "t1",
+                        status = "blocked",
+                        foreground = foregroundJson(pid = 42, name = "claude", argv = listOf("claude")),
+                    )
+                }
+            }
+            reply
+        }
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opus")
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model opus"), h.sentTexts())
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HClaude Opus · high\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("/model opus", "/effort max"), h.sentTexts())
+        val phase = vm.state.value.model.phase
+        assertTrue("phase was $phase", phase is ModelSwitchPhase.Confirmed)
+        val confirmed = phase as ModelSwitchPhase.Confirmed
+        assertEquals("opus", confirmed.detected.id)
+        assertEquals("high", confirmed.detected.effort)
+        assertEquals("high", vm.state.value.model.effort)
+        assertEquals(ModelFlash.ModelSet("Claude Opus"), vm.state.value.model.flash)
+        assertEquals(AgentNotice.Blocked, vm.state.value.notice)
+    }
 }

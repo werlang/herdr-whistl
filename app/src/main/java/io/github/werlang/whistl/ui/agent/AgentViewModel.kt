@@ -1624,7 +1624,7 @@ class AgentViewModel(
             command = command,
             targetId = variant,
             targetLabel = option?.label ?: variant,
-            targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
+            targetEffort = catalog.effortFor(variant),
             kind = ModelSwitchKind.Model,
             replaceEffort = true,
         )
@@ -1721,36 +1721,48 @@ class AgentViewModel(
                         }
                         val notice = followUpNotice
                         val settledPending = if (notice != null) pending.copy(targetEffort = null) else pending
+                        var handledNotice = false
                         interaction.update { current ->
                             if (generation != modelSwitchGeneration || modelFingerprint != fingerprint) {
                                 return@update current
                             }
                             when {
-                                current.modelPhase == pending -> current.copy(
-                                    modelPhase = settledPending,
-                                    // An effort switch with no known current model must not replace the remembered
-                                    // choice with an empty label. A refused follow-up effort is not remembered.
-                                    chosenModel = if (targetId.isBlank()) {
-                                        current.chosenModel
-                                    } else {
-                                        DetectedModel(targetId, targetLabel, if (notice != null) null else targetEffort)
-                                    },
-                                    detectedModel = null,
-                                    modelEffort = if (notice != null) null else current.modelEffort,
-                                    refusal = notice ?: current.refusal,
-                                )
+                                current.modelPhase == pending -> {
+                                    if (notice != null) handledNotice = true
+                                    current.copy(
+                                        modelPhase = settledPending,
+                                        // An effort switch with no known current model must not replace the remembered
+                                        // choice with an empty label. A refused follow-up effort is not remembered.
+                                        chosenModel = if (targetId.isBlank()) {
+                                            current.chosenModel
+                                        } else {
+                                            DetectedModel(targetId, targetLabel, if (notice != null) null else targetEffort)
+                                        },
+                                        detectedModel = null,
+                                        modelEffort = if (notice != null) null else current.modelEffort,
+                                        modelBaseline = if (notice != null) null else current.modelBaseline,
+                                        refusal = notice ?: current.refusal,
+                                    )
+                                }
 
                                 notice != null && current.modelPhase is ModelSwitchPhase.Confirmed &&
-                                    matchesConfirmedTarget(current, current.modelPhase.detected, targetId) ->
+                                    matchesConfirmedTarget(current, current.modelPhase.detected, targetId) -> {
+                                    handledNotice = true
                                     current.copy(
                                         // The footer confirmed the model before the refused follow-up: show the notice
                                         // and keep only an effort the footer itself reported.
                                         modelEffort = current.modelPhase.detected.effort ?: current.detectedModel?.effort,
                                         refusal = notice,
                                     )
+                                }
 
                                 else -> current
                             }
+                        }
+                        if (notice != null && handledNotice && isCurrentSwitch(generation, fingerprint)) {
+                            // Re-evaluate a footer that already arrived now that the refused effort is no longer
+                            // the pending target; the refusal notice stays in state.
+                            handle.value?.screen?.value?.let { observeModel(it) }
                         }
                         if (interaction.value.modelPhase == settledPending) scheduleModelTimeout(settledPending)
                     }
@@ -2050,12 +2062,17 @@ class AgentViewModel(
         modelTimeoutJob?.cancel()
         modelTimeoutJob = viewModelScope.launch {
             delay(ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS)
+            var settled = false
             interaction.update {
                 if (it.modelPhase == pending) {
+                    settled = true
                     it.copy(modelPhase = ModelSwitchPhase.SentUnverified, modelBaseline = null)
                 } else {
                     it
                 }
+            }
+            if (settled) {
+                handle.value?.screen?.value?.let { observeModel(it) }
             }
         }
     }
@@ -2184,11 +2201,21 @@ class AgentViewModel(
         return when (phase) {
             is ModelSwitchPhase.Pending -> {
                 if (TerminalModelParser.matchesTarget(detected, phase, activeCatalog)) {
+                    // A family-only footer carries no variant or effort; keep the pending target's variant and
+                    // effort rather than letting a missing value replace them.
+                    val confirmed = if (phase.targetId.isNotBlank() &&
+                        !detected.id.equals(phase.targetId, ignoreCase = true) &&
+                        detected.effort == null && phase.targetEffort != null
+                    ) {
+                        detected.copy(id = phase.targetId, effort = phase.targetEffort)
+                    } else {
+                        detected
+                    }
                     next.copy(
-                        modelPhase = ModelSwitchPhase.Confirmed(detected),
-                        detectedModel = detected,
-                        chosenModel = detected,
-                        modelEffort = detected.effort ?: next.modelEffort,
+                        modelPhase = ModelSwitchPhase.Confirmed(confirmed),
+                        detectedModel = confirmed,
+                        chosenModel = confirmed,
+                        modelEffort = confirmed.effort ?: next.modelEffort,
                     )
                 } else {
                     next

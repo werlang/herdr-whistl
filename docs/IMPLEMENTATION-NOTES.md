@@ -52,8 +52,13 @@ The popover follows the desktop `agent-chat` mod's two-screen structure (`model-
   timeout is scheduled only when it is still pending. `AgentViewModel` keeps the same pending, double-tap,
   footer-confirmation and 6 s settle states.
 - **Footer confirmation:** for every harness a pending target effort only confirms when the footer reports no effort or
-  the same effort; a mismatch stays pending and settles after 6 s. OpenCode's footer without an effort reads as
-  `default`, and Codex's `extra high` reads as `xhigh`.
+  the same effort; a mismatch stays pending and settles after 6 s. Settling re-reads the latest frame once outside
+  Pending, so an old footer replaces the remembered effort (and one with no readable footer leaves the choice alone).
+  OpenCode's footer without an effort reads as `default`, and Codex's `extra high` reads as `xhigh`. An Antigravity
+  family-only line reports no effort, confirms the pending target and keeps that target's variant and effort; it never
+  invents `medium` and never overwrites a remembered effort. A custom model id only carries a target effort when its
+  sent variant id encodes one. A refused Claude follow-up re-evaluates the latest frame after dropping the target
+  effort, so an arrived model footer confirms and keeps its reported effort with the refusal notice still shown.
 - **Observed effort:** a footer effort replaces `modelEffort` while no switch is pending (OpenCode's footer without an
   effort means `default`; other harnesses keep the remembered value). Releasing on an effort only skips sending when it
   matches an effort really observed or successfully sent, and opening the picker never stores an assumed default. Applying
