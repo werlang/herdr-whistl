@@ -290,6 +290,14 @@ class ModelSwitcherTest {
     }
 
     @Test
+    fun parserReadsCodexExtraHighAsXhigh() {
+        val codex = discoveredCodex()
+        val detected = TerminalModelParser.detect(frame("GPT-5.4 · extra high"), codex)!!
+        assertEquals("gpt-5.4", detected.id)
+        assertEquals("xhigh", detected.effort)
+    }
+
+    @Test
     fun parserReadsFootersAndKeepsTheLastTwelveNonEmptyLines() {
         val claude = discoveredClaude()
         val footer = frame(

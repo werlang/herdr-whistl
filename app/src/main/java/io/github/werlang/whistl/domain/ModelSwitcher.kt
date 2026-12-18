@@ -13,7 +13,8 @@ import io.github.werlang.whistl.core.chat.TerminalHarness
  * @property efforts the effort levels this model supports, ordered low to high, as reported by the harness.
  * @property defaultEffort the harness's default effort for this model, when reported.
  * @property resolvedId the concrete model id an alias (such as Claude's `sonnet`) resolves to, when reported.
- * @property providerModelId the raw provider-side model id without the provider prefix, when reported.
+ * @property providerModelId the raw provider-side model id exactly as the harness reported it, even when it starts
+ *   with the provider id, when reported.
  */
 data class ModelOption(
     val id: String,
@@ -255,6 +256,8 @@ sealed interface ModelSwitchPhase {
      * @property command the exact command that was sent.
      * @property startedAtMs when the command was sent, on the view model's clock.
      * @property kind what the command is expected to change.
+     * @property accepted whether the harness accepted the command. OpenCode starts false until its API call exits 0;
+     *   a footer cannot confirm the switch before that.
      */
     data class Pending(
         val targetId: String,
@@ -263,6 +266,7 @@ sealed interface ModelSwitchPhase {
         val command: String,
         val startedAtMs: Long,
         val kind: ModelSwitchKind = ModelSwitchKind.Model,
+        val accepted: Boolean = true,
     ) : ModelSwitchPhase
 
     /**
@@ -586,20 +590,27 @@ object TerminalModelParser {
         detected.id.equals(targetId, ignoreCase = true)
 
     /**
-     * Whether [detected] confirms [pending]. An effort-only switch has no model id to compare, so any detected
-     * model confirms that the underlying model stayed in place.
+     * Whether [detected] confirms [pending]. An effort-only switch with no model id only requires the underlying model
+     * to stay in place. A switch that has a target effort can only be confirmed when the footer reports no effort or
+     * reports the same effort; an unaccepted switch (OpenCode before its API accepts) is never confirmed.
      *
      * @param detected what the terminal footer shows.
      * @param pending the switch that is waiting.
      * @param catalog the terminal's harness catalog.
      */
-    fun matchesTarget(detected: DetectedModel, pending: ModelSwitchPhase.Pending, catalog: ModelCatalog): Boolean =
-        when {
-            pending.kind == ModelSwitchKind.Effort -> pending.targetId.isEmpty() ||
+    fun matchesTarget(detected: DetectedModel, pending: ModelSwitchPhase.Pending, catalog: ModelCatalog): Boolean {
+        if (!pending.accepted) return false
+        val modelMatches = when (pending.kind) {
+            ModelSwitchKind.Effort -> pending.targetId.isEmpty() ||
                 matchesTarget(detected, pending.targetId, catalog)
 
             else -> matchesTarget(detected, pending.targetId, catalog)
         }
+        if (!modelMatches) return false
+        val targetEffort = pending.targetEffort ?: return true
+        val observedEffort = detected.effort ?: return true
+        return observedEffort.equals(targetEffort, ignoreCase = true)
+    }
 
     /**
      * The known model named by a confirmation candidate. A known token is preferred; an unknown candidate is
@@ -700,12 +711,20 @@ object TerminalModelParser {
         ambiguous: Boolean = false,
     ): DetectedModel {
         val variantEffort = catalog.effortFor(option.id)
-        val footerEffort = variantEffort ?: option.efforts.firstOrNull { level ->
-            !level.equals("default", ignoreCase = true) && containsToken(text, level)
+        val extraHigh = catalog.id == "codex" && EXTRA_HIGH.containsMatchIn(text)
+        val footerEffort = variantEffort ?: if (extraHigh) {
+            "xhigh".takeIf { option.efforts.any { level -> level.equals("xhigh", ignoreCase = true) } }
+        } else {
+            option.efforts.firstOrNull { level ->
+                !level.equals("default", ignoreCase = true) && containsToken(text, level)
+            }
         }
         val effort = footerEffort ?: if (catalog.id == "opencode") "default" else null
         return DetectedModel(option.id, option.label, effort, ambiguous)
     }
+
+    /** Codex prints `extra high` for its xhigh effort in the footer. */
+    private val EXTRA_HIGH: Regex = Regex("(?i)(?<![A-Za-z0-9_.-])extra[\\s-]+high(?![A-Za-z0-9_.-])")
 
     /** The line with one already-matched model name blanked, so a provider name inside the model label is not counted. */
     private fun maskToken(text: String, token: String): String =

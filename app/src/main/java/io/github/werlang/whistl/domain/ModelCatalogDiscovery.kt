@@ -150,17 +150,10 @@ read_reply 2
             val rawModelId = (obj.string("modelID") ?: obj.string("id"))?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
             val providerId = obj.string("providerID")?.trim()?.takeIf { it.isNotEmpty() }
-            val providerPrefix = providerId?.let { "$it/" }
-            val providerModelId = if (providerPrefix != null && rawModelId.startsWith(providerPrefix)) {
-                rawModelId.removePrefix(providerPrefix)
-            } else {
-                rawModelId
-            }
-            val fullId = if (providerId != null && !rawModelId.startsWith("$providerId/")) {
-                "$providerId/$rawModelId"
-            } else {
-                rawModelId
-            }
+            // Keep the harness's raw model id untouched even when it starts with the provider id; prefixing the
+            // catalog id unconditionally keeps two rows such as `auto` and `openrouter/auto` distinct.
+            val providerModelId = rawModelId
+            val fullId = if (providerId != null) "$providerId/$rawModelId" else rawModelId
             val label = obj.string("name")?.trim()?.takeIf { it.isNotEmpty() } ?: prettyModel(rawModelId)
             val provider = providerId?.let { id -> ModelProvider(id, providers[id] ?: id) }
             val variantIds = (obj["variants"] as? JsonArray)
@@ -186,7 +179,7 @@ read_reply 2
                 provider = provider,
                 efforts = efforts,
                 defaultEffort = if (efforts.isNotEmpty()) "default" else null,
-                providerModelId = providerId?.let { providerModelId },
+                providerModelId = providerModelId,
             )
         }
         return DiscoveredModelCatalog(models = parsed)

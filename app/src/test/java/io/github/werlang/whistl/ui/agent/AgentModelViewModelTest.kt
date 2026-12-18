@@ -8,6 +8,7 @@ import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.data.ConnectionState
 import io.github.werlang.whistl.data.DefaultSettingsRepository
 import io.github.werlang.whistl.data.MachineModelCatalogRepository
+import io.github.werlang.whistl.data.ModelCatalogRepository
 import io.github.werlang.whistl.domain.Clock
 import io.github.werlang.whistl.domain.ModelCatalogDiscovery
 import io.github.werlang.whistl.domain.ModelControl
@@ -27,6 +28,7 @@ import io.github.werlang.whistl.support.eventsSnapshot
 import io.github.werlang.whistl.support.foregroundJson
 import io.github.werlang.whistl.support.snapshotPipe
 import io.github.werlang.whistl.support.terminalJson
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -91,11 +93,13 @@ class AgentModelViewModelTest {
             """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode-go","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"},{"id":"max"}]},""" +
             """{"modelID":"deepseek/deepseek-v4.1-flash","providerID":"opencode","name":"DeepSeek V4.1 Flash","type":"chat","variants":[{"id":"low"},{"id":"high"}]},""" +
             """{"modelID":"glm/glm-5","providerID":"opencode-go","name":"GLM 5","type":"chat","variants":[{"id":"low"},{"id":"high"}]},""" +
+            """{"modelID":"openrouter/auto","providerID":"openrouter","name":"Auto Router","type":"chat","variants":[{"id":"high"}]},""" +
+            """{"modelID":"auto","providerID":"openrouter","name":"Auto Plain","type":"chat","variants":[]},""" +
             """{"modelID":"plain-model","providerID":"opencode-go","name":"Plain Model","type":"chat","variants":[]}""" +
             """]}"""
 
     private val openCodeProvidersPayload: String =
-        """{"data":[{"id":"opencode-go","name":"OpenCode Go"},{"id":"opencode","name":"OpenCode"}]}"""
+        """{"data":[{"id":"opencode-go","name":"OpenCode Go"},{"id":"opencode","name":"OpenCode"},{"id":"openrouter","name":"OpenRouter"}]}"""
 
     private val codexDiscoveryPayload: String =
         """{"jsonrpc":"2.0","id":2,"result":{"data":[""" +
@@ -103,6 +107,27 @@ class AgentModelViewModelTest {
             """]}}"""
 
     private val fixedClock = Clock { 100_000L }
+
+    /** Delegates discovery to the real repository and lets a test hold or refuse an OpenCode API switch. */
+    private class GatedCatalogs(
+        private val base: ModelCatalogRepository,
+        val switchGate: CompletableDeferred<Unit> = CompletableDeferred(),
+    ) : ModelCatalogRepository by base {
+        var switchAccepted: Boolean = true
+        val switches = mutableListOf<List<String>>()
+
+        override suspend fun switchOpenCodeModel(
+            machineId: String,
+            sessionId: String,
+            modelId: String,
+            providerId: String,
+            variant: String,
+        ): Boolean {
+            switches += listOf(machineId, sessionId, modelId, providerId, variant)
+            switchGate.await()
+            return switchAccepted && base.switchOpenCodeModel(machineId, sessionId, modelId, providerId, variant)
+        }
+    }
 
     /** A fake OpenCode transcript seam returning a scripted read and counting reader use. */
     private class FakeOpenCodeChat(
@@ -146,6 +171,7 @@ class AgentModelViewModelTest {
         title: String = "OC | Build feature",
         switchReply: FakeCoreDoc.ExecReply = FakeCoreDoc.ExecReply(code = 0),
         chat: FakeOpenCodeChat? = FakeOpenCodeChat(),
+        modelCatalogsFactory: (MachineModelCatalogRepository) -> ModelCatalogRepository = { it },
     ): Triple<RepoStack, AgentViewModel, FakeOpenCodeChat?> {
         val terminal = terminalJson(
             "t1",
@@ -173,7 +199,7 @@ class AgentModelViewModelTest {
         h.addMachine()
         runCurrent()
         val settings = DefaultSettingsRepository(InMemorySettingsStore())
-        val catalogs = MachineModelCatalogRepository(h.machines, fixedClock)
+        val catalogs = modelCatalogsFactory(MachineModelCatalogRepository(h.machines, fixedClock))
         val vm = AgentViewModel(
             h.terminals,
             h.agents,
@@ -1162,5 +1188,334 @@ class AgentModelViewModelTest {
         assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Confirmed)
         assertNull(vm.state.value.model.effort)
         assertEquals("opus", vm.state.value.model.chosen?.id)
+    }
+
+    @Test
+    fun openCodePendingWaitsForApiAcceptanceBeforeStaleFooterCanConfirm() = runTest {
+        lateinit var gated: GatedCatalogs
+        val (h, vm, _) = openOpenCode(
+            modelCatalogsFactory = { base -> GatedCatalogs(base).also { gated = it } },
+        )
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        assertEquals(1, gated.switches.size)
+        val pending = vm.state.value.model.phase as ModelSwitchPhase.Pending
+        assertFalse(pending.accepted)
+
+        // A new frame with the old max footer arrives while the API call is still in flight.
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · max\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        val still = vm.state.value.model.phase
+        assertTrue("stale footer must not confirm before acceptance: $still", still is ModelSwitchPhase.Pending)
+        assertEquals(0, h.sentTexts().size)
+        assertNull(vm.state.value.model.flash)
+
+        // A second switch while the first POST is in flight is refused.
+        vm.onSelectModel("opencode-go/plain-model")
+        vm.onOpenModelPicker()
+        runCurrent()
+        assertEquals(1, gated.switches.size)
+
+        gated.switchAccepted = false
+        gated.switchGate.complete(Unit)
+        runCurrent()
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.Refused, failed.failure)
+        assertEquals(AgentNotice.Refused, vm.state.value.notice)
+    }
+
+    @Test
+    fun openCodePendingWaitsForSessionReadAndNoSessionStillSurfaces() = runTest {
+        val sessionGate = CompletableDeferred<Unit>()
+        val chat = FakeOpenCodeChat().apply {
+            onRefresh = {
+                sessionGate.await()
+                ChatRead(status = ChatReadStatus.WaitingMetadata, sessionId = null)
+            }
+        }
+        val (h, vm, _) = openOpenCode(chat = chat)
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+        val pending = vm.state.value.model.phase as ModelSwitchPhase.Pending
+        assertFalse(pending.accepted)
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · max\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+        assertNull(vm.state.value.model.flash)
+
+        vm.onSelectModel("opencode-go/plain-model")
+        runCurrent()
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+
+        sessionGate.complete(Unit)
+        runCurrent()
+        val failed = vm.state.value.model.phase as ModelSwitchPhase.Failed
+        assertEquals(ModelSwitchFailure.NoSession, failed.failure)
+        assertEquals(AgentNotice.OpenCodeNeedsMessage, vm.state.value.notice)
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
+    }
+
+    @Test
+    fun openCodeAcceptanceRechecksTheNewFooterAlreadyOnScreenWithoutAnotherFrame() = runTest {
+        lateinit var gated: GatedCatalogs
+        val (h, vm, _) = openOpenCode(
+            modelCatalogsFactory = { base -> GatedCatalogs(base).also { gated = it } },
+        )
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        // The TUI redraws the new footer while the API call is still in flight; it cannot confirm yet.
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · high\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        val still = vm.state.value.model.phase
+        assertTrue("new footer must wait for API acceptance: $still", still is ModelSwitchPhase.Pending)
+        assertNull(vm.state.value.model.flash)
+
+        // Acceptance alone re-evaluates that frame: no further screen change is needed.
+        gated.switchGate.complete(Unit)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Confirmed)
+        assertEquals(ModelFlash.EffortSet("high"), vm.state.value.model.flash)
+        assertEquals("high", vm.state.value.model.detected?.effort)
+    }
+
+    @Test
+    fun openCodeAcceptanceRechecksAnOldFooterOnScreenAndStaysPending() = runTest {
+        lateinit var gated: GatedCatalogs
+        val (h, vm, _) = openOpenCode(
+            modelCatalogsFactory = { base -> GatedCatalogs(base).also { gated = it } },
+        )
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · max\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+
+        gated.switchGate.complete(Unit)
+        runCurrent()
+        val after = vm.state.value.model.phase
+        assertTrue("old footer must still not confirm: $after", after is ModelSwitchPhase.Pending)
+        assertNull(vm.state.value.model.flash)
+    }
+
+    @Test
+    fun openCodeAcceptedSwitchNeedsMatchingEffortFooterToConfirm() = runTest {
+        val (h, vm, _) = openOpenCode()
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(1, h.openCodeSwitchCalls().size)
+        val accepted = vm.state.value.model.phase as ModelSwitchPhase.Pending
+        assertTrue(accepted.accepted)
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · max\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(
+            "old effort footer must not confirm high: ${vm.state.value.model.phase}",
+            vm.state.value.model.phase is ModelSwitchPhase.Pending,
+        )
+        assertNull(vm.state.value.model.flash)
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[HWorking…\r\nBuild · DeepSeek V4.1 Flash OpenCode Go · high\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Confirmed)
+        assertEquals(ModelFlash.EffortSet("high"), vm.state.value.model.flash)
+    }
+
+    @Test
+    fun antigravityOldVariantFooterDoesNotConfirmHighAndNewVariantDoes() = runTest {
+        val terminal = terminalJson(
+            "t1",
+            foreground = foregroundJson(pid = 50, name = "agy", argv = listOf("agy")),
+        )
+        val h = RepoStack(this)
+        h.core.terminals += terminal
+        h.core.screens["t1"] = "gemini-4-neon-low · ready"
+        h.core.execHandler = { argv ->
+            if (argv == ModelCatalogDiscovery.ANTIGRAVITY_ARGV) {
+                FakeCoreDoc.ExecReply(
+                    stdout = "ID\tNAME\n" +
+                        "gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+                        "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n" +
+                        "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+                )
+            } else {
+                null
+            }
+        }
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, listOf(terminal))) }
+        h.addMachine()
+        runCurrent()
+        val vm = AgentViewModel(
+            h.terminals,
+            h.agents,
+            h.machines,
+            DefaultSettingsRepository(InMemorySettingsStore()),
+            "m1",
+            "t1",
+            FakePins(),
+            modelCatalogs = MachineModelCatalogRepository(h.machines, fixedClock),
+        )
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals("gemini-4-neon-low", vm.state.value.model.detected?.id)
+
+        vm.onOpenModelPicker()
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model gemini-4-neon-high"), h.sentTexts())
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[Hworking\r\ngemini-4-neon-low · ready\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(
+            "old low variant must not confirm high: ${vm.state.value.model.phase}",
+            vm.state.value.model.phase is ModelSwitchPhase.Pending,
+        )
+
+        h.connector.streams.last().send(
+            "\u001b[2J\u001b[Hworking\r\ngemini-4-neon-high · ready\r\n".toByteArray(),
+        )
+        advanceTimeBy(100)
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Confirmed)
+    }
+
+    @Test
+    fun openCodeRawModelIdStartingWithProviderIdGoesOutUnchanged() = runTest {
+        val (h, vm, _) = openOpenCode()
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("openrouter/openrouter/auto")
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                listOf(
+                    "opencode",
+                    "api",
+                    "--data",
+                    """{"model":{"id":"openrouter/auto","providerID":"openrouter","variant":"high"}}""",
+                    "POST",
+                    "/api/session/ses_abc123/model",
+                ),
+            ),
+            h.openCodeSwitchCalls(),
+        )
+    }
+
+    @Test
+    fun codexExtraHighFooterIsXhighAndConfirmsXhigh() = runTest {
+        val (h, vm, _) = openCodex("Model set to gpt-5.4")
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model --reasoning=xhigh"), h.sentTexts())
+
+        h.connector.streams.last().send("\r\nGPT-5.4 · extra high\r\n".toByteArray())
+        advanceTimeBy(100)
+        runCurrent()
+        val phase = vm.state.value.model.phase
+        assertTrue("phase was $phase", phase is ModelSwitchPhase.Confirmed)
+        assertEquals("xhigh", (phase as ModelSwitchPhase.Confirmed).detected.effort)
+    }
+
+    @Test
+    fun foregroundChangeBeforeClaudeFollowUpSendsNothing() = runTest {
+        val (h, vm, _) = openClaude()
+        vm.onOpenModelPicker()
+        vm.onOpenModelList()
+        vm.onSelectModel("opus")
+        runCurrent()
+        vm.onEffortSliderDrag(100f)
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertEquals(listOf("/model opus"), h.sentTexts())
+
+        h.pushEvent(
+            eventLine(
+                "foreground",
+                "t1",
+                2,
+                dataOf("foreground" to foregroundJson(pid = 99, name = "claude", argv = listOf("claude"))),
+            ),
+        )
+        runCurrent()
+        advanceTimeBy(400)
+        runCurrent()
+
+        assertEquals(listOf("/model opus"), h.sentTexts())
+    }
+
+    @Test
+    fun foregroundChangeBeforeOpenCodePostSendsNothing() = runTest {
+        val sessionGate = CompletableDeferred<Unit>()
+        val chat = FakeOpenCodeChat().apply {
+            onRefresh = {
+                sessionGate.await()
+                ChatRead(status = ChatReadStatus.Ready, sessionId = "ses_abc123")
+            }
+        }
+        val (h, vm, _) = openOpenCode(chat = chat)
+        vm.onOpenModelPicker()
+        vm.onEffortSliderDrag(ModelControl.sliderValueForEffort(2, 4))
+        vm.onEffortSliderRelease()
+        runCurrent()
+        assertTrue(vm.state.value.model.phase is ModelSwitchPhase.Pending)
+
+        h.pushEvent(
+            eventLine(
+                "foreground",
+                "t1",
+                2,
+                dataOf("foreground" to foregroundJson(pid = 99, name = "opencode", argv = listOf("opencode"))),
+            ),
+        )
+        runCurrent()
+        sessionGate.complete(Unit)
+        runCurrent()
+
+        assertTrue(h.openCodeSwitchCalls().isEmpty())
+        assertTrue(h.sentTexts().isEmpty())
     }
 }

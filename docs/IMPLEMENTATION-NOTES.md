@@ -31,20 +31,29 @@ The popover follows the desktop `agent-chat` mod's two-screen structure (`model-
   catalog, and harnesses with no catalog show an honest "The harness did not report models" state alongside the native
   picker and optional custom id.
 - **Switching:** Claude Code, Codex and Antigravity keep `ModelSwitcher`'s `terminal.send` path (`/model <id>`,
-  `/effort <level>`, family variant ids or `--reasoning=<effort>`); a Claude follow-up `/effort` that is refused keeps
-  the model as sent, drops any unapplied effort (keeping an effort the footer itself reported) and shows the matching
-  notice even if the footer already confirmed the model before the follow-up; a newer switch or another terminal
-  fingerprint is left untouched. OpenCode switches through its server API
+  `/effort <level>`, family variant ids or `--reasoning=<effort>`); a Claude follow-up `/effort` is sent only if the
+  switch is still current for the same generation and terminal fingerprint, and a refused follow-up keeps the model as
+  sent, drops any unapplied effort (keeping an effort the footer itself reported) and shows the matching notice even if
+  the footer already confirmed the model before the follow-up; a newer switch or another terminal fingerprint is left
+  untouched. OpenCode switches through its server API
   instead: `ModelCatalogRepository.switchOpenCodeModel` runs `opencode api --data <json> POST
   /api/session/<sessionId>/model` over a short machine lease, building `{"model":{"id","providerID","variant"}}` with
-  kotlinx.serialization and validating the `ses_…` id before it enters the path. The raw model id comes from discovery
-  (`ModelOption.providerModelId`, preserving slashes) plus the provider id. One request carries model and effort; an
-  effort-only change re-sends the current model ref with the new variant, `default` is explicit. The session id comes
-  from one fresh reader opened on the OpenCode transcript seam and refreshed once, never from Chat's reader;
-  placeholder title, `WaitingMetadata` and `WaitingTranscript` mean no session yet and fail with the first-message
-  notice, while a missing service, `WaitingDatabase`, `ReadError`, timeout or exception ends refused with the existing
-  notice. Nothing is ever sent as `/model` text to OpenCode. `AgentViewModel` keeps the same pending, double-tap,
+  kotlinx.serialization and validating the `ses_…` id before it enters the path. The request carries the raw model id
+  exactly as discovery reported it (`ModelOption.providerModelId`, even when it starts with the provider id; catalog
+  `ModelOption.id` is always provider-prefixed so two rows stay distinct) plus the provider id. One request carries
+  model and effort; an effort-only change re-sends the current model ref with the new variant, `default` is explicit.
+  The session id comes from one fresh reader opened on the OpenCode transcript seam and refreshed once, never from
+  Chat's reader; placeholder title, `WaitingMetadata` and `WaitingTranscript` mean no session yet and fail with the
+  first-message notice, while a missing service, `WaitingDatabase`, `ReadError`, timeout or exception ends refused with
+  the existing notice. Nothing is ever sent as `/model` text to OpenCode. An OpenCode pending switch starts
+  unaccepted and cannot be confirmed by any footer until the POST exits 0; the POST itself is skipped if the switch's
+  generation or terminal fingerprint changed. On acceptance the latest frame already on screen is re-evaluated through
+  the normal frame path (clearing the baseline), so a footer redrawn during the call confirms immediately and the 6 s
+  timeout is scheduled only when it is still pending. `AgentViewModel` keeps the same pending, double-tap,
   footer-confirmation and 6 s settle states.
+- **Footer confirmation:** for every harness a pending target effort only confirms when the footer reports no effort or
+  the same effort; a mismatch stays pending and settles after 6 s. OpenCode's footer without an effort reads as
+  `default`, and Codex's `extra high` reads as `xhigh`.
 - **Observed effort:** a footer effort replaces `modelEffort` while no switch is pending (OpenCode's footer without an
   effort means `default`; other harnesses keep the remembered value). Releasing on an effort only skips sending when it
   matches an effort really observed or successfully sent, and opening the picker never stores an assumed default. Applying

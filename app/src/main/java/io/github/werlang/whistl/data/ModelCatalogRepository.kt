@@ -58,7 +58,7 @@ interface ModelCatalogRepository {
      *
      * @param machineId the machine hosting the agent.
      * @param sessionId the validated `ses_…` session id.
-     * @param modelId the raw model id without the provider prefix.
+     * @param modelId the raw model id exactly as discovery reported it.
      * @param providerId the provider id reported by discovery.
      * @param variant the effort id, or `default` explicitly.
      * @return `true` only when the command exited 0 cleanly.

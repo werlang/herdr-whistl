@@ -270,6 +270,37 @@ class ModelCatalogDiscoveryTest {
     }
 
     @Test
+    fun openCodeKeepsRawModelIdAndUniqueCatalogIdsWhenRawStartsWithProviderId() = runTest {
+        val h = RepoStack(this)
+        h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }
+        h.core.execHandler = { argv ->
+            when (argv) {
+                ModelCatalogDiscovery.OPENCODE_MODELS_ARGV -> FakeCoreDoc.ExecReply(
+                    stdout = """{"data":[""" +
+                        """{"modelID":"openrouter/auto","providerID":"openrouter","name":"Auto Router","type":"chat","variants":[{"id":"high"}]},""" +
+                        """{"modelID":"auto","providerID":"openrouter","name":"Auto Plain","type":"chat"}""" +
+                        """]}""",
+                )
+
+                ModelCatalogDiscovery.OPENCODE_PROVIDERS_ARGV -> FakeCoreDoc.ExecReply(
+                    stdout = """{"data":[{"id":"openrouter","name":"OpenRouter"}]}""",
+                )
+
+                else -> null
+            }
+        }
+        h.addMachine()
+        runCurrent()
+
+        val repo = MachineModelCatalogRepository(h.machines, FakeClock())
+        val result = repo.discover("m1", "opencode") as ModelCatalogResult.Ready
+        val models = result.catalog.models
+        assertEquals(listOf("openrouter/openrouter/auto", "openrouter/auto"), models.map { it.id })
+        assertEquals(models.size, models.map { it.id }.distinct().size)
+        assertEquals(listOf("openrouter/auto", "auto"), models.map { it.providerModelId })
+    }
+
+    @Test
     fun openCodeColdServerEmptyCatalogRetriesTwiceInOneDiscoverCall() = runTest {
         val h = RepoStack(this)
         h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, emptyList())) }

@@ -402,22 +402,31 @@ and the label **New agent**.
    Model and effort changes use Whistl's `terminal.send` path (`/model <id>`, `/effort <level>`, Antigravity family
    variant ids, or Codex `--reasoning=<level>`), except OpenCode, which switches through its server API:
    `opencode api --data <json> POST /api/session/<sessionId>/model` with
-   `{"model":{"id":<model id without provider prefix>,"providerID":<provider id>,"variant":<effort or "default">}}`,
-   the JSON built by serialization and the session id validated as `ses_…` before it enters the path. The session id
-   comes from one fresh OpenCode transcript read through the Chat seam, never from Chat's own reader. One request
-   carries the model and effort; an effort-only change re-sends the current model reference with the new variant.
-   Placeholder titles and the waiting-for-session transcript states (`WaitingMetadata`, `WaitingTranscript`) mean
-   OpenCode has no session yet; a missing transcript service, `WaitingDatabase`, `ReadError`, a timeout or an exception
-   ends refused with the existing refused notice. When there is no session yet or the API call fails, nothing is sent
-   to the terminal and no `/model <id>` text fallback is used: the switch ends refused, with a notice that OpenCode
-   needs a first message before its model can be changed here when there is no session yet, or the existing refused
-   notice otherwise. OpenCode's footer resolves a model name shared by several providers to the row whose provider
-   label also appears on the line, preferring the longest provider label; if it is still ambiguous an effort-only change
-   opens the model list instead of guessing. A second tap while a switch is pending sends nothing. For Claude Code,
-   applying a staged model together with an effort sends `/model <id>` followed shortly by `/effort <level>`; if the
-   follow-up effort command is refused — whether the footer has already confirmed the model or not — the model stays as
-   sent, any unapplied effort is dropped (an effort the footer itself reported stays), the matching notice is shown, and
-   state belonging to a newer switch or another terminal is left untouched. A custom
+   `{"model":{"id":<raw model id as reported>,"providerID":<provider id>,"variant":<effort or "default">}}`,
+   the model id kept exactly as the harness reported it even when it starts with the provider id (catalog rows stay
+   distinct), the JSON built by serialization and the session id validated as `ses_…` before it enters the path. The
+   session id comes from one fresh OpenCode transcript read through the Chat seam, never from Chat's own reader. One
+   request carries the model and effort; an effort-only change re-sends the current model reference with the new
+   variant. Placeholder titles and the waiting-for-session transcript states (`WaitingMetadata`, `WaitingTranscript`)
+   mean OpenCode has no session yet; a missing transcript service, `WaitingDatabase`, `ReadError`, a timeout or an
+   exception ends refused with the existing refused notice. When there is no session yet or the API call fails, nothing
+   is sent to the terminal and no `/model <id>` text fallback is used: the switch ends refused, with a notice that
+   OpenCode needs a first message before its model can be changed here when there is no session yet, or the existing
+   refused notice otherwise. An OpenCode switch stays pending and cannot be confirmed by a footer until the API exits 0,
+   so stale footers never hide a refusal or missing session and a second switch stays refused while the call is in
+   flight. When the API exits 0 the latest frame already on screen is re-evaluated immediately through the same
+   confirmation path, so a new footer redrawn while the call was in flight confirms at once even on an idle TUI, while
+   an old footer still does not confirm. OpenCode's footer resolves a model name shared by several providers to the row whose provider label also
+   appears on the line, preferring the longest provider label; if it is still ambiguous an effort-only change opens
+   the model list instead of guessing. A second tap while a switch is pending sends nothing. For every harness, a
+   pending switch with a target effort is confirmed only when the footer reports the same effort (or reports none;
+   OpenCode without an effort reads as `default`); a mismatch stays pending and settles as unverified after six seconds.
+   Codex's `extra high` footer reads as `xhigh`. For Claude Code, applying a staged model together with an effort sends
+   `/model <id>` followed shortly by `/effort <level>`; the follow-up is sent only if the switch is still current for
+   the same foreground program. If the follow-up effort command is refused — whether the footer has already confirmed
+   the model or not — the model stays as sent, any unapplied effort is dropped (an effort the footer itself reported
+   stays), the matching notice is shown, and state belonging to a newer switch or another terminal is left untouched.
+   The OpenCode POST is likewise sent only if the switch is still current for the same foreground program. A custom
    id is trimmed and refused when blank, over 128 characters or containing whitespace or an ISO control character. A
    native picker closes the popover, returns Chat to Terminal so the picker is visible, and flashes the opened command.
    A pending switch stays visible until the terminal confirmation line or footer confirms it within six seconds (flashing

@@ -1714,6 +1714,8 @@ class AgentViewModel(
                         var followUpNotice: AgentNotice? = null
                         if (followUpCommand != null) {
                             delay(CLAUDE_EFFORT_FOLLOWUP_DELAY_MS)
+                            // The program or the switch may have changed while the follow-up waited.
+                            if (!isCurrentSwitch(generation, fingerprint)) return@launch
                             val followUp = handle.value?.send(followUpCommand, force = false) ?: TerminalAction.Offline
                             if (followUp != TerminalAction.Done) followUpNotice = followUp.notice()
                         }
@@ -1792,6 +1794,7 @@ class AgentViewModel(
             command = "opencode api POST /api/session/model",
             startedAtMs = System.nanoTime() / 1_000_000,
             kind = kind,
+            accepted = false,
         )
         val baseline = TerminalModelParser.tail(state.value.frame).joinToString("\n") // i18n-ok: a newline separator, not visible
         val previous = interaction.getAndUpdate { own ->
@@ -1815,18 +1818,22 @@ class AgentViewModel(
             }
         }
         if (previous.modelPhase is ModelSwitchPhase.Pending) return
-        ++modelSwitchGeneration
+        val generation = ++modelSwitchGeneration
+        val fingerprint = modelFingerprint
         modelTimeoutJob?.cancel()
         viewModelScope.launch {
             val rawId = option.openCodeRawId()
             val providerId = option.provider?.id?.takeIf { it.isNotBlank() }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
             val session = if (rawId != null && providerId != null) {
                 resolveOpenCodeSession(currentTerminal())
             } else {
                 OpenCodeSession.Failed
             }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
             val ready = session as? OpenCodeSession.Ready
             val accepted = if (ready != null && rawId != null && providerId != null) {
+                if (!isCurrentSwitch(generation, fingerprint)) return@launch
                 val repo = modelCatalogs
                 if (repo == null) {
                     false
@@ -1843,6 +1850,7 @@ class AgentViewModel(
             } else {
                 false
             }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
             if (!accepted) {
                 val noSession = session is OpenCodeSession.None
                 val failure = if (noSession) ModelSwitchFailure.NoSession else ModelSwitchFailure.Refused
@@ -1861,9 +1869,15 @@ class AgentViewModel(
                 }
                 return@launch
             }
+            val acceptedPending = pending.copy(accepted = true)
+            var acceptedNow = false
             interaction.update {
                 if (it.modelPhase == pending) {
+                    acceptedNow = true
                     it.copy(
+                        modelPhase = acceptedPending,
+                        // The screen may already show the new footer from while the API call was in flight.
+                        modelBaseline = null,
                         chosenModel = if (targetId.isBlank()) {
                             it.chosenModel
                         } else {
@@ -1875,7 +1889,10 @@ class AgentViewModel(
                     it
                 }
             }
-            if (interaction.value.modelPhase == pending) scheduleModelTimeout(pending)
+            if (!acceptedNow) return@launch
+            // Re-evaluate the latest frame through the same path as a new frame, so an idle TUI confirms immediately.
+            handle.value?.screen?.value?.let { observeModel(it) }
+            if (interaction.value.modelPhase == acceptedPending) scheduleModelTimeout(acceptedPending)
         }
     }
 
@@ -1921,10 +1938,14 @@ class AgentViewModel(
         }
     }
 
-    /** The raw provider model id for OpenCode, preserving slashes inside it. */
+    /** Whether a confirm/follow-up still belongs to the current switch and foreground program. */
+    private fun isCurrentSwitch(generation: Long, fingerprint: ModelFingerprint?): Boolean =
+        generation == modelSwitchGeneration && modelFingerprint == fingerprint
+
+    /** The raw provider model id for OpenCode, exactly as the harness reported it. */
     private fun ModelOption.openCodeRawId(): String? {
-        val providerId = provider?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val raw = providerModelId?.takeIf { it.isNotBlank() } ?: id.removePrefix("$providerId/") // i18n-ok: model id prefix separator, not visible
+        provider?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = providerModelId?.takeIf { it.isNotBlank() } ?: id
         return raw.takeIf { it.isNotBlank() }
     }
 
@@ -2162,12 +2183,7 @@ class AgentViewModel(
         val phase = next.modelPhase
         return when (phase) {
             is ModelSwitchPhase.Pending -> {
-                val matches = if (phase.kind == ModelSwitchKind.Effort) {
-                    phase.targetId.isEmpty() || TerminalModelParser.matchesTarget(detected, phase.targetId, activeCatalog)
-                } else {
-                    TerminalModelParser.matchesTarget(detected, phase.targetId, activeCatalog)
-                }
-                if (matches) {
+                if (TerminalModelParser.matchesTarget(detected, phase, activeCatalog)) {
                     next.copy(
                         modelPhase = ModelSwitchPhase.Confirmed(detected),
                         detectedModel = detected,
