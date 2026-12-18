@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-18
+
 ### Changed
 
 - **Model control rebuilt with effort slider and live model catalogs.** The Agent action sheet now says "Change model" /
