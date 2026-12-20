@@ -429,10 +429,34 @@ class AgentsViewModelTest {
     fun pinnedSpaceWithLockedFolderUsesLockedFolderDespiteLiveTerminalElsewhere() = runTest {
         val h = RepoStack(this)
         h.core.missingFolders += "/srv/missing"
-        h.core.value = spacesDocJson(
+        h.core.desktop = desktopDocJson(
             listOf(
-                spaceJson("sp_pin_ok", "pinned-ok", "/srv/locked", pinned = true),
-                spaceJson("sp_pin_bad", "pinned-bad", "/srv/missing", pinned = true),
+                desktopSpaceJson(
+                    "sp_pin_ok",
+                    "pinned-ok",
+                    "/Users/me",
+                    extra = mapOf(
+                        "spaces-plus" to JsonObject(
+                            mapOf(
+                                "pinned" to JsonPrimitive(true),
+                                "locked_folder" to JsonPrimitive("/srv/locked"),
+                            ),
+                        ),
+                    ),
+                ),
+                desktopSpaceJson(
+                    "sp_pin_bad",
+                    "pinned-bad",
+                    "/Users/me",
+                    extra = mapOf(
+                        "spaces-plus" to JsonObject(
+                            mapOf(
+                                "pinned" to JsonPrimitive(true),
+                                "locked_folder" to JsonPrimitive("/srv/missing"),
+                            ),
+                        ),
+                    ),
+                ),
             ),
         )
         h.connector.eventsPipeFactory = {

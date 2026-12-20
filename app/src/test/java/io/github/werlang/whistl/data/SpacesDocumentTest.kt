@@ -81,6 +81,31 @@ class SpacesDocumentTest {
         assertEquals(raw, document.toJson())
     }
 
+    /** The folder-locked marker round-trips when present, reads missing as false, and is written only when true. */
+    @Test
+    fun theFolderLockedMarkerRoundTripsAndIsWrittenOnlyWhenTrue() {
+        val locked = Json.parseToJsonElement(
+            """{"v":1,"spaces":[{"id":"sp1","name":"web-app","folder":"/Users/me/workspaces/team/web-app","pinned":true,"order":0,"folderLocked":true}]}""",
+        )
+
+        val document = SpacesDocument.fromJson(locked)
+
+        assertEquals(true, document.spaces.single().folderLocked)
+        assertEquals(JsonObject(emptyMap()), document.spaces.single().unknownFields)
+        assertEquals(locked, document.toJson())
+
+        val unlocked = Json.parseToJsonElement(
+            """{"v":1,"spaces":[{"id":"sp1","name":"web-app","folder":"/Users/me","pinned":true,"order":0}]}""",
+        )
+        val read = SpacesDocument.fromJson(unlocked)
+
+        assertEquals(false, read.spaces.single().folderLocked)
+        assertEquals(JsonObject(emptyMap()), read.spaces.single().unknownFields)
+        assertEquals(unlocked, read.toJson())
+        val written = read.spaces.single().copy(folderLocked = true).toJson()
+        assertEquals(Json.parseToJsonElement("true"), written.getValue("folderLocked"))
+    }
+
     /** A `null` value (never written) reads as the empty version-1 document. */
     @Test
     fun nullValueIsTheEmptyVersionOneDocument() {

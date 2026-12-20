@@ -14,6 +14,12 @@ const val SPACES_PLUS_KEY: String = "spaces-plus"
 const val SPACES_PLUS_PINNED_KEY: String = "pinned"
 
 /**
+ * The folder the desktop's spaces-plus mod locks for a pinned space, inside [SPACES_PLUS_KEY]. Absent, blank or another
+ * type means no locked folder, and a value while unpinned is ignored.
+ */
+const val SPACES_PLUS_LOCKED_FOLDER_KEY: String = "locked_folder"
+
+/**
  * One space object of [HERDR_DOCUMENT], kept as the raw JSON object so every field this app does not touch — `tabs`,
  * per-tab `root`, unknown tab fields, another mod's keys inside `spaces-plus`, and any unknown space field — survives every
  * read-modify-write unchanged.
@@ -44,6 +50,19 @@ value class HerdrSpace(val raw: JsonObject) {
         get() = isPinned(raw)
 
     /**
+     * The folder the desktop locked for this space: the non-blank string `spaces-plus.locked_folder`, only while [pinned]
+     * is `true`. Absent, blank, or another type is `null`.
+     */
+    val lockedFolder: String?
+        get() = if (!pinned) {
+            null
+        } else {
+            (raw[SPACES_PLUS_KEY] as? JsonObject)
+                ?.string(SPACES_PLUS_LOCKED_FOLDER_KEY)
+                ?.takeIf { it.isNotBlank() }
+        }
+
+    /**
      * The same raw object with `name` replaced and every other field kept.
      *
      * @param name the new name.
@@ -53,26 +72,38 @@ value class HerdrSpace(val raw: JsonObject) {
 
     /**
      * The same raw object with `spaces-plus.pinned` set and every other field, including unknown keys inside
-     * `spaces-plus`, kept.
+     * `spaces-plus`, kept. When the pin state changes, any `spaces-plus.locked_folder` is removed in the same write so a
+     * folder locked under an earlier pin cannot return on a later one; pinning an already pinned space leaves it.
      *
      * @param pinned the new pin state.
      * @return the updated space object.
      */
     fun withPinned(pinned: Boolean): HerdrSpace {
         val existing = raw[SPACES_PLUS_KEY] as? JsonObject ?: JsonObject(emptyMap())
-        val spacesPlus = JsonObject(existing + (SPACES_PLUS_PINNED_KEY to JsonPrimitive(pinned)))
-        return HerdrSpace(JsonObject(raw + (SPACES_PLUS_KEY to spacesPlus)))
+        val spacesPlus = LinkedHashMap(existing)
+        spacesPlus[SPACES_PLUS_PINNED_KEY] = JsonPrimitive(pinned)
+        if (this.pinned != pinned) spacesPlus.remove(SPACES_PLUS_LOCKED_FOLDER_KEY)
+        return HerdrSpace(JsonObject(raw + (SPACES_PLUS_KEY to JsonObject(spacesPlus))))
     }
 
     /**
-     * The record the rest of the app reads, with the array position as its manual order.
+     * The record the rest of the app reads, with the array position as its manual order. Its `folder` is the effective
+     * location: [lockedFolder] when there is one, else the raw `folder`; [SpaceRecord.folderLocked] says which.
      *
      * @param order the space's index in the document's `spaces` array.
      * @return the record, or `null` when the object has no usable id.
      */
     fun toSpaceRecord(order: Int): SpaceRecord? {
         val id = id ?: return null
-        return SpaceRecord(id = id, name = name, folder = folder, pinned = pinned, order = order)
+        val locked = lockedFolder
+        return SpaceRecord(
+            id = id,
+            name = name,
+            folder = locked ?: folder,
+            pinned = pinned,
+            order = order,
+            folderLocked = locked != null,
+        )
     }
 }
 

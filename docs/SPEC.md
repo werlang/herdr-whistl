@@ -167,12 +167,15 @@ and the label **New agent**.
    Extended FAB **+ New agent** in the accent colour (enabled while connected with a resolved folder) →
    **picker only**: the agents installed on that machine + "Terminal" (the
    machine's shell). No task text box. Tapping an option starts it and opens it.
-   The launch resolves `cwd` in desktop order: a pinned space's locked folder first, otherwise the deepest `cwd` of a
-   live terminal in that space (breaking depth ties by terminal address), otherwise the space's stored folder. Every
-   chosen path is verified on the current connection before `terminal.run`, and live paths are never written back to the
-   core document. Blank folders with no live terminal and failed or pending probes keep the picker disabled. Timeouts,
-   unreadable HOME and bad probe output get one automatic retry after the other folders are checked. A later document
-   refresh or connection tries failed probes again.
+   The launch resolves `cwd` in desktop order: when the space is pinned and the desktop locked its folder
+   (`spaces-plus.locked_folder`, see §5), only that locked folder is used — a failed check does not fall back to a live
+   terminal; otherwise the deepest `cwd` of a live terminal in that space (breaking depth ties by terminal address),
+   otherwise the space's own `folder`. A pinned space with no locked folder (including when the desktop's `spaces-plus`
+   mod is absent or older than 0.4.0) follows the same rule as an unpinned one: live terminal's cwd, then `folder`.
+   Every chosen path is verified on the current connection before `terminal.run`, and live paths are never written back
+   to the core document. Blank folders with no live terminal and failed or pending probes keep the picker disabled.
+   Timeouts, unreadable HOME and bad probe output get one automatic retry after the other folders are checked. A later
+   document refresh or connection tries failed probes again.
    An empty list says "Tap + to start an agent or a terminal."; a space that is
    gone shows a "Space not found" card with an explanation and **Back to
    Spaces**.
@@ -901,7 +904,7 @@ contains only `spaces`; every space has `id`, `name`, `folder` and `tabs`:
 ```json
 { "spaces": [ { "id": "sp_<16 hex>", "name": "web-app", "folder": "~/code/web-app",
   "tabs": [ { "id": "tb…", "name": "Claude Code", "root": { … } } ],
-  "spaces-plus": { "pinned": true } } ] }
+  "spaces-plus": { "pinned": true, "locked_folder": "/abs/path" } } ] }
 ```
 
 - **Every write is raw-preserving.** Each space object stays a raw
@@ -915,11 +918,24 @@ contains only `spaces`; every space has `id`, `name`, `folder` and `tabs`:
   neighbour inside the same pinned group, preserving `SpaceOps` semantics.
   Rename updates `name`; close kills the live terminals belonging to the space
   then removes it from the array (and it never comes back); create appends.
-- **Pin is `spaces-plus.pinned`.** `setPinned(true|false)` updates that key
-  inside the space's `spaces-plus` object, keeping any other keys there. On
-  read, pinned iff `spaces-plus.pinned == true`; absent or `false` is unpinned.
-  The `spaces-plus` mod is optional: without it Whistl's pin still lives in
-  the document and the desktop preserves it.
+- **Pin and effective location are `spaces-plus`.** `spaces-plus.pinned` is the
+  pin: `setPinned(true|false)` updates that key inside the space's `spaces-plus`
+  object, keeping any other keys there. On read, pinned iff
+  `spaces-plus.pinned == true`; absent or `false` is unpinned. While the space
+  is pinned, the desktop's `spaces-plus` mod may write
+  `spaces-plus.locked_folder` (a non-blank string; the key exists only while
+  pinned, and absent, blank or another type means no lock). A pinned space's
+  effective location is that locked folder; otherwise it is the document's
+  `folder`. `SpaceRecord.folder` holds this effective location, so the folder
+  probe, cwd matching, Git status, the header and `FolderState` all follow it;
+  the document's raw `folder` is never overwritten with a lock or a live path.
+  When the pin state changes, Whistl removes `locked_folder` in the same write
+  so a lock from an earlier pin cannot come back on a later one; pinning an
+  already pinned space leaves it. Whistl never writes a `locked_folder` value.
+  The `spaces-plus` mod is optional: without it, or with a version that does not
+  write `locked_folder`, there is no lock and launches use the live terminal's
+  cwd then the space's `folder`, while Whistl's pin still lives in the document
+  and the desktop preserves it.
 - **Unnamed spaces** use the desktop's rule: `defaultSpaceName(folder)` for a
   non-blank folder, falling back to the `id` only when both name and folder are
   blank.

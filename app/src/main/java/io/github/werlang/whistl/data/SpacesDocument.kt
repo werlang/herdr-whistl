@@ -38,14 +38,16 @@ class MalformedDocument(reason: String) : DocumentException("whistl document is 
  *
  * @property id the space id, `sp_` followed by 16 hex characters.
  * @property name the space name.
- * @property folder the folder on the machine.
+ * @property folder the space's effective folder on the machine (the locked folder while [folderLocked] is true).
  * @property pinned whether the space is pinned.
  * @property order the user's order within the machine.
  * @property herdrName the desktop name an adopted space was last synced with, or `null` for a space this app made or the
  *   user renamed. It is how a desktop rename is followed without overwriting a deliberate Whistl rename.
  * @property nameOverride whether the name was set by a Rename here. It is written so a later refresh and a restart both keep
  *   the user's name, instead of mistaking the absence of [herdrName] for an old adoption.
- * @property unknownFields keys outside the seven above, kept as sent.
+ * @property folderLocked whether [folder] is the locked folder the desktop's spaces-plus mod wrote for a pinned space,
+ *   rather than the document's raw `folder`. Written only when true; missing reads as `false`.
+ * @property unknownFields keys outside the eight above, kept as sent.
  */
 data class SpaceRecord(
     val id: String,
@@ -56,8 +58,9 @@ data class SpaceRecord(
     val unknownFields: JsonObject = JsonObject(emptyMap()),
     val herdrName: String? = null,
     val nameOverride: Boolean = false,
+    val folderLocked: Boolean = false,
 ) {
-    /** The record as a JSON object: the unknown fields plus the seven known ones. */
+    /** The record as a JSON object: the unknown fields plus the eight known ones. */
     fun toJson(): JsonObject {
         val fields = LinkedHashMap<String, JsonElement>(unknownFields)
         fields["id"] = JsonPrimitive(id)
@@ -67,11 +70,13 @@ data class SpaceRecord(
         fields["order"] = JsonPrimitive(order)
         herdrName?.let { fields["herdrName"] = JsonPrimitive(it) }
         if (nameOverride) fields["nameOverride"] = JsonPrimitive(true)
+        if (folderLocked) fields["folderLocked"] = JsonPrimitive(true)
         return JsonObject(fields)
     }
 
     companion object {
-        private val KNOWN_KEYS = setOf("id", "name", "folder", "pinned", "order", "herdrName", "nameOverride")
+        private val KNOWN_KEYS =
+            setOf("id", "name", "folder", "pinned", "order", "herdrName", "nameOverride", "folderLocked")
 
         /**
          * Reads one space object.
@@ -99,6 +104,7 @@ data class SpaceRecord(
                 herdrName = (obj["herdrName"] as? JsonPrimitive)
                     ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() },
                 nameOverride = (obj["nameOverride"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                folderLocked = (obj["folderLocked"] as? JsonPrimitive)?.booleanOrNull ?: false,
             )
         }
     }

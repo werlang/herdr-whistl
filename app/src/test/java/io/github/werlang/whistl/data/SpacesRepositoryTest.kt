@@ -333,6 +333,135 @@ class SpacesRepositoryTest {
         assertEquals(JsonObject(mapOf("pinned" to JsonPrimitive(false))), stored.getValue("sp_b").getValue("spaces-plus"))
     }
 
+    /**
+     * Unpinning removes `spaces-plus.locked_folder` in the same write while keeping unknown keys inside `spaces-plus`,
+     * `tabs` and the raw `folder`; pinning again does not bring the old lock back and never rewrites `folder`.
+     */
+    @Test
+    fun unpinDropsLockedFolderAndKeepsUnknownKeysTabsAndRawFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val tab = withTabsRoot("tb1", "Claude Code")
+        val original = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            tabs = listOf(tab),
+            spacesPlus = mapOf(
+                "locked_folder" to JsonPrimitive(lockedFolder),
+                "mod_extra" to JsonPrimitive("keep"),
+            ),
+            extra = mapOf("unknown_space" to JsonPrimitive("keep")),
+        )
+        val (h, id) = connectedWith(herdrDoc(original))
+        val before = h.spaces.groups().value.single().spaces.single()
+        assertEquals(lockedFolder, before.folder)
+        assertTrue(before.folderLocked)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", false))
+
+        var stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(false), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertEquals(staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        assertEquals(original.getValue("tabs"), stored.getValue("tabs"))
+        assertEquals(JsonPrimitive("keep"), stored.getValue("unknown_space"))
+        var space = h.spaces.groups().value.single().spaces.single()
+        assertFalse(space.pinned)
+        assertEquals(staleFolder, space.folder)
+        assertFalse(space.folderLocked)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+
+        stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(true), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertEquals("a lock from an earlier pin never comes back", staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        assertEquals(original.getValue("tabs"), stored.getValue("tabs"))
+        space = h.spaces.groups().value.single().spaces.single()
+        assertTrue(space.pinned)
+        assertEquals(staleFolder, space.folder)
+        assertFalse(space.folderLocked)
+    }
+
+    /** Pinning an already pinned space leaves its locked folder and the other `spaces-plus` keys untouched. */
+    @Test
+    fun pinningAnAlreadyPinnedSpaceLeavesItsLockedFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val spacesPlus = mapOf(
+            "locked_folder" to JsonPrimitive(lockedFolder),
+            "mod_extra" to JsonPrimitive("keep"),
+        )
+        val original = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            spacesPlus = spacesPlus,
+        )
+        val (h, id) = connectedWith(herdrDoc(original))
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+
+        val stored = h.storedSpaces().single()
+        assertEquals(JsonObject(spacesPlus + ("pinned" to JsonPrimitive(true))), stored.getValue("spaces-plus"))
+        assertEquals(staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        val space = h.spaces.groups().value.single().spaces.single()
+        assertEquals(lockedFolder, space.folder)
+        assertTrue(space.folderLocked)
+    }
+
+    /** Rename and move keep `locked_folder`, `tabs` and the raw `folder`; the effective folder stays the locked one. */
+    @Test
+    fun renameAndMoveKeepLockedFolderAndRawFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val tab = withTabsRoot("tb1", "Claude Code")
+        val first = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            tabs = listOf(tab),
+            spacesPlus = mapOf(
+                "locked_folder" to JsonPrimitive(lockedFolder),
+                "mod_extra" to JsonPrimitive("keep"),
+            ),
+        )
+        val second = herdrSpace("sp_b", "other", "/srv/other", pinned = true)
+        val (h, id) = connectedWith(herdrDoc(first, second))
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.rename(id, "sp_a", "web-app-renamed"))
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.moveDown(id, "sp_a"))
+
+        val stored = h.storedSpaces().associateBy { it.getValue("id").jsonPrimitive.content }
+        assertEquals(listOf("sp_b", "sp_a"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        val moved = stored.getValue("sp_a")
+        assertEquals("web-app-renamed", moved.getValue("name").jsonPrimitive.content)
+        assertEquals(staleFolder, moved.getValue("folder").jsonPrimitive.content)
+        assertEquals(first.getValue("tabs"), moved.getValue("tabs"))
+        assertEquals(
+            JsonObject(
+                mapOf(
+                    "pinned" to JsonPrimitive(true),
+                    "locked_folder" to JsonPrimitive(lockedFolder),
+                    "mod_extra" to JsonPrimitive("keep"),
+                ),
+            ),
+            moved.getValue("spaces-plus"),
+        )
+        assertEquals(second, stored.getValue("sp_b"))
+        val space = h.spaces.groups().value.single().spaces.first { it.id == "sp_a" }
+        assertEquals(lockedFolder, space.folder)
+        assertTrue(space.folderLocked)
+    }
+
     /** Move reorders the spaces array inside the pinned group; at the group or list edge nothing changes. */
     @Test
     fun moveReordersTheArrayWithinThePinnedGroup() = runTest {

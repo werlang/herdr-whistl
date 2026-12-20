@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pinned spaces start agents in their locked folder.** A pinned space now opens new agents in the folder the desktop
+  locked for it instead of falling back to the space's old stored folder. Unpinned spaces, and pinned spaces without a
+  locked folder, still prefer a live terminal's working folder and then the space's folder. The desktop needs the
+  matching spaces-plus 0.4.0 for the lock to be visible.
+
 ## [0.18.0] - 2026-12-18
 
 ### Changed

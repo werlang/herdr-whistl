@@ -281,8 +281,9 @@ class DefaultAgentsRepository(
     ): StartResult {
         val group = spaces.groups().value.firstOrNull { it.machineId == machineId }
         val space = group?.spaces?.firstOrNull { it.id == spaceId } ?: return StartResult.UnknownSpace
-        // Single source of truth shared with the UI gates: pinned locked folder → deepest live terminal cwd → stored
-        // folder. Unverified live paths are probed on the current connection before terminal.run.
+        // Single source of truth shared with the UI gates: a pinned space's locked folder (spaces-plus.locked_folder) →
+        // deepest live terminal cwd → effective folder. Unverified live paths are probed on the current connection before
+        // terminal.run.
         val launch = when (val decision = spaceLaunchFolder(group, space, agents.value)) {
             is SpaceLaunchFolder.Ready -> decision
             SpaceLaunchFolder.MachineOffline -> return StartResult.Offline

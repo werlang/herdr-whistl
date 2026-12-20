@@ -130,7 +130,7 @@ data class PickerUi(val choices: List<StartChoice>, val starting: Boolean, val p
  * @property missing `true` when the space is no longer on its machine; the screen says so and offers Back.
  * @property name the space's name.
  * @property machineName the machine's name.
- * @property folder the folder as stored.
+ * @property folder the space's effective folder.
  * @property folderState the folder's state.
  * @property machineOffline whether the machine is offline; the rows are shown without a connection.
  * @property agents the agents of the space.

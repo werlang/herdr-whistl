@@ -417,7 +417,14 @@ class SpaceDetailViewModelTest {
     /** A pinned space with a locked folder stays enabled with a live terminal elsewhere, and does not fall back if the locked folder is unavailable. */
     @Test
     fun aPinnedSpaceWithLockedFolderUsesOnlyItsLockedFolder() {
-        val pinned = SpaceRecord(id = SPACE, name = "pinned", folder = "/srv/locked", pinned = true, order = 0)
+        val pinned = SpaceRecord(
+            id = SPACE,
+            name = "pinned",
+            folder = "/srv/locked",
+            pinned = true,
+            order = 0,
+            folderLocked = true,
+        )
         val liveElsewhere = MachineAgent(
             machineId = MACHINE,
             agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/other")),
