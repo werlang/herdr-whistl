@@ -163,6 +163,28 @@ class AgentsActTest {
         assertEquals("nothing was sent", 0, pipe.written.size)
     }
 
+    /** Pin writes the shared `herdr.pinned` label: "1" to pin, "" to clear. */
+    @Test
+    fun pinWritesAndClearsTheHerdrPinnedLabel() = runTest {
+        val pinned = scriptedPipe(
+            Exchange("label pinned", request("terminal.label", ADDRESS, mapOf("herdr.pinned" to "1")), label.response),
+        )
+        val agentsPinned = repo(this, pinned)
+
+        assertEquals(ActionResult.Done, agentsPinned.act(MACHINE, ADDRESS, AgentAction.SetPinned(true)))
+        val sentPinned = Json.parseToJsonElement(pinned.written.single()).jsonObject["params"]?.jsonObject?.get("labels")?.jsonObject
+        assertEquals("1", sentPinned?.get("herdr.pinned")?.jsonPrimitive?.content)
+
+        val unpinned = scriptedPipe(
+            Exchange("label unpinned", request("terminal.label", ADDRESS, mapOf("herdr.pinned" to "")), label.response),
+        )
+        val agentsUnpinned = repo(this, unpinned)
+
+        assertEquals(ActionResult.Done, agentsUnpinned.act(MACHINE, ADDRESS, AgentAction.SetPinned(false)))
+        val sentUnpinned = Json.parseToJsonElement(unpinned.written.single()).jsonObject["params"]?.jsonObject?.get("labels")?.jsonObject
+        assertEquals("", sentUnpinned?.get("herdr.pinned")?.jsonPrimitive?.content)
+    }
+
     /** A missing terminal is reported as gone, so the row can be allowed to disappear. */
     @Test
     fun aMissingTerminalIsGone() = runTest {

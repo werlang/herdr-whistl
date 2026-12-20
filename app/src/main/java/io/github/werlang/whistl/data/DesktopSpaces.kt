@@ -1,5 +1,7 @@
 package io.github.werlang.whistl.data
 
+import io.github.werlang.whistl.domain.Agent
+import io.github.werlang.whistl.domain.Terminal
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -8,8 +10,8 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * The document the Herdr desktop app keeps its spaces in, on the same core (0.7.3).
  *
- * Reading it is what makes the two apps agree without the user typing anything: a space made on the desktop shows up here,
- * with the desktop's own id, so the terminals the desktop started — labelled `herdr.space` with that id — resolve to it.
+ * It is the single source of truth for spaces: Whistl reads and writes it directly via compare-and-set, and every write keeps
+ * each space raw (see [HerdrDocument]) so `tabs`, per-tab `root` and unknown fields survive.
  */
 const val HERDR_DOCUMENT: String = "herdr-app"
 
@@ -17,10 +19,17 @@ const val HERDR_DOCUMENT: String = "herdr-app"
  * One space of the desktop's document.
  *
  * @property id the desktop's space id, `sp` followed by 32 hex characters.
- * @property name the name shown in the desktop app. It is the label; a missing name falls back to the id, never to the folder.
+ * @property name the name shown in the desktop app. A blank or missing name follows the desktop's naming rule: the last
+ *   path segment of a non-blank [folder], and the id only when both name and folder are blank.
  * @property folder the folder the space points at, as typed there; `""` when the desktop has none for it.
+ * @property pinned whether `spaces-plus.pinned` is `true`; absent or `false` is unpinned.
  */
-data class DesktopSpace(val id: String, val name: String, val folder: String)
+data class DesktopSpace(
+    val id: String,
+    val name: String,
+    val folder: String,
+    val pinned: Boolean = false,
+)
 
 /**
  * One tab of a desktop space.
@@ -35,8 +44,8 @@ data class DesktopTab(val spaceId: String, val name: String?)
  *
  * A document that is missing, not an object, or holds no `spaces` array yields nothing. A space without an id is skipped:
  * it has no identity to keep. The folder is optional — on rpi5 the desktop keeps every space with `folder: ""` — and a
- * space with no name takes its id, not a path segment. Nothing throws: this document belongs to another app, and its shape
- * is not this app's to enforce.
+ * space with no name follows the desktop's naming rule: the last path segment of a non-blank folder, else its id when the
+ * folder is blank too. Nothing throws: this document belongs to another app, and its shape is not this app's to enforce.
  *
  * @param value the `value` of `doc.get` for [HERDR_DOCUMENT], or `null`.
  * @return the desktop's spaces, in its order.
@@ -48,8 +57,10 @@ fun parseDesktopSpaces(value: JsonElement?): List<DesktopSpace> {
         val space = element as? JsonObject ?: return@mapNotNull null
         val id = space.text("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val folder = space.text("folder").orEmpty()
-        val name = space.text("name")?.takeIf { it.isNotBlank() } ?: id
-        DesktopSpace(id = id, name = name, folder = folder)
+        val name = space.text("name")?.takeIf { it.isNotBlank() }
+            ?: folder.takeIf { it.isNotBlank() }?.let(::defaultSpaceName)
+            ?: id
+        DesktopSpace(id = id, name = name, folder = folder, pinned = isPinned(space))
     }
 }
 
@@ -95,6 +106,70 @@ fun parseDesktopTabSpaces(value: JsonElement?): Map<String, String> =
     parseDesktopTabs(value).mapValues { (_, tab) -> tab.spaceId }
 
 /**
+ * The desktop tab each terminal pane block belongs to, read from the tabs' `root` trees.
+ *
+ * Each tab's `root` is a tree of nodes (`row`, `column`, `block`) linked by `children`; a pane is a `block` whose
+ * `content.terminal` names the terminal address. The map is keyed by terminal address and keeps the first tab that
+ * holds it. A malformed node, tab or space is skipped, and a document of another shape yields the empty map; nothing
+ * throws.
+ *
+ * @param value the `value` of `doc.get` for [HERDR_DOCUMENT], or `null`.
+ * @return each terminal pane's tab id, keyed by the terminal address.
+ */
+fun parseDesktopTerminalTabs(value: JsonElement?): Map<String, String> {
+    val root = value as? JsonObject ?: return emptyMap()
+    val spaces = root["spaces"] as? JsonArray ?: return emptyMap()
+    val result = LinkedHashMap<String, String>()
+    for (spaceElement in spaces) {
+        val space = spaceElement as? JsonObject ?: continue
+        val tabs = space["tabs"] as? JsonArray ?: continue
+        for (tabElement in tabs) {
+            val tab = tabElement as? JsonObject ?: continue
+            val tabId = tab.text("id")?.takeIf { it.isNotBlank() } ?: continue
+            val tabRoot = tab["root"] as? JsonObject ?: continue
+            collectTerminalTabs(tabRoot, tabId, result)
+        }
+    }
+    return result
+}
+
+/** Walks one tab's `root` tree depth-first, recording each terminal pane's first tab. */
+private fun collectTerminalTabs(node: JsonObject, tabId: String, result: MutableMap<String, String>) {
+    if (node.text("type") == "block") {
+        val terminal = (node["content"] as? JsonObject)?.text("terminal")?.takeIf { it.isNotBlank() }
+        if (terminal != null) result.putIfAbsent(terminal, tabId)
+    }
+    val children = node["children"] as? JsonArray ?: return
+    for (child in children) {
+        val childObject = child as? JsonObject ?: continue
+        collectTerminalTabs(childObject, tabId, result)
+    }
+}
+
+/**
+ * Which Herdr desktop tab holds [terminal] (SPEC §1, §2.4).
+ *
+ * The terminal's own pane block in a tab's `root` wins, matched by its exact address in [terminalTabs]. Otherwise a
+ * top-level terminal's `herdr.tab` label names its tab by id, but only when the tab exists in [knownTabIds]. A
+ * sub-agent (`parent` set) never resolves to its parent's tab.
+ *
+ * @param terminal the terminal to resolve.
+ * @param terminalTabs the tab of each terminal pane, from [parseDesktopTerminalTabs].
+ * @param knownTabIds the tab ids the machine's desktop document holds.
+ * @return the tab id, or `null` when the terminal is in no desktop tab.
+ */
+fun agentTabId(
+    terminal: Terminal,
+    terminalTabs: Map<String, String>,
+    knownTabIds: Set<String>,
+): String? {
+    terminalTabs[terminal.address]?.takeIf { it.isNotBlank() }?.let { return it }
+    if (terminal.parent != null) return null
+    val label = terminal.labels[Agent.HERDR_TAB_LABEL]?.takeIf { it.isNotBlank() } ?: return null
+    return label.takeIf { it in knownTabIds }
+}
+
+/**
  * The desktop's spaces that this app does not have yet.
  *
  * Only the id decides: a space is already here when its id is here. The folder does not, because the desktop may keep
@@ -115,7 +190,7 @@ fun adoptedSpaces(own: List<SpaceRecord>, desktop: List<DesktopSpace>): List<Spa
                 id = space.id,
                 name = space.name,
                 folder = space.folder,
-                pinned = false,
+                pinned = space.pinned,
                 order = own.size + index,
                 herdrName = space.name,
                 nameOverride = false,

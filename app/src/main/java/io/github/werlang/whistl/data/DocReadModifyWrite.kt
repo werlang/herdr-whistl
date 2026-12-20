@@ -41,3 +41,38 @@ suspend fun docReadModifyWrite(
         }
     }
 }
+
+/**
+ * Reads [HERDR_DOCUMENT], applies [transform] to its raw [HerdrDocument], and writes it back with compare-and-set.
+ *
+ * This is the write path for spaces: the desktop document is the single source of truth, and keeping each space as its raw
+ * [kotlinx.serialization.json.JsonObject] preserves `tabs`, per-tab `root`, unknown space and tab fields, and unknown keys
+ * inside `spaces-plus` on every attempt. A missing or `null` document reads as [HerdrDocument] with no spaces, so the first
+ * write creates `{ "spaces": [...] }` with no other top-level keys.
+ *
+ * @param client the typed hc client.
+ * @param maxAttempts the number of write attempts allowed; the last [Conflict] is rethrown. Must be at least 1.
+ * @param transform the change to apply to the document read; it may run once per attempt and must be pure.
+ * @return the document as written.
+ * @throws Conflict after [maxAttempts] conflicting writes.
+ * @throws IllegalArgumentException when [maxAttempts] is below 1.
+ */
+suspend fun herdrDocReadModifyWrite(
+    client: HcClient,
+    maxAttempts: Int,
+    transform: (HerdrDocument) -> HerdrDocument,
+): HerdrDocument {
+    require(maxAttempts >= 1) { "maxAttempts must be at least 1" }
+    var conflicts = 0
+    while (true) {
+        val read = client.docGet(HERDR_DOCUMENT)
+        val next = transform(HerdrDocument.fromJson(read.value))
+        try {
+            client.docSet(HERDR_DOCUMENT, next.toJson(), read.version)
+            return next
+        } catch (conflict: Conflict) {
+            conflicts++
+            if (conflicts >= maxAttempts) throw conflict
+        }
+    }
+}

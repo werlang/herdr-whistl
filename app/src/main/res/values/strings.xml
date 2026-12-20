@@ -64,6 +64,7 @@
     <string name="agent_notice_finished_a11y">This program has finished. It is read-only.</string>
     <string name="agent_notice_blocked">The program refused the text. Try again.</string>
     <string name="agent_notice_refused">The machine did not accept that. Try again.</string>
+    <string name="agent_notice_opencode_needs_message">OpenCode needs a first message before its model can be changed here.</string>
 
     <!-- Agent chat (SPEC §2.5). Terminal is the default surface; the transcript is normalized and never parsed from the screen. -->
     <string name="agent_view_terminal">Terminal</string>
@@ -162,7 +163,20 @@
     <string name="agent_chat_image_attachment">Image</string>
 
     <!-- Model switcher (SPEC §2.5). Model and harness names are product names and are not translated. -->
-    <string name="agent_model_title">Switch model</string>
+    <string name="agent_model_title">Change model</string>
+    <string name="agent_model_menu_action">Change model</string>
+    <string name="agent_model_menu_description">Change model</string>
+    <string name="agent_model_models_button">Models</string>
+    <string name="agent_model_back">Back</string>
+    <string name="agent_model_loading">Discovering models…</string>
+    <string name="agent_model_unavailable">The harness did not report models.</string>
+    <string name="agent_model_staged_hint">Switches to %1$s on release</string>
+    <string name="agent_model_staged_apply">Apply</string>
+    <string name="agent_model_staged_cancel">Cancel</string>
+    <string name="agent_model_effort_hint">Applies when you release</string>
+    <string name="agent_model_effort_hint_dragging">Release to apply</string>
+    <string name="agent_model_effort_hint_staged">Pick an effort, then release to apply both</string>
+    <string name="agent_model_effort_slider_description">Effort level: %1$s</string>
     <string name="agent_model_more">More models…</string>
     <string name="agent_model_other">Other model…</string>
     <string name="agent_model_custom_label">Model ID</string>
@@ -177,9 +191,8 @@
     <string name="agent_model_effort">Effort</string>
     <string name="agent_model_chip">Model</string>
     <string name="agent_model_pending">%1$s · …</string>
-    <string name="agent_model_chip_description">Model: %1$s. Switch model.</string>
-    <string name="agent_model_menu_description">Model: %1$s. Switch model.</string>
-    <string name="agent_model_chip_description_unknown">Switch model.</string>
+    <string name="agent_model_chip_description">Model: %1$s. Change model.</string>
+    <string name="agent_model_chip_description_unknown">Change model.</string>
     <string name="agent_model_chip_description_pending">Switching model to %1$s.</string>
     <string name="agent_model_chip_description_offline">Model switching is off while the machine is offline.</string>
     <string name="agent_model_chip_description_finished">Model switching is off because the agent finished.</string>
@@ -187,18 +200,16 @@
     <string name="agent_model_flash_opened">Opened %1$s</string>
     <string name="agent_model_flash_set">Model set to %1$s</string>
     <string name="agent_model_flash_effort">Effort set to %1$s</string>
-    <string name="agent_model_note_default">Default</string>
-    <string name="agent_model_note_balanced">Balanced</string>
-    <string name="agent_model_note_deep_reasoning">Deep reasoning</string>
-    <string name="agent_model_note_fastest">Fastest</string>
-    <string name="agent_model_note_plan_with_opus">Plan with Opus</string>
-    <string name="agent_model_note_flagship">Flagship</string>
-    <string name="agent_model_note_coding">Coding</string>
-    <string name="agent_model_note_compact">Compact</string>
+    <string name="agent_model_effort_default">Default</string>
+    <string name="agent_model_effort_auto">Auto</string>
+    <string name="agent_model_effort_none">None</string>
+    <string name="agent_model_effort_minimal">Minimal</string>
     <string name="agent_model_effort_low">Low</string>
     <string name="agent_model_effort_medium">Medium</string>
     <string name="agent_model_effort_high">High</string>
+    <string name="agent_model_effort_xhigh">xHigh</string>
     <string name="agent_model_effort_max">Max</string>
+    <string name="agent_model_effort_ultra">Ultra</string>
     <!-- Shortcut key names, for accessibility. The glyphs on the keys are not translated. -->
     <string name="key_esc">Escape</string>
     <string name="key_tab">Tab</string>

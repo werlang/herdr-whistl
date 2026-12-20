@@ -195,7 +195,8 @@ class StaticAgents(initial: List<MachineAgent> = emptyList()) : AgentsRepository
     override val blockedCount: MutableStateFlow<Int> = MutableStateFlow(0)
 
     /** Starting is not part of these tests; a test that needs it uses the real repository. */
-    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult = StartResult.Offline
+    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice, tabId: String?): StartResult =
+        StartResult.Offline
 
     /** The address and action of the last `act`, so a test can assert what the list sent. */
     var acted: Pair<String, AgentAction>? = null

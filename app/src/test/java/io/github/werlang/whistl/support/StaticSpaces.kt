@@ -3,6 +3,8 @@ package io.github.werlang.whistl.support
 import io.github.werlang.whistl.data.MachineSpaces
 import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.SpacesRepository
+import io.github.werlang.whistl.data.TabRename
+import io.github.werlang.whistl.domain.Terminal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -31,6 +33,8 @@ class StaticSpaces(initial: List<MachineSpaces>) : SpacesRepository {
     override suspend fun moveUp(machineId: String, spaceId: String): SpaceResult = SpaceResult.MachineOffline
 
     override suspend fun moveDown(machineId: String, spaceId: String): SpaceResult = SpaceResult.MachineOffline
+
+    override suspend fun renameAgentTab(machineId: String, terminal: Terminal, name: String): TabRename = TabRename.NoTab
 
     override suspend fun close(machineId: String, spaceId: String): SpaceResult = SpaceResult.MachineOffline
 }

@@ -71,6 +71,44 @@ class MachineAgentNameTest {
         assertEquals("Fix / Deploy", agent.displayName)
     }
 
+    /** A desktop tab name wins over the `whistl.name` label; a blank tab name falls to the label, then `where`. */
+    @Test
+    fun aTabNameWinsOverTheWhistlLabelAndABlankTabFallsThrough() {
+        val named = Terminal(
+            address = "t16b",
+            name = null,
+            argv = listOf("claude"),
+            cwd = null,
+            labels = mapOf("where" to "gladcode2 / From where", "whistl.name" to "From label"),
+            state = TerminalState.Live,
+            status = AgentStatus.Working,
+            turn = 0,
+            exitCode = null,
+            createdMs = null,
+            finishedMs = null,
+            title = null,
+            pid = null,
+            signal = null,
+            reason = null,
+            keep = false,
+        )
+        val space = SpaceRecord(id = "sp1", name = "space", folder = "", pinned = false, order = 0)
+
+        assertEquals(
+            "Desk",
+            MachineAgent("rpi5", Agent(named), space, tabName = "Desk", herdrSpaceName = "gladcode2").displayName,
+        )
+        assertEquals(
+            "From label",
+            MachineAgent("rpi5", Agent(named), space, tabName = "  ", herdrSpaceName = "gladcode2").displayName,
+        )
+        val unlabeled = named.copy(labels = mapOf("where" to "gladcode2 / From where"))
+        assertEquals(
+            "From where",
+            MachineAgent("rpi5", Agent(unlabeled), space, tabName = "", herdrSpaceName = "gladcode2").displayName,
+        )
+    }
+
     /** A trailing separator in `where` falls back instead of using the space name, while a tab ending with `/` is kept. */
     @Test
     fun whereHandlesTrailingSeparatorAndTrailingSlashInTabName() {

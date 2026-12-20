@@ -19,13 +19,15 @@ data class Agent(val terminal: Terminal) {
     val spaceId: String?
         get() = terminal.labels[SPACE_LABEL] ?: terminal.labels[HERDR_SPACE_LABEL]
 
+    /** Whether the terminal carries a non-empty `herdr.pinned` label, the shared pin written by the desktop and Whistl. */
+    val isPinned: Boolean
+        get() = !terminal.labels[HERDR_PINNED_LABEL].isNullOrEmpty()
+
     /**
-     * The name to show: the one the user gave it in Whistl, else the Herdr desktop's tab, else the core's own name, else the
-     * program's name, else the address. The screens with the desktop's tab map call [terminalDisplayName] with the tab name;
-     * this property is the same rule without that context.
-     *
-     * The core cannot rename a live terminal, so a rename is a label ([NAME_LABEL]) that wins over every name it was started
-     * with (phase 9, SPEC §2.4).
+     * The name to show with no desktop document in hand: the `whistl.name` label, else the `where` text, else the core
+     * names (SPEC §1). The screens with the machine's desktop read call [terminalDisplayName] with the resolved tab name,
+     * whose non-blank tab name wins first; a Rename writes that desktop tab when the terminal belongs to one and falls
+     * back to the `whistl.name` label when it does not (SPEC §2.4).
      */
     val displayName: String
         get() = terminalDisplayName(terminal)
@@ -49,22 +51,28 @@ data class Agent(val terminal: Terminal) {
          */
         const val HERDR_WHERE_LABEL: String = "where"
 
-        /** The hc label that carries a name the user chose. */
+        /** The hc label that carries a name the user chose when the terminal is in no Herdr desktop tab (SPEC §2.4). */
         const val NAME_LABEL: String = "whistl.name"
+
+        /** The shared terminal pin label: any non-empty value means pinned; the desktop's `terminal.pin` writes it too. */
+        const val HERDR_PINNED_LABEL: String = "herdr.pinned"
     }
 }
 
 /**
- * The name every surface shows for a terminal (SPEC §1, §2): the Whistl rename, the Herdr desktop's tab, its `where` text,
- * the core's explicit name, the core's agent identity, the program's file name, then the address.
+ * The name every surface shows for a terminal (SPEC §1, §2): the non-blank name of the Herdr desktop tab the terminal
+ * resolves to, the Whistl rename label (`whistl.name`), its `where` text, the core's explicit name, the core's agent
+ * identity, the program's file name, then the address.
  *
- * The tab is matched by exact id (the desktop's document), never by splitting its name, so a tab named `Fix / Deploy` keeps
- * its whole name. `where` is `space / tab`; with the space's name in hand the exact prefix is removed, which also preserves
- * ` / ` inside the tab. Without that context the last ` / ` segment is used, which is documented in SPEC §1. The dynamic
- * `title` is deliberately not used: it is the program's running title, not the terminal's name.
+ * The tab is resolved by the terminal's own pane block in a tab's `root`, else by `herdr.tab` for a top-level terminal,
+ * and its name is matched by exact id, never by splitting its name, so a tab named `Fix / Deploy` keeps its whole name.
+ * `where` is `space / tab`; with the space's name in hand the exact prefix is removed, which also preserves ` / ` inside
+ * the tab. Without that context the last ` / ` segment is used, which is documented in SPEC §1. The dynamic `title` is
+ * deliberately not used: it is the program's running title, not the terminal's name.
  *
  * @param terminal the terminal to name.
- * @param tabName the name of the desktop tab whose id the terminal carries, or `null` when there is none.
+ * @param tabName the non-blank name of the desktop tab the terminal resolves to, or `null` when it is in no tab or the
+ *   tab has no non-blank name.
  * @param spaceName the name of the space the terminal matched, for removing the exact prefix of `where`.
  * @return the name to show.
  */
@@ -72,8 +80,8 @@ fun terminalDisplayName(
     terminal: Terminal,
     tabName: String? = null,
     spaceName: String? = null,
-): String = terminal.labels[Agent.NAME_LABEL]?.trim()?.takeIf { it.isNotEmpty() }
-    ?: tabName?.trim()?.takeIf { it.isNotEmpty() }
+): String = tabName?.trim()?.takeIf { it.isNotEmpty() }
+    ?: terminal.labels[Agent.NAME_LABEL]?.trim()?.takeIf { it.isNotEmpty() }
     ?: whereName(terminal.where, spaceName)
     ?: whereName(terminal.labels[Agent.HERDR_WHERE_LABEL], spaceName)
     ?: terminal.name?.trim()?.takeIf { it.isNotEmpty() }

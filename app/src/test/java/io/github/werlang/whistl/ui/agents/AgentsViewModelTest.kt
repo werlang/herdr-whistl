@@ -2,6 +2,7 @@ package io.github.werlang.whistl.ui.agents
 
 import io.github.werlang.whistl.data.FolderResolver
 import io.github.werlang.whistl.data.PinnedAgents
+import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.AgentStatus
 import io.github.werlang.whistl.domain.Clock
@@ -35,6 +36,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,9 +53,15 @@ class AgentsViewModelTest {
     @get:Rule
     val main = MainDispatcherRule()
 
+    /** The desktop document that holds the space `web`, which the default test terminals' labels name. */
+    private fun webDesktop(): JsonObject = desktopDocJson(
+        listOf(desktopSpaceJson("web", "web", "/home/u/web")),
+    )
+
     /** A stack with one connected machine (`mac`) and [terminals] in its events snapshot. */
     private suspend fun TestScope.listing(vararg terminals: JsonObject): Pair<RepoStack, AgentsViewModel> {
         val h = RepoStack(this)
+        h.core.desktop = webDesktop()
         h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(1, terminals.toList())) }
         h.addMachine()
         runCurrent()
@@ -134,6 +142,40 @@ class AgentsViewModelTest {
         assertEquals("web", vm.state.value.filterName)
     }
 
+    /**
+     * A terminal whose doc space was closed leaves All/NeedsYou/Working/Idle and appears under NoSpace, matching the
+     * desktop's membership instead of trusting an orphaned space label.
+     */
+    @Test
+    fun aTerminalWhoseSpaceWasClosedMovesToNoSpaceInEveryOtherChip() = runTest {
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(listOf(desktopSpaceJson("sp_a", "web", "/home/u/web")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(1, listOf(terminalJson("t-1", status = "working", labels = mapOf("whistl.space" to "sp_a")))),
+            )
+        }
+        val machineId = h.addMachine()
+        runCurrent()
+        val vm = AgentsViewModel(h.agents, h.machines, FakePins(), h.spaces, StaticInstalled())
+        runCurrent()
+        assertEquals(listOf("t-1"), vm.state.value.rows.map { it.address })
+        assertEquals(1, vm.state.value.chips.first { it.filter == AgentsFilter.Working }.count)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.close(machineId, "sp_a"))
+        runCurrent()
+
+        val state = vm.state.value
+        assertEquals(0, state.chips.first { it.filter == AgentsFilter.All }.count)
+        assertEquals(0, state.chips.first { it.filter == AgentsFilter.Working }.count)
+        assertEquals(0, state.chips.first { it.filter == AgentsFilter.NeedsYou }.count)
+        assertEquals(0, state.chips.first { it.filter == AgentsFilter.Idle }.count)
+        assertEquals(1, state.chips.first { it.filter == AgentsFilter.NoSpace }.count)
+        vm.select(AgentsFilter.NoSpace)
+        runCurrent()
+        assertEquals(listOf("t-1"), vm.state.value.rows.map { it.address })
+    }
+
     /** A terminal no space claims shows up only under its own chip: the list of agents is the spaces' (0.6.3). */
     @Test
     fun aTerminalNoSpaceClaimsIsOnlyUnderTheNoSpaceChip() = runTest {
@@ -196,14 +238,14 @@ class AgentsViewModelTest {
         )
     }
 
-    /** A row names the machine and carries its status; an unlabelled agent has no space. */
+    /** A row names the machine and its doc space and carries its status. */
     @Test
     fun aRowNamesTheMachineAndItsStatus() = runTest {
         val (_, vm) = listing(terminalJson("t-blocked", status = "blocked"))
 
         val row = vm.state.value.rows.single()
         assertEquals("mac", row.machineName)
-        assertEquals(null, row.spaceName)
+        assertEquals("web", row.spaceName)
         assertEquals(AgentStatus.Blocked, row.status)
         assertTrue(row.waiting)
     }
@@ -251,23 +293,25 @@ class AgentsViewModelTest {
         assertEquals("Codex", vm.state.value.rows.single().name)
     }
 
-    /** A Whistl Rename of the space does not break the `where` prefix, which keeps the raw Herdr name. */
+    /** A Whistl Rename updates the space in herdr-app; the exact desktop tab id keeps the tab name whole. */
     @Test
-    fun aRenamedSpaceStillSplitsWhereByTheHerdrName() = runTest {
+    fun aRenamedSpaceUpdatesTheDocumentAndKeepsTheTabName() = runTest {
         val terminal = terminalJson(
             "t-where",
             name = null,
-            labels = mapOf("herdr.space" to "sp9aed68", "where" to "gladcode2 / Fix / Deploy"),
+            labels = mapOf("herdr.space" to "sp9aed68", "herdr.tab" to "tb1", "where" to "gladcode2 / Fix / Deploy"),
         )
-        val (h, vm) = listingWithDesktop(gladcodeDesktop(tabName = null), terminal)
+        val (h, vm) = listingWithDesktop(gladcodeDesktop(tabName = "Fix / Deploy"), terminal)
         val machineId = h.machines.machines().value.single().id
 
         assertEquals("Fix / Deploy", vm.state.value.rows.single().name)
-        assertEquals(io.github.werlang.whistl.data.SpaceResult.Done("sp9aed68"), h.spaces.rename(machineId, "sp9aed68", "mine"))
+        assertEquals(SpaceResult.Done("sp9aed68"), h.spaces.rename(machineId, "sp9aed68", "mine"))
         runCurrent()
 
         assertEquals("mine", vm.state.value.rows.single().spaceName)
         assertEquals("Fix / Deploy", vm.state.value.rows.single().name)
+        val stored = h.core.desktop!!["spaces"]!!.jsonArray.single().jsonObject
+        assertEquals("mine", stored.getValue("name").jsonPrimitive.content)
     }
 
     /** The top-level `where` some hc paths compose is accepted too, for the sample `hc ls` prints. */
@@ -285,9 +329,9 @@ class AgentsViewModelTest {
         assertEquals("OpenCode", vm.state.value.rows.single().name)
     }
 
-    /** The explicit Whistl rename wins over the desktop tab and over `where`. */
+    /** The desktop tab's name wins over a leftover `whistl.name` label, `where` and the started name. */
     @Test
-    fun aCustomNameWinsOverTheDesktopTab() = runTest {
+    fun aDesktopTabNameWinsOverTheWhistlLabel() = runTest {
         val terminal = terminalJson(
             "t-named",
             name = null,
@@ -301,7 +345,7 @@ class AgentsViewModelTest {
 
         val (_, vm) = listingWithDesktop(gladcodeDesktop(), terminal)
 
-        assertEquals("Deploy", vm.state.value.rows.single().name)
+        assertEquals("Claude Code", vm.state.value.rows.single().name)
     }
 
     /** The explicit name the core was given is preserved when no tab or where supplies one. */
@@ -385,10 +429,34 @@ class AgentsViewModelTest {
     fun pinnedSpaceWithLockedFolderUsesLockedFolderDespiteLiveTerminalElsewhere() = runTest {
         val h = RepoStack(this)
         h.core.missingFolders += "/srv/missing"
-        h.core.value = spacesDocJson(
+        h.core.desktop = desktopDocJson(
             listOf(
-                spaceJson("sp_pin_ok", "pinned-ok", "/srv/locked", pinned = true),
-                spaceJson("sp_pin_bad", "pinned-bad", "/srv/missing", pinned = true),
+                desktopSpaceJson(
+                    "sp_pin_ok",
+                    "pinned-ok",
+                    "/Users/me",
+                    extra = mapOf(
+                        "spaces-plus" to JsonObject(
+                            mapOf(
+                                "pinned" to JsonPrimitive(true),
+                                "locked_folder" to JsonPrimitive("/srv/locked"),
+                            ),
+                        ),
+                    ),
+                ),
+                desktopSpaceJson(
+                    "sp_pin_bad",
+                    "pinned-bad",
+                    "/Users/me",
+                    extra = mapOf(
+                        "spaces-plus" to JsonObject(
+                            mapOf(
+                                "pinned" to JsonPrimitive(true),
+                                "locked_folder" to JsonPrimitive("/srv/missing"),
+                            ),
+                        ),
+                    ),
+                ),
             ),
         )
         h.connector.eventsPipeFactory = {
@@ -505,6 +573,9 @@ class AgentsViewModelTest {
             .map { it.jsonObject }
 
         val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            listOf(desktopSpaceJson("sp_306e2132ff10df33", "web", "/home/u/web")),
+        )
         h.connector.eventsPipeFactory = { snapshotPipe(eventsSnapshot(350, snapshotTerminals)) }
         h.addMachine()
         runCurrent()
@@ -620,6 +691,7 @@ class AgentsViewModelTest {
     fun activeAgentsKeepStableOrderAcrossMetadataChurnAndPromoteOnAttention() = runTest {
         var now = 1_000L
         val h = RepoStack(this, clock = Clock { now })
+        h.core.desktop = webDesktop()
         h.connector.eventsPipeFactory = {
             snapshotPipe(
                 eventsSnapshot(

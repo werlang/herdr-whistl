@@ -33,6 +33,7 @@ import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.FolderResolution
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
+import io.github.werlang.whistl.data.TabRename
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.data.defaultSpaceName
 import io.github.werlang.whistl.data.hasSpace
@@ -62,8 +63,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.LimitsResult
+import io.github.werlang.whistl.core.chat.OpenCodeTranscriptCommand
+import io.github.werlang.whistl.data.ModelCatalogRepository
+import io.github.werlang.whistl.data.ModelCatalogResult
+import io.github.werlang.whistl.domain.DiscoveredModelCatalog
 import io.github.werlang.whistl.domain.LimitWindow
 import io.github.werlang.whistl.domain.LimitsReport
+import io.github.werlang.whistl.domain.ModelCatalogDiscovery
 import io.github.werlang.whistl.domain.ProviderLimits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -96,6 +102,8 @@ class FakeCore : DemoCore {
     private val demoChat = DemoChatTranscriptService()
 
     override val chat: ChatTranscriptService = demoChat
+
+    override val modelCatalogs: ModelCatalogRepository = DemoModelCatalogs()
 
     /**
      * Seeds the chat conversation of a demo terminal, for a screenshot state. The app never calls it.
@@ -536,7 +544,7 @@ private class FakeState {
             address = address,
             status = if (known != null) AgentStatus.Working else null,
             cwd = space.folder,
-            labels = mapOf(Agent.SPACE_LABEL to spaceId),
+            labels = mapOf(Agent.HERDR_SPACE_LABEL to spaceId, Agent.SPACE_LABEL to spaceId),
             name = known?.agent?.displayName ?: "shell",
         ).copy(argv = argv)
         terminals[machineId] = terminals[machineId].orEmpty() + started
@@ -547,8 +555,8 @@ private class FakeState {
 
     /**
      * Acts on a demo agent: the list's menu, on the fake core (phase 9, SPEC §2.4). Stopping finishes the terminal,
-     * closing removes it, renaming writes the `whistl.name` label, and an interrupt changes nothing because the demo
-     * agents are not really running.
+     * closing removes it, renaming writes the `whistl.name` label (the demo has no desktop document, so it uses the
+     * label fallback), and an interrupt changes nothing because the demo agents are not really running.
      *
      * @param machineId the machine.
      * @param address the terminal address.
@@ -565,6 +573,13 @@ private class FakeState {
             AgentAction.Close -> list.filterNot { it.address == address }
             is AgentAction.Rename -> list.map {
                 if (it.address == address) it.copy(labels = it.labels + (Agent.NAME_LABEL to action.name.trim())) else it
+            }
+            is AgentAction.SetPinned -> list.map {
+                if (it.address == address) {
+                    it.copy(labels = it.labels + (Agent.HERDR_PINNED_LABEL to if (action.pinned) "1" else ""))
+                } else {
+                    it
+                }
             }
         }
         publish()
@@ -769,7 +784,7 @@ private class FakeAgents(private val state: FakeState) : AgentsRepository {
 
     override val blockedCount: StateFlow<Int> = state.blockedFlow.asStateFlow()
 
-    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult =
+    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice, tabId: String?): StartResult =
         state.startTerminal(machineId, spaceId, choice)
 
     override suspend fun act(machineId: String, address: String, action: AgentAction): ActionResult =
@@ -836,6 +851,8 @@ private class FakeSpaces(private val state: FakeState) : SpacesRepository {
 
     override suspend fun moveDown(machineId: String, spaceId: String): SpaceResult =
         change(machineId, spaceId) { doc -> doc.moved(spaceId, up = false) }
+
+    override suspend fun renameAgentTab(machineId: String, terminal: Terminal, name: String): TabRename = TabRename.NoTab
 
     override suspend fun close(machineId: String, spaceId: String): SpaceResult {
         val known = state.document(machineId) ?: return SpaceResult.UnknownSpace(spaceId)
@@ -980,4 +997,48 @@ private class FakeLimits : LimitsRepository {
     override fun reports(): StateFlow<Map<String, LimitsResult>> = answers
 
     override suspend fun refresh(machineId: String) = Unit
+}
+
+/** Sample discovered catalogs for demo mode, parsed through [ModelCatalogDiscovery] without touching a machine. */
+private class DemoModelCatalogs : ModelCatalogRepository {
+    private val byHarness: Map<String, DiscoveredModelCatalog> = mapOf(
+        "claude-code" to ModelCatalogDiscovery.parseClaudeModelsResponse(
+            """{"type":"control_response","request_id":"1","response":{"subtype":"success","response":{"models":[""" +
+                """{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"sonnet","displayName":"Claude Sonnet 4.6","resolvedModel":"claude-sonnet-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"opus","displayName":"Claude Opus 4.6","resolvedModel":"claude-opus-4-6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},""" +
+                """{"value":"haiku","displayName":"Claude Haiku 4.5","resolvedModel":"claude-haiku-4-5","supportsEffort":false,"supportedEffortLevels":[]}""" +
+                """]}}}""",
+        ),
+        "codex" to ModelCatalogDiscovery.parseCodexModelsResponse(
+            """{"jsonrpc":"2.0","id":2,"result":{"data":[""" +
+                """{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}]},""" +
+                """{"id":"gpt-5.3-codex","model":"gpt-5.3-codex","displayName":"GPT-5.3 Codex","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}""" +
+                """]}}""",
+        ),
+        "antigravity" to ModelCatalogDiscovery.parseAntigravityModelsOutput(
+            "ID\tNAME\n" +
+                "gemini-4-neon-low\tGemini 4 Neon (Low)\n" +
+                "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n" +
+                "gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+                "claude-opus-4-6-thinking\tClaude Opus 4.6 Thinking\n",
+        ),
+        "opencode" to ModelCatalogDiscovery.parseOpenCodeModelsResponse(
+            """{"data":[{"modelID":"claude-sonnet-4-6","providerID":"anthropic","name":"Claude Sonnet 4.6","type":"chat","variants":[{"id":"low"},{"id":"high"}]}]}""",
+            """{"data":[{"id":"anthropic","name":"Anthropic"}]}""",
+        ),
+    )
+
+    override suspend fun discover(machineId: String, harnessId: String, force: Boolean): ModelCatalogResult =
+        byHarness[harnessId]?.let(ModelCatalogResult::Ready) ?: ModelCatalogResult.Unavailable
+
+    override fun cached(machineId: String, harnessId: String): DiscoveredModelCatalog? = byHarness[harnessId]
+
+    override suspend fun switchOpenCodeModel(
+        machineId: String,
+        sessionId: String,
+        modelId: String,
+        providerId: String,
+        variant: String,
+    ): Boolean = OpenCodeTranscriptCommand.isValidSessionId(sessionId)
 }

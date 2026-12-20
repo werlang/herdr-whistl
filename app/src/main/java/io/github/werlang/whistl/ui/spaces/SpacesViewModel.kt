@@ -113,7 +113,7 @@ data class AgentDot(
  * @property machineId the machine.
  * @property spaceId the space.
  * @property name the space's name.
- * @property folder the folder as stored.
+ * @property folder the space's effective folder.
  * @property pinned whether the space is pinned.
  * @property agents one dot per agent of the space.
  * @property waitingCount how many of those agents wait for the user: the waiting badge when it is above zero.

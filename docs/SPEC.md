@@ -13,36 +13,47 @@ https://claude.ai/artifact/GErDLM34YhtZjk5vTV9j3a
 | Concept | What it is | Where it lives |
 |---|---|---|
 | **Machine** | A computer reachable over SSH that runs herdr-core. | App storage (connection settings, pinned host key, credentials encrypted). |
-| **Space** | A named folder on one machine where agents work. Pure app abstraction. | A JSON document named `whistl` in **that machine's** core (`doc.get` / `doc.set`), cached locally. |
-| **Agent** | A terminal on a machine's core, started in the space's folder. | The core. Membership is the terminal label `whistl.space=<space id>`, or the desktop's `herdr.space` / `herdr.tab` resolved to a space. |
+| **Space** | A named folder on one machine where agents work. Pure app abstraction. | The core's `herdr-app` document (the desktop's and Whistl's single source of truth), cached locally. The legacy `whistl` document is migrated once and never authoritative again. |
+| **Agent** | A terminal on a machine's core, started in the space's folder. | The core. Membership is a terminal resolved to a doc space by its `herdr.space` / `whistl.space` label, its `herdr.tab`, its `cwd`, or its parent/ancestor chain (sub-agents). Pinning is the shared terminal label `herdr.pinned`. |
 
 An agent belongs to the first of these matches on its machine: the
 `whistl.space` label from this app, or `herdr.space` from Herdr desktop,
 naming a space by id; the `herdr.tab` label naming a tab the desktop's
 document maps to a space; a space whose folder equals the terminal's `cwd`,
-the deepest folder winning when spaces nest. Otherwise the agent shows under
-"No space" in the Agents tab. The desktop's own spaces are adopted with their
-ids (§5), so a space made there works here without retyping the folder.
+the deepest folder winning when spaces nest. A sub-agent (a terminal whose
+`parent` names another terminal on the same machine) that matches no space
+directly inherits the space of its parent/ancestor. Otherwise the agent
+shows under "No space" in the Agents tab; a terminal whose space was closed
+also falls there.
 
-**Names.** A space's identity is its `id`; its label is the desktop document's
-`name`. The folder is an optional attribute, never a name: a space with
-`folder: ""` is still shown, with its name, and keeps no invented folder line.
-A blank folder is not `/`: it never matches a terminal by `cwd`, is never
-probed, and cannot start an agent until it has a folder.
+**Names.** A space's identity is its `id`; its label is the `herdr-app`
+document's `name`. A blank or missing name follows the desktop's naming rule:
+the last path segment of a non-blank `folder` (`~/code/web-app` -> `web-app`),
+falling back to the `id` only when both name and folder are blank. The folder
+is an optional attribute: a space with `folder: ""` is still shown, with its
+name, and keeps no invented folder line. A blank folder is not `/`: it never
+matches a terminal by `cwd`, is never probed, and cannot start an agent until
+it has a folder.
 
-A terminal's name is the first available of: the `whistl.name` rename; the
-Herdr desktop tab whose id is the terminal's `herdr.tab`, by exact id; the
-tab name in `labels.where` (or the top-level `where` older `hc ls` output
-composes), with the matched space's exact `name / ` prefix removed; when the
-space was renamed here, the raw desktop name is used for that prefix, because
-the Herdr text does not change with the Whistl name. An empty or non-string
-`where` is ignored so the next source is read, and a blank tab after the
-separator is not a name; the terminal's explicit core `name`; the core's
-`status.app` (kept when a later status event carries only a string); the program's file
-name; the address. The dynamic `title` is never used. With no space context,
-`where` falls back to its last ` / ` segment, which is why the exact tab id is
-tried first. This rule is the same on the Spaces card, Space detail, Agents
-list, Agent header and finished-agent notification.
+A terminal's desktop tab is resolved from the `herdr-app` document: the tab
+whose `root` tree contains (recursively through `children`) a `block` whose
+`content.terminal` equals the terminal's address; otherwise, only for a
+terminal with no `parent` (a sub-agent never takes its parent's tab), the tab
+whose id is the terminal's `herdr.tab` label when that tab exists in the
+document; otherwise none. A terminal's name is the first available of: the
+non-blank `name` of that desktop tab (so a name set or renamed on the desktop
+shows here); the non-blank `whistl.name` label; the tab name in `labels.where`
+(or the top-level `where` older `hc ls` output composes), with the matched
+space's exact `name / ` prefix removed; when the space was renamed here, the
+raw desktop name is used for that prefix, because the Herdr text does not
+change with the Whistl name. An empty or non-string `where` is ignored so the
+next source is read, and a blank tab after the separator is not a name; the
+terminal's explicit core `name`; the core's `status.app` (kept when a later
+status event carries only a string); the program's file name; the address.
+The dynamic `title` is never used. With no space context, `where` falls back
+to its last ` / ` segment, which is why the resolved tab is tried first. This
+rule is the same on the Spaces card, Space detail, Agents list, Agent header
+and finished-agent notification.
 
 ## 2. Screens (see prototype)
 
@@ -156,24 +167,30 @@ and the label **New agent**.
    Extended FAB **+ New agent** in the accent colour (enabled while connected with a resolved folder) →
    **picker only**: the agents installed on that machine + "Terminal" (the
    machine's shell). No task text box. Tapping an option starts it and opens it.
-   The launch resolves `cwd` in desktop order: a pinned space's locked folder first, otherwise the deepest `cwd` of a
-   live terminal in that space (breaking depth ties by terminal address), otherwise the space's stored folder. Every
-   chosen path is verified on the current connection before `terminal.run`, and live paths are never written back to the
-   core document. Blank folders with no live terminal and failed or pending probes keep the picker disabled. Timeouts,
-   unreadable HOME and bad probe output get one automatic retry after the other folders are checked. A later document
-   refresh or connection tries failed probes again.
+   The launch resolves `cwd` in desktop order: when the space is pinned and the desktop locked its folder
+   (`spaces-plus.locked_folder`, see §5), only that locked folder is used — a failed check does not fall back to a live
+   terminal; otherwise the deepest `cwd` of a live terminal in that space (breaking depth ties by terminal address),
+   otherwise the space's own `folder`. A pinned space with no locked folder (including when the desktop's `spaces-plus`
+   mod is absent or older than 0.4.0) follows the same rule as an unpinned one: live terminal's cwd, then `folder`.
+   Every chosen path is verified on the current connection before `terminal.run`, and live paths are never written back
+   to the core document. Blank folders with no live terminal and failed or pending probes keep the picker disabled.
+   Timeouts, unreadable HOME and bad probe output get one automatic retry after the other folders are checked. A later
+   document refresh or connection tries failed probes again.
    An empty list says "Tap + to start an agent or a terminal."; a space that is
    gone shows a "Space not found" card with an explanation and **Back to
    Spaces**.
-4. **Agents** — every agent in a space on connected machines, plus **No
-   space** for terminals no space claims; filter chips All / Needs you /
-   Working / Idle / No space with counts. Pinned agents come first; inside
-   the pinned and the unpinned groups the agents that need you (blocked or
-   error) come first, then the other live terminals, then the finished ones,
-   newest order-significant update first (appearance and lifecycle state or
-   status changes; metadata churn such as `title`, `foreground`, `turn`,
-   `keep`, or `labels` does not advance recency so active agents keep a
-   stable order).
+4. **Agents** — every agent in a doc space on connected machines (including
+   sub-agents inheriting their ancestor's space), plus **No space** for
+   terminals no space claims (including terminals whose space was closed);
+   filter chips All / Needs you / Working / Idle / No space with counts.
+   Pinned agents come first; the pin is the core label `herdr.pinned`, shared
+   with the desktop (the old device-only store migrates once when matching
+   live terminals appear). Inside the pinned and the unpinned groups the
+   agents that need you (blocked or error) come first, then the other live
+   terminals, then the finished ones, newest order-significant update first
+   (appearance and lifecycle state or status changes; metadata churn such as
+   `title`, `foreground`, `turn`, `keep`, or `labels` does not advance recency
+   so active agents keep a stable order).
    Each row has an **action sheet** (its overflow button, or a long press), the
    same component the agent's own screen opens: the agent's name and address,
    then **Interrupt** (only while the agent is live), **Close & Remove** in the
@@ -182,10 +199,19 @@ and the label **New agent**.
    Close & Remove asks once, inside the sheet itself, with Cancel and an
    error-coloured confirm. Acting from the list does not open the terminal's
    stream: it takes the machine's lease, sends one command and releases it.
-   Rename writes the `whistl.name` label — the core cannot rename a live
-   terminal — and that label wins over the desktop tab, `where` and every name
-   the terminal was started with, on the row, the card, the Agent header and
-   the notification. Every action reports itself under the chips: interrupted,
+   Rename writes the `name` of the agent's Herdr desktop tab in the `herdr-app`
+   document when the terminal resolves to one (the §1 resolution: its pane
+   block in a tab `root`, else a top-level terminal's `herdr.tab`), keeping
+   every other space, tab, `root` and unknown field untouched, and clears a
+   non-blank `whistl.name` label best-effort once the tab is renamed. Panes in
+   the same desktop tab share that tab's name, and a sub-agent never renames
+   its parent's tab. When the terminal is in no tab — the desktop document is
+   absent, the agent is not in a tab yet, or it is a sub-agent — Rename falls
+   back to writing the `whistl.name` label. The resolved desktop tab's
+   non-blank name wins over `whistl.name`, `where` and every name the terminal
+   was started with, on the row, the card, the Agent header and the
+   notification; a blank or missing tab name falls through the §1 order. A
+   blank name is refused without sending anything. Every action reports itself under the chips: interrupted,
    closed, renamed, pinned, unpinned, machine offline, agent already gone, or the
    core refused it. With no agent anywhere, the empty list says how to start the
    first one — connect a machine, open a space and start one there — unlike an
@@ -329,39 +355,94 @@ and the label **New agent**.
    app, and scrolling above the tail all show the text whole, and a reveal in progress finishes at once. The reply's
    text is whole in the conversation the whole time; only the drawing is cut, so selecting and copying use what is
    shown and the text is never altered.
-   The Agent header's **actions menu** contains the model item in both Terminal and Chat. It shows the current model
-   and effort when known (for example, "Gemini 4 Neon · Medium"), or "Model"/"Modelo" when the current model is
-   unknown. Its accessibility description names the model and says that it can be changed. The composer contains only
-   the text field and Send, so model controls never take typing width. The item appears only for harnesses with a
-   model catalog. Identity follows the same foreground precedence
-   as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns the identity;
-   otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never harness
-   identities. The chip stays visible with the last known model, dimmed to 38% and disabled while the machine is
-   offline, the terminal is gone or finished, or the agent is blocked.
+   The Agent header's **actions menu** contains the model item in both Terminal and Chat. Its label and accessibility
+   description name only the action ("Change model"/"Alterar modelo"), never the active model or effort; the current
+   model and effort are shown once the popover opens. The composer contains only the text field and Send, so model
+   controls never take typing width. The item appears only for known agent harnesses. Identity follows the same
+   foreground precedence as Chat (§5): a foreground process, unwrapped through shells, launchers and runtimes, owns
+   the identity; otherwise `status.app` and the terminal's `argv` stand in. The Whistl name and dynamic title are never
+   harness identities. When the machine is offline, the terminal is gone or finished, or the agent is blocked, switching
+   is disabled.
    Tapping the menu item opens a popover anchored below the header, aligned to the right edge of the header actions.
-   It overlays the conversation and never changes its height; the list scrolls internally, with height capped at
-   420 dp. Rows have a 48 dp minimum
-   touch target, a model name, an optional catalog note, and a check on the current model. Search appears
-   above six models and shows the query when no models match. An OpenCode catalog with provider metadata
-   groups by provider, with the current provider first and the others alphabetical. Antigravity uses one row
-   per family, with the existing variants behind the family choice. Claude Code and Codex show flat catalogs
-   with their notes. A separate effort section follows the model rows and checks the current effort. The
-   custom id field ("Other model…"/"Outro modelo…") and the native picker action ("More models…"/"Mais modelos…")
-   keep their existing harness support. Claude Code's native picker action is the last item in its model list.
-   The curated catalogs are Claude Code (`default`, `sonnet`, `opus`, `haiku`, `opusplan`; effort `low`–`max` through
-   `/effort`), Codex (`gpt-5.4`, `gpt-5.3-codex`, `gpt-5.2-codex`, `o3`, `o4-mini`), Antigravity (`gemini-4-neon`
-   and `gemini-3.1-pro` with `-low`/`-medium`/`-high` variants, plus `claude-sonnet-4-6` and
-   `claude-opus-4-6-thinking`), Gemini CLI (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`), and
-   OpenCode, which opens `/models`. Other known agents offer `/model`, with a custom id for Copilot and Aider only.
-   A model or effort sends exactly one `terminal.send` command (`/model <id>` or `/effort <level>`); a second tap
-   while the switch is pending sends nothing. A custom id is trimmed and refused when blank, over 128 characters or
-   containing whitespace or an ISO control character. A native picker closes the popover, returns Chat to Terminal so
-   the picker is visible, and flashes the opened command. A model command shows the target on the chip while pending;
-   when the terminal's confirmation line or harness footer names the target within six seconds, the chip shows the
-   confirmed model and the status bar flashes it. A footer that stays covered or unreadable settles into a remembered
-   choice after six seconds instead of leaving the chip pending, and a later screen reading takes precedence. A
-   refusal (offline, gone, blocked or refused) shows the existing notice and leaves the chip ready for a clean retry.
-   None of this adds a `machine.exec` call or writes anything on the machine.
+   It overlays the conversation and never changes its height; its height is capped at 420 dp and lists scroll internally.
+   The popover is a two-screen control matching the Herdr desktop agent-chat mod:
+   - **Effort screen (default when the active model offers effort levels):** opens on a header row showing the active
+     (or staged) model name, provider or harness label, and a "Models"/"Modelos" chevron button that opens the model
+     list, followed by a discrete effort slider positioned on the current effort stop (resolved by exact match, then
+     `default`/`auto` alias when unknown, then `medium`, then the middle of the scale). The slider uses a Material 3
+     `Slider` with a custom thumb (at least 48 dp touch target, visually a ~28–32 dp bright circle), localized stop
+     labels, and the active/previewed stop in text. Dragging previews without sending any command; releasing the slider
+     (or tapping a stop label) applies the effort — together with any staged model — once and closes the popover.
+     Releasing on the stop already in use without a staged model closes the popover without sending anything only when
+     that effort was really observed in the footer or successfully sent; with an unknown effort, releasing on any stop
+     sends. A footer that shows an effort replaces the remembered one when no switch is pending; for OpenCode a footer
+     with no effort means `default`, while on the other harnesses a footer with no effort keeps the remembered one.
+     Applying a model with the `default` stop does not leave the previous model's effort remembered. When the
+     harness or current model exposes no effort levels (or discovery returned none), the popover opens directly on the
+     model list with no empty slider.
+   - **Model list (second screen):** shows a back button to the effort screen (preserving any staged model) whenever an
+     effort screen is available, a search field only above six models (showing the query when no models match), rows
+     with a 48 dp minimum touch target, the real model name, optional description text reported by the harness itself
+     (never invented notes), and a check on the current model. OpenCode catalogs with provider metadata group by
+     provider with the active provider first and the others alphabetical; Antigravity groups flat effort-suffixed
+     entries into one row per family. Picking a model that offers multiple effort stops stages it (`pendingModel`) and
+     returns to the effort screen showing that model's stops (with an explicit Apply/Cancel bar as well as slider
+     release); picking a model with no effort choices (at most one stop) applies it immediately and closes the popover;
+     picking the already-active model closes the popover without sending a redundant command. The custom id field
+     ("Other model…"/"Outro modelo…") and the native picker action ("More models…"/"Mais modelos…") keep their existing
+     harness support, and both close the popover when submitted.
+   **Faithful catalog discovery:** the app never invents curated model lists as if they came from the harness. For the
+   four harnesses with a CLI discovery path, Whistl queries the remote machine through `machine.exec` with fixed `argv`
+   arrays (nothing interpolated): Claude Code (`claude -p --input-format stream-json --output-format stream-json
+   --verbose --no-session-persistence --bare` initialize handshake), OpenCode (`opencode api GET /api/model` and
+   `GET /api/provider`), Codex (`codex app-server` `model/list` JSON-RPC handshake), and Antigravity (`agy models`).
+   Results are cached per machine and harness for 60 seconds, or 5 seconds for every harness while no catalog has been
+   discovered yet; a failed refresh keeps the last good catalog. For OpenCode, a valid but empty answer is retried up to
+   two more times, 750 ms apart, inside the same discovery call before it counts as empty. When a harness has no
+   discovery command or discovery fails with no cached catalog, the popover shows an honest empty state ("The harness
+   did not report models"/"O harness não informou os modelos") alongside the native picker action and, where supported,
+   the custom model id field.
+   Model and effort changes use Whistl's `terminal.send` path (`/model <id>`, `/effort <level>`, Antigravity family
+   variant ids, or Codex `--reasoning=<level>`), except OpenCode, which switches through its server API:
+   `opencode api --data <json> POST /api/session/<sessionId>/model` with
+   `{"model":{"id":<raw model id as reported>,"providerID":<provider id>,"variant":<effort or "default">}}`,
+   the model id kept exactly as the harness reported it even when it starts with the provider id (catalog rows stay
+   distinct), the JSON built by serialization and the session id validated as `ses_…` before it enters the path. The
+   session id comes from one fresh OpenCode transcript read through the Chat seam, never from Chat's own reader. One
+   request carries the model and effort; an effort-only change re-sends the current model reference with the new
+   variant. Placeholder titles and the waiting-for-session transcript states (`WaitingMetadata`, `WaitingTranscript`)
+   mean OpenCode has no session yet; a missing transcript service, `WaitingDatabase`, `ReadError`, a timeout or an
+   exception ends refused with the existing refused notice. When there is no session yet or the API call fails, nothing
+   is sent to the terminal and no `/model <id>` text fallback is used: the switch ends refused, with a notice that
+   OpenCode needs a first message before its model can be changed here when there is no session yet, or the existing
+   refused notice otherwise. An OpenCode switch stays pending and cannot be confirmed by a footer until the API exits 0,
+   so stale footers never hide a refusal or missing session and a second switch stays refused while the call is in
+   flight. When the API exits 0 the latest frame already on screen is re-evaluated immediately through the same
+   confirmation path, so a new footer redrawn while the call was in flight confirms at once even on an idle TUI, while
+   an old footer still does not confirm. OpenCode's footer resolves a model name shared by several providers to the row whose provider label also
+   appears on the line, preferring the longest provider label; if it is still ambiguous an effort-only change opens
+   the model list instead of guessing. A second tap while a switch is pending sends nothing. For every harness, a
+   pending switch with a target effort is confirmed only when the footer reports the same effort (or reports none;
+   OpenCode without an effort reads as `default`); a mismatch stays pending and settles as unverified after six seconds.
+   When that timeout settles, the latest frame is re-read once with the phase no longer pending, so a footer that still
+   reports the old effort replaces the remembered one; with no readable footer the chosen effort stays. A family-only
+   line (Antigravity's "Switched to Gemini 4 Neon") reports no effort, confirms any variant of that family while pending
+   and keeps the target variant/effort instead of inventing one, and never overwrites a remembered effort.
+   Codex's `extra high` footer reads as `xhigh`. A custom model id only remembers an effort when the sent variant id
+   itself carries one; the next footer sets it otherwise. For Claude Code, applying a staged model together with an
+   effort sends
+   `/model <id>` followed shortly by `/effort <level>`; the follow-up is sent only if the switch is still current for
+   the same foreground program. If the follow-up effort command is refused — whether the footer has already confirmed
+   the model or not — the model stays as sent, any unapplied effort is dropped (an effort the footer itself reported
+   stays), the matching notice is shown, and a model footer that already arrived is re-evaluated so it can confirm with
+   its reported effort while the refusal notice stays visible; state belonging to a newer switch or another terminal
+   is left untouched.
+   The OpenCode POST is likewise sent only if the switch is still current for the same foreground program. A custom
+   id is trimmed and refused when blank, over 128 characters or containing whitespace or an ISO control character. A
+   native picker closes the popover, returns Chat to Terminal so the picker is visible, and flashes the opened command.
+   A pending switch stays visible until the terminal confirmation line or footer confirms it within six seconds (flashing
+   the confirmed model or effort in the status bar) or settles into a remembered choice after six seconds; a refusal
+   (offline, gone, blocked or refused) shows the existing notice and leaves the control ready for a clean retry.
    Menu: the same action sheet as the Agents list (§2.4) — Interrupt (Ctrl+C), Close & Remove, Rename, Pin/Unpin,
    Check limits — with the agent's name and address at the top; only when the sheet is opened from this screen does it
    also offer **Show chat** or **Show terminal** (the surface not currently shown), and it closes after that action.
@@ -500,7 +581,7 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   the dynamic `OC | <title>` names the session; Antigravity uses the PID for its descriptor hint, a process-start resume
   flag in argv and the workspace URI in `conversation_summaries.db` when neither is available); it never polls a separate
   target just to repair it.
-- `terminal.run {argv, cwd, labels, keep?, no_parent:true, no_notify:true}` →
+- `terminal.run {argv, cwd, labels: {herdr.space, whistl.space, herdr.tab?}, keep?, no_parent:true, no_notify:true}` →
   Terminal (has `address`). The app always passes `no_parent` and `no_notify`.
 - `terminal.read {terminal, lines}` → `{text, complete, how}`: plain text, no
   colour and no cell attributes. The Agent screen does not use it any more (phase
@@ -813,51 +894,82 @@ and a name outside the table is labelled and started by its own command. Droppin
 unknown names is how a machine with five CLIs showed only the two that happened
 to be in the table.
 
-The `whistl` document on each machine:
+### Spaces: `herdr-app` is the single source of truth (0.7.7)
+
+The desktop keeps its spaces in `herdr-app` on each machine's core. Whistl
+reads and writes that same document via `doc.get` / `doc.set` compare-and-set
+and keeps a copy in `SpacesCache` for offline display. Its top-level JSON
+contains only `spaces`; every space has `id`, `name`, `folder` and `tabs`:
 
 ```json
-{ "v": 1, "spaces": [ { "id": "sp_<16 hex>", "name": "web-app", "folder": "~/code/web-app", "pinned": true, "order": 0,
-  "herdrName": "web-app", "nameOverride": false } ] }
+{ "spaces": [ { "id": "sp_<16 hex>", "name": "web-app", "folder": "~/code/web-app",
+  "tabs": [ { "id": "tb…", "name": "Claude Code", "root": { … } } ],
+  "spaces-plus": { "pinned": true, "locked_folder": "/abs/path" } } ] }
 ```
 
-`herdrName` and `nameOverride` are optional adoptions of the desktop document:
-`herdrName` is the last imported name and `nameOverride` marks a Rename made
-here. A document without them (an older version) still reads, with `null` and
-`false`. Unknown fields are preserved on write (round-trip `JsonObject`).
-
-### The Herdr desktop's spaces (0.7.3)
-
-The desktop keeps its spaces in a second document on the same core,
-`herdr-app`: each space has an `id`, a `folder`, a `name` and `tabs`, each tab
-with an `id`. Every refresh reads both documents.
-
-- **Adoption keeps the desktop's id and deduplicates by id only.** A desktop
-  space missing from `whistl` is appended with its `name`, its optional
-  `folder` and `herdrName`. The folder is not a key: the desktop may keep
-  several spaces on the same folder, and each of them is adopted, so none of
-  their terminals is left under "No space". A trailing slash, or a hand-made
-  space on the same folder, does not hide one either.
-- **Adopted names and folders follow the desktop until a Rename.** On each
-  successful read, a record whose id is in the desktop document takes that
-  document's current `folder` (including `""`), and its `name` unless
-  `nameOverride` marks a Rename made here. A record without markers from an
-  older version is treated as imported and aligned on the first refresh;
-  because the old version stored an imported name and a local Rename in the
-  same field, a legacy local Rename with no marker may be replaced once by this
-  migration. A Rename after the upgrade persists across refreshes and restarts.
-  Pin state and order are never taken from the desktop.
+- **Every write is raw-preserving.** Each space object stays a raw
+  `JsonObject`: writes preserve `tabs`, per-tab `root`, unknown tab fields,
+  unknown space fields on both mutated and untouched spaces, and unknown keys
+  inside `spaces-plus`. No extra top-level key is ever written. A new space
+  appends `{ "id", "name", "folder", "tabs": [] }`. Identity is always the
+  `id`; duplicate folders are distinct spaces.
+- **Array order is manual order.** `SpaceRecord.order` is the space's index in
+  `herdr-app`'s `spaces` array. Move up/down swaps the raw object with its
+  neighbour inside the same pinned group, preserving `SpaceOps` semantics.
+  Rename updates `name`; close kills the live terminals belonging to the space
+  then removes it from the array (and it never comes back); create appends.
+- **Pin and effective location are `spaces-plus`.** `spaces-plus.pinned` is the
+  pin: `setPinned(true|false)` updates that key inside the space's `spaces-plus`
+  object, keeping any other keys there. On read, pinned iff
+  `spaces-plus.pinned == true`; absent or `false` is unpinned. While the space
+  is pinned, the desktop's `spaces-plus` mod may write
+  `spaces-plus.locked_folder` (a non-blank string; the key exists only while
+  pinned, and absent, blank or another type means no lock). A pinned space's
+  effective location is that locked folder; otherwise it is the document's
+  `folder`. `SpaceRecord.folder` holds this effective location, so the folder
+  probe, cwd matching, Git status, the header and `FolderState` all follow it;
+  the document's raw `folder` is never overwritten with a lock or a live path.
+  When the pin state changes, Whistl removes `locked_folder` in the same write
+  so a lock from an earlier pin cannot come back on a later one; pinning an
+  already pinned space leaves it. Whistl never writes a `locked_folder` value.
+  The `spaces-plus` mod is optional: without it, or with a version that does not
+  write `locked_folder`, there is no lock and launches use the live terminal's
+  cwd then the space's `folder`, while Whistl's pin still lives in the document
+  and the desktop preserves it.
+- **Unnamed spaces** use the desktop's rule: `defaultSpaceName(folder)` for a
+  non-blank folder, falling back to the `id` only when both name and folder are
+  blank.
+- **One-time legacy migration.** On refresh, if the old `whistl` document
+  (`{ "v": 1, "spaces": [ { "id", "name", "folder", "pinned", "order" } ] }`)
+  has no `"migratedToHerdrApp": true` and a non-empty `spaces` array, each
+  legacy space whose id is not already in `herdr-app` is appended with its
+  `sp_...` id, name, folder, `tabs: []`, and `spaces-plus.pinned = true` when
+  it was pinned; duplicate folders are preserved. The legacy document is then
+  marked `"migratedToHerdrApp": true` via CAS while keeping its old spaces and
+  unknown fields, so old Whistl clients keep working and new Whistl never
+  treats `whistl` as authority again — closing a migrated space cannot
+  re-import it.
 - **The tab map is kept per machine, in memory.** One successful read gives
   `spaces[].tabs[].id`, their owning `spaces[].id` and their names; the owner
   and the name published together come from the same read. A failed read keeps
   the last map. It is never written to the document.
 - **Matching precedence** is: `whistl.space` / `herdr.space` by space id;
   `herdr.tab` through the tab map; then `cwd` (exact folder first, then the
-  deepest folder that is a prefix); then no space.
+  deepest folder that is a prefix); else, for a sub-agent (`parent`), the
+  space its parent/ancestor resolves to on the same machine (cycle-guarded);
+  then no space. The Agents list's `All` / status chips show terminals bound
+  to a doc space plus their sub-agents; a terminal whose space was closed is
+  under `No space`.
+- **Starting an agent** writes both `herdr.space=<id>` (so the desktop creates
+  a new tab in that space, or attaches to `herdr.tab=<tab id>` when given) and
+  `whistl.space=<id>` for compatibility. Agent pinning uses the shared
+  `herdr.pinned` terminal label (`"1"` pinned, `""` unpinned); the old local
+  pin store is migrated once onto matching live terminals.
 - **An unknown desktop label asks for one immediate refresh.** When a terminal
   arrives with a `herdr.space` or `herdr.tab` that resolves to no known space
   on its machine, the app requests one re-read of the documents, deduplicated
-  per (machine, label). The adopted space then appears without waiting for a
-  `doc` event, and a label the desktop's document does not hold cannot cause a
+  per (machine, label). The space then appears without waiting for a `doc`
+  event, and a label the desktop's document does not hold cannot cause a
   refresh loop.
 
 ## 6. Security (non-negotiable)

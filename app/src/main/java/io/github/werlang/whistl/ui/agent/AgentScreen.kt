@@ -167,7 +167,6 @@ import io.github.werlang.whistl.domain.TerminalSelection
 import io.github.werlang.whistl.platform.AndroidClipboardWriter
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.keyNameRes
-import io.github.werlang.whistl.domain.ModelSwitchPhase
 import io.github.werlang.whistl.ui.agents.AgentMenu
 import io.github.werlang.whistl.ui.agents.AgentMenuSheet
 import io.github.werlang.whistl.ui.agents.AgentModeMenuAction
@@ -256,9 +255,15 @@ fun AgentScreen(
         onCancelQuestion = viewModel::onCancelQuestion,
         onOpenModelPicker = viewModel::onOpenModelPicker,
         onCloseModelPicker = viewModel::onCloseModelPicker,
+        onOpenModelList = viewModel::onOpenModelList,
+        onBackToEffort = viewModel::onBackToEffort,
+        onEffortDrag = viewModel::onEffortSliderDrag,
+        onEffortRelease = viewModel::onEffortSliderRelease,
+        onSelectEffortStop = viewModel::onSelectEffortStop,
+        onApplyStagedModel = viewModel::onApplyStagedModel,
+        onCancelStagedModel = viewModel::onCancelStagedModel,
         onModelSearch = viewModel::onModelSearchChange,
         onSelectModel = viewModel::onSelectModel,
-        onSelectEffort = viewModel::onSelectEffort,
         onToggleCustomModel = viewModel::onToggleCustomModel,
         onCustomModelChange = viewModel::onCustomModelChange,
         onSubmitCustomModel = viewModel::onSubmitCustomModel,
@@ -303,9 +308,15 @@ fun AgentContent(
     onCancelQuestion: (Long) -> Unit = {},
     onOpenModelPicker: () -> Unit = {},
     onCloseModelPicker: () -> Unit = {},
+    onOpenModelList: () -> Unit = {},
+    onBackToEffort: () -> Unit = {},
+    onEffortDrag: (Float) -> Unit = {},
+    onEffortRelease: () -> Unit = {},
+    onSelectEffortStop: (Int) -> Unit = {},
+    onApplyStagedModel: () -> Unit = {},
+    onCancelStagedModel: () -> Unit = {},
     onModelSearch: (String) -> Unit = {},
     onSelectModel: (String) -> Unit = {},
-    onSelectEffort: (String) -> Unit = {},
     onToggleCustomModel: () -> Unit = {},
     onCustomModelChange: (String) -> Unit = {},
     onSubmitCustomModel: () -> Unit = {},
@@ -434,8 +445,14 @@ fun AgentContent(
             ) {
                 ModelPickerPopover(
                     model = state.model,
+                    onOpenModelList = onOpenModelList,
+                    onBackToEffort = onBackToEffort,
+                    onEffortDrag = onEffortDrag,
+                    onEffortRelease = onEffortRelease,
+                    onSelectEffortStop = onSelectEffortStop,
+                    onApplyStagedModel = onApplyStagedModel,
+                    onCancelStagedModel = onCancelStagedModel,
                     onSelectModel = onSelectModel,
-                    onSelectEffort = onSelectEffort,
                     onSearch = onModelSearch,
                     onToggleCustom = onToggleCustomModel,
                     onCustomChange = onCustomModelChange,
@@ -491,10 +508,9 @@ fun AgentContent(
                 },
             ),
             modelAction = state.model.catalog?.let {
-                val modelAndEffort = modelMenuLabel(state.model)
                 AgentModelMenuAction(
-                    label = modelAndEffort,
-                    contentDescription = stringResource(R.string.agent_model_menu_description, modelAndEffort),
+                    label = stringResource(R.string.agent_model_menu_action),
+                    contentDescription = stringResource(R.string.agent_model_menu_description),
                     onSelect = onOpenModelPicker,
                 )
             },
@@ -591,20 +607,6 @@ private fun AgentHeader(
             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.agent_options))
         }
     }
-}
-
-/** The header menu carries the current choice so model selection costs no typing width. */
-@Composable
-private fun modelMenuLabel(model: AgentModelUiState): String {
-    val pending = model.phase as? ModelSwitchPhase.Pending
-    val detection = model.detected ?: model.chosen ?: (model.phase as? ModelSwitchPhase.Confirmed)?.detected
-    val modelName = pending?.targetLabel ?: detection?.let { detected ->
-        model.catalog?.optionFor(detected.id)?.label ?: detected.label
-    } ?: stringResource(R.string.agent_model_chip)
-    val effort = pending?.targetEffort ?: model.effort ?: detection?.effort
-    return effort?.let {
-        stringResource(R.string.agent_model_chip_with_effort, modelName, stringResource(effortLabelRes(it)))
-    } ?: modelName
 }
 
 /** The terminal's padding inside its box, in dp. */
@@ -1243,6 +1245,7 @@ private fun noticeText(notice: AgentNotice): String = when (notice) {
     AgentNotice.HoldToSendKeys -> stringResource(R.string.agent_notice_hold_to_send_keys)
     AgentNotice.Blocked -> stringResource(R.string.agent_notice_blocked)
     AgentNotice.Refused -> stringResource(R.string.agent_notice_refused)
+    AgentNotice.OpenCodeNeedsMessage -> stringResource(R.string.agent_notice_opencode_needs_message)
 }
 
 /**
@@ -1339,7 +1342,7 @@ private fun modelFlashText(flash: ModelFlash): String = when (flash) {
     is ModelFlash.ModelSet -> stringResource(R.string.agent_model_flash_set, flash.label)
     is ModelFlash.EffortSet -> stringResource(
         R.string.agent_model_flash_effort,
-        stringResource(effortLabelRes(flash.label)),
+        effortDisplayLabel(flash.label),
     )
 }
 

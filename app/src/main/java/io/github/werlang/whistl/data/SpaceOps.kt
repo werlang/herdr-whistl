@@ -79,6 +79,37 @@ fun matchSpace(
 }
 
 /**
+ * The doc space a terminal belongs to, including sub-agents (0.7.7).
+ *
+ * Direct matching is [matchSpace] first. When it yields no space, a terminal with a [Terminal.parent] walks its parent chain
+ * on the same machine (via [terminalsByAddress]) and inherits the first ancestor that resolves to a doc space. A missing
+ * parent entry, a cycle, or a chain that never matches yields `null`.
+ *
+ * @param terminal the terminal to resolve.
+ * @param spaces the machine's spaces, in display order.
+ * @param terminalsByAddress the machine's terminals, keyed by address, for parent lookup.
+ * @param resolvedPath the absolute path each space's folder resolved to, or `null` when it did not.
+ * @param tabSpaceId the space that owns a tab, for a `herdr.tab` label.
+ * @return the matched space, or `null`.
+ */
+fun resolveTerminalSpace(
+    terminal: Terminal,
+    spaces: List<SpaceRecord>,
+    terminalsByAddress: Map<String, Terminal> = emptyMap(),
+    resolvedPath: (SpaceRecord) -> String? = { it.folder },
+    tabSpaceId: (String) -> String? = { null },
+): SpaceRecord? {
+    var current: Terminal? = terminal
+    val seen = HashSet<String>()
+    while (current != null) {
+        matchSpace(current, spaces, resolvedPath, tabSpaceId)?.let { return it }
+        if (!seen.add(current.address)) return null
+        current = current.parent?.let { parent -> terminalsByAddress[parent] }
+    }
+    return null
+}
+
+/**
  * The deepest non-blank `cwd` of a live terminal belonging to [spaceId] on [machineId], breaking depth ties by
  * terminal address ascending for stability. Returns `null` when the space has no live terminal with a usable `cwd`.
  *
@@ -116,21 +147,21 @@ sealed interface SpaceLaunchFolder {
      *
      * @property path the folder path to launch in.
      * @property verified whether [path] is already verified on the current connection; when `false` (a live terminal's
-     *   `cwd` that differs from the space's resolved stored folder), `start()` must probe it before `terminal.run`.
+     *   `cwd` that differs from the space's resolved effective folder), `start()` must probe it before `terminal.run`.
      */
     data class Ready(val path: String, val verified: Boolean) : SpaceLaunchFolder
 
     /** The machine is offline; takes precedence over every folder rule. */
     data object MachineOffline : SpaceLaunchFolder
 
-    /** The space has a blank stored folder and no live terminal with a usable `cwd`. */
+    /** The space has no effective folder (blank) and no live terminal with a usable `cwd`. */
     data object NoFolder : SpaceLaunchFolder
 
-    /** The space's stored folder has not been checked on this device yet (and no live terminal fallback applies). */
+    /** The space's effective folder has not been checked on this device yet (and no live terminal fallback applies). */
     data object NotChecked : SpaceLaunchFolder
 
     /**
-     * The space's stored folder failed resolution on this connection (and no live terminal fallback applies).
+     * The space's effective folder failed resolution on this connection (and no live terminal fallback applies).
      *
      * @property reason why the check failed.
      */
@@ -142,11 +173,11 @@ sealed interface SpaceLaunchFolder {
  *
  * Precedence:
  * 1. Offline machine → [SpaceLaunchFolder.MachineOffline] (offline beats every folder state);
- * 2. Pinned space with a non-blank locked folder → uses only the stored folder's resolution (never falls back to a
- *    live terminal elsewhere);
- * 3. Live terminal in the space with a usable `cwd` (via [liveSpaceFolder]) → [SpaceLaunchFolder.Ready] with that
- *    `cwd`, marked `verified = true` only when it matches the space's already-resolved stored path;
- * 4. Stored folder resolution → [SpaceLaunchFolder.Ready] when resolved, else [SpaceLaunchFolder.NoFolder],
+ * 2. Pinned space with a locked folder (`folderLocked`, the desktop's `spaces-plus.locked_folder` held as the effective
+ *    [SpaceRecord.folder]) → uses only that folder's resolution (never falls back to a live terminal elsewhere);
+ * 3. Otherwise a live terminal in the space with a usable `cwd` (via [liveSpaceFolder]) → [SpaceLaunchFolder.Ready] with
+ *    that `cwd`, marked `verified = true` only when it matches the space's already-resolved effective folder;
+ * 4. Effective folder resolution → [SpaceLaunchFolder.Ready] when resolved, else [SpaceLaunchFolder.NoFolder],
  *    [SpaceLaunchFolder.NotChecked], or [SpaceLaunchFolder.Unavailable].
  *
  * @param group the machine's spaces and current connection/resolution state, or `null` when unavailable.
@@ -161,7 +192,7 @@ fun spaceLaunchFolder(
 ): SpaceLaunchFolder {
     if (group == null || group.offline) return SpaceLaunchFolder.MachineOffline
     val storedResolution = group.resolutionOf(space)
-    val locked = space.pinned && space.folder.isNotBlank()
+    val locked = space.pinned && space.folderLocked && space.folder.isNotBlank()
     if (!locked) {
         val liveFolder = liveSpaceFolder(agents, group.machineId, space.id)
         if (liveFolder != null) {

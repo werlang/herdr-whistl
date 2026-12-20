@@ -48,12 +48,22 @@ interface AgentsRepository {
      * Starts an agent, or the machine's login shell, in a space's folder, labelled as belonging to the space (phase 4b r2,
      * SPEC §2.3). The program is run as an argv list on the machine's live connection; nothing is typed into a shell.
      *
+     * Both the desktop's `herdr.space` label and Whistl's `whistl.space` label are written, so the desktop shows the terminal
+     * in its space and older Whistl clients still recognise it; `herdr.tab` is added when [tabId] is given. Without a tab,
+     * the desktop creates a new tab for the terminal in that space.
+     *
      * @param machineId the machine the space lives on.
      * @param spaceId the space the agent joins.
      * @param choice the known agent to run, or the machine's shell.
+     * @param tabId the desktop tab to attach to, or `null` for a new tab created by the desktop.
      * @return the new terminal's address, or why it did not start.
      */
-    suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult
+    suspend fun start(
+        machineId: String,
+        spaceId: String,
+        choice: StartChoice,
+        tabId: String? = null,
+    ): StartResult
 
     /**
      * Acts on an agent from the list, without opening its screen (phase 9, SPEC §2.4).
@@ -74,8 +84,20 @@ sealed interface AgentAction {
     /** Stops the agent and removes the terminal, so it leaves the list. */
     data object Close : AgentAction
 
-    /** @property name the name to show from now on, as the `whistl.name` label. */
+    /**
+     * Renames the agent: writes the `name` of the Herdr desktop tab that holds its terminal, or the `whistl.name`
+     * terminal label when it is in no desktop tab (SPEC §2.4). Trimmed; a blank name is refused without sending anything.
+     *
+     * @property name the name to show from now on.
+     */
     data class Rename(val name: String) : AgentAction
+
+    /**
+     * Pins or unpins the agent through the shared `herdr.pinned` terminal label.
+     *
+     * @property pinned `true` to write `"1"`, `false` to clear the label with `""`.
+     */
+    data class SetPinned(val pinned: Boolean) : AgentAction
 }
 
 /** What came of an action taken from the list. */
@@ -148,7 +170,7 @@ sealed interface StartResult {
  * @param scope the scope for watchers and subscriptions.
  * @param machines the machines and their leases.
  * @param spaces the spaces, used to match each agent to its space.
- * @param documentChanges where `doc` events for `whistl` are announced.
+ * @param documentChanges where `doc` events are announced.
  */
 class DefaultAgentsRepository(
     private val scope: CoroutineScope,
@@ -205,16 +227,21 @@ class DefaultAgentsRepository(
         list.flatMap { machine ->
             val group = groups.firstOrNull { it.machineId == machine.id }
             val spacesOfMachine = group?.spaces.orEmpty()
-            byMachine[machine.id].orEmpty().values.map { terminal ->
-                // Matched by label, then the desktop's tab map, then cwd against the resolved path; a space that did not
-                // resolve never matches by cwd (SPEC §1).
-                val space = matchSpace(
+            val knownTabs = group?.tabSpaces.orEmpty().keys
+            val terminalTabs = group?.terminalTabs.orEmpty()
+            val byAddress = byMachine[machine.id].orEmpty()
+            byAddress.values.map { terminal ->
+                // Direct match by label, then the desktop's tab map, then cwd against the resolved path; a sub-agent with no
+                // direct match inherits the space of its parent/ancestor on the same machine (SPEC §1); a space that did not
+                // resolve never matches by cwd.
+                val space = resolveTerminalSpace(
                     terminal,
                     spacesOfMachine,
+                    terminalsByAddress = byAddress,
                     resolvedPath = { group?.resolvedPathOf(it) },
                     tabSpaceId = { tab -> group?.tabSpaces?.get(tab) },
                 )
-                val tabName = terminal.labels[Agent.HERDR_TAB_LABEL]?.let { tab -> group?.tabNames?.get(tab) }
+                val tabName = agentTabId(terminal, terminalTabs, knownTabs)?.let { tab -> group?.tabNames?.get(tab) }
                 val desktopSpaceId = space?.id ?: terminal.labels[Agent.HERDR_SPACE_LABEL]
                 val herdrSpaceName = desktopSpaceId?.let { id -> group?.desktopSpaceNames?.get(id) }
                 MachineAgent(
@@ -246,11 +273,17 @@ class DefaultAgentsRepository(
     /** Per-connection folder resolver for live terminal cwds not already verified on the space. */
     private val liveResolvers = ConcurrentHashMap<String, Pair<HcClient, FolderResolver>>()
 
-    override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
+    override suspend fun start(
+        machineId: String,
+        spaceId: String,
+        choice: StartChoice,
+        tabId: String?,
+    ): StartResult {
         val group = spaces.groups().value.firstOrNull { it.machineId == machineId }
         val space = group?.spaces?.firstOrNull { it.id == spaceId } ?: return StartResult.UnknownSpace
-        // Single source of truth shared with the UI gates: pinned locked folder → deepest live terminal cwd → stored
-        // folder. Unverified live paths are probed on the current connection before terminal.run.
+        // Single source of truth shared with the UI gates: a pinned space's locked folder (spaces-plus.locked_folder) →
+        // deepest live terminal cwd → effective folder. Unverified live paths are probed on the current connection before
+        // terminal.run.
         val launch = when (val decision = spaceLaunchFolder(group, space, agents.value)) {
             is SpaceLaunchFolder.Ready -> decision
             SpaceLaunchFolder.MachineOffline -> return StartResult.Offline
@@ -278,7 +311,11 @@ class DefaultAgentsRepository(
                 is StartChoice.Known -> choice.agent.argv
                 StartChoice.Terminal -> listOf(shellOf(machineId, client), "-l")
             }
-            val terminal = client.terminalRun(argv, cwd, mapOf(Agent.SPACE_LABEL to spaceId))
+            val labels = LinkedHashMap<String, String>()
+            labels[Agent.HERDR_SPACE_LABEL] = spaceId
+            labels[Agent.SPACE_LABEL] = spaceId
+            if (tabId != null) labels[Agent.HERDR_TAB_LABEL] = tabId
+            val terminal = client.terminalRun(argv, cwd, labels)
             return StartResult.Started(terminal.address)
         } catch (e: SpawnFailed) {
             return StartResult.CouldNotStart
@@ -299,8 +336,11 @@ class DefaultAgentsRepository(
         }
         try {
             val client = lease.client() ?: return ActionResult.Offline
-            when (action) {
-                AgentAction.Interrupt -> client.terminalInterrupt(address)
+            val appliedLabels: Map<String, String> = when (action) {
+                AgentAction.Interrupt -> {
+                    client.terminalInterrupt(address)
+                    emptyMap<String, String>()
+                }
                 // Closing is stop then remove: killing a terminal that already finished is not an error, so the kill's
                 // NotFound is swallowed and the remove is what decides.
                 AgentAction.Close -> {
@@ -310,13 +350,38 @@ class DefaultAgentsRepository(
                         // Already finished: the remove below is the part that matters.
                     }
                     removeWhenExited(client, address)
+                    emptyMap<String, String>()
                 }
                 is AgentAction.Rename -> {
                     val name = action.name.trim()
                     if (name.isEmpty()) return ActionResult.Failed(action)
-                    client.terminalLabel(address, mapOf(Agent.NAME_LABEL to name))
+                    val terminal = terminals.value[machineId]?.get(address)
+                    if (terminal == null) {
+                        val labels = mapOf(Agent.NAME_LABEL to name)
+                        client.terminalLabel(address, labels)
+                        labels
+                    } else {
+                        when (spaces.renameAgentTab(machineId, terminal, name)) {
+                            is TabRename.Renamed -> {
+                                clearWhistlName(client, machineId, address, terminal)
+                                return ActionResult.Done
+                            }
+                            TabRename.NoTab -> {
+                                val labels = mapOf(Agent.NAME_LABEL to name)
+                                client.terminalLabel(address, labels)
+                                labels
+                            }
+                            TabRename.Offline -> return ActionResult.Offline
+                        }
+                    }
+                }
+                is AgentAction.SetPinned -> {
+                    val labels = mapOf(Agent.HERDR_PINNED_LABEL to if (action.pinned) "1" else "")
+                    client.terminalLabel(address, labels)
+                    labels
                 }
             }
+            if (appliedLabels.isNotEmpty()) applyLabels(machineId, address, appliedLabels)
             return ActionResult.Done
         } catch (e: NotFound) {
             return ActionResult.Gone
@@ -327,6 +392,42 @@ class DefaultAgentsRepository(
         } finally {
             withContext(NonCancellable) { lease.release() }
         }
+    }
+
+    /**
+     * Applies a successful label write to the machine's in-memory terminal so the list and the screen reflect the change
+     * at once, without waiting for the core's `labels` event (which remains the source of truth on later events).
+     *
+     * @param machineId the machine.
+     * @param address the terminal address.
+     * @param applied the labels accepted by `terminal.label`.
+     */
+    private fun applyLabels(machineId: String, address: String, applied: Map<String, String>) {
+        terminals.update { all ->
+            val machine = all[machineId] ?: return@update all
+            val current = machine[address] ?: return@update all
+            all + (machineId to (machine + (address to current.copy(labels = current.labels + applied))))
+        }
+    }
+
+    /**
+     * Clears a leftover `whistl.name` label after a desktop tab rename, best-effort: the rename already happened, so any
+     * core error is ignored and the action still succeeds.
+     *
+     * @param client the live connection.
+     * @param machineId the machine.
+     * @param address the terminal address.
+     * @param terminal the terminal as remembered before the rename.
+     */
+    private suspend fun clearWhistlName(client: HcClient, machineId: String, address: String, terminal: Terminal) {
+        if (terminal.labels[Agent.NAME_LABEL].isNullOrBlank()) return
+        val clear = mapOf(Agent.NAME_LABEL to "")
+        try {
+            client.terminalLabel(address, clear)
+        } catch (e: HcException) {
+            return
+        }
+        applyLabels(machineId, address, clear)
     }
 
     /**
@@ -511,7 +612,7 @@ class DefaultAgentsRepository(
     }
 
     private fun onEvent(id: String, event: HcEvent) {
-        // Any document change is worth a re-read: the whistl document is small and the read is cheap (phase 6 P0-5).
+        // Any document change is worth a re-read: the documents are small and the read is cheap (phase 6 P0-5).
         if (event is HcEvent.DocChanged) documentChanges.notifyChanged(id)
         terminals.update { all ->
             val previous = all[id].orEmpty()

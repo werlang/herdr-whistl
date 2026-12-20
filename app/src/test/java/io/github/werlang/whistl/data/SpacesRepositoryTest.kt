@@ -1,25 +1,19 @@
 package io.github.werlang.whistl.data
 
 import io.github.werlang.whistl.domain.Rejection
-import io.github.werlang.whistl.domain.TerminalState
-import io.github.werlang.whistl.support.Exchange
-import io.github.werlang.whistl.support.Fixture
-import io.github.werlang.whistl.support.Fixtures
 import io.github.werlang.whistl.support.RepoStack
-import io.github.werlang.whistl.support.scriptedCommands
+import io.github.werlang.whistl.support.desktopDocJson
+import io.github.werlang.whistl.support.desktopSpaceJson
+import io.github.werlang.whistl.support.desktopTabJson
 import io.github.werlang.whistl.support.spaceJson
 import io.github.werlang.whistl.support.spacesDocJson
 import io.github.werlang.whistl.support.terminalJson
-import io.github.werlang.whistl.support.versionReply
-import io.github.werlang.whistl.support.withParam
-import io.github.werlang.whistl.support.withResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -27,66 +21,86 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Base64
-import kotlin.random.Random
 
 /**
- * [DefaultSpacesRepository] on virtual time, against the in-memory core ([RepoStack.core]) and, for the concurrent
- * writer, an exact scripted conversation (round p3r2).
+ * [DefaultSpacesRepository] on virtual time, against the in-memory core ([RepoStack.core]): `herdr-app` is the single
+ * source of truth, every write preserves raw space objects, and the legacy `whistl` document migrates once.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpacesRepositoryTest {
 
-    /** A stack whose machine is connected, with [document] stored on the fake core. */
-    private suspend fun TestScope.connectedWith(document: JsonObject?): Pair<RepoStack, String> {
+    /** A stack whose machine is connected with [desktop] stored in `herdr-app`. */
+    private suspend fun TestScope.connectedWith(desktop: JsonObject?): Pair<RepoStack, String> {
         val h = RepoStack(this)
-        h.core.value = document
+        h.core.desktop = desktop
         val id = h.addMachine()
         runCurrent()
         return h to id
     }
 
     private fun RepoStack.storedSpaces(): List<JsonObject> =
-        core.value!!.getValue("spaces").jsonArray.map { it.jsonObject }
+        core.desktop?.get("spaces")?.jsonArray?.map { it.jsonObject }.orEmpty()
 
-    private fun conflictReply(fixture: Fixture, currentVersion: Long, sent: Long): JsonObject {
-        val error = fixture.response.getValue("error").jsonObject
-        val message = "document \"whistl\" is at version $currentVersion, not $sent"
-        return JsonObject(
-            mapOf(
-                "jsonrpc" to JsonPrimitive("2.0"),
-                "error" to JsonObject(error + ("message" to JsonPrimitive(message))),
-            ),
-        )
+    private fun herdrSpace(
+        id: String,
+        name: String,
+        folder: String,
+        pinned: Boolean = false,
+        tabs: List<JsonObject> = emptyList(),
+        spacesPlus: Map<String, JsonElement>? = null,
+        extra: Map<String, JsonElement> = emptyMap(),
+    ): JsonObject {
+        val fields = LinkedHashMap<String, JsonElement>(extra)
+        fields["id"] = JsonPrimitive(id)
+        fields["name"] = JsonPrimitive(name)
+        fields["folder"] = JsonPrimitive(folder)
+        fields["tabs"] = JsonArray(tabs)
+        val plus = LinkedHashMap<String, JsonElement>()
+        spacesPlus?.let { plus.putAll(it) }
+        if (pinned) plus["pinned"] = JsonPrimitive(true)
+        if (plus.isNotEmpty()) fields["spaces-plus"] = JsonObject(plus)
+        return JsonObject(fields)
     }
 
-    /** Groups come out pinned first, then by order, with ties in document order. */
-    @Test
-    fun groupsAreOrderedPinnedFirstThenByOrderWithTiesInDocumentOrder() = runTest {
-        val (h, _) = connectedWith(
-            spacesDocJson(
-                listOf(
-                    spaceJson("sp_a", "a", "/a", order = 2),
-                    spaceJson("sp_c", "c", "/c", order = 0),
-                    spaceJson("sp_b", "b", "/b", pinned = true, order = 0),
-                    spaceJson("sp_e", "e", "/e", order = 0),
-                    spaceJson("sp_d", "d", "/d", pinned = true, order = 1),
+    private fun herdrDoc(vararg spaces: JsonObject): JsonObject = desktopDocJson(spaces.toList())
+
+    private fun withTabsRoot(id: String, name: String, rootValue: String = "root-$id"): JsonObject =
+        desktopTabJson(id, name).let { base ->
+            JsonObject(
+                base + mapOf(
+                    "root" to JsonObject(mapOf("id" to JsonPrimitive(rootValue), "type" to JsonPrimitive("row"))),
+                    "tab_unknown" to JsonPrimitive("keep-tab-$id"),
                 ),
+            )
+        }
+
+    /** Groups come out pinned first, then in array order. */
+    @Test
+    fun groupsAreOrderedPinnedFirstThenByArrayOrder() = runTest {
+        val (h, _) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp_a", "a", "/a"),
+                herdrSpace("sp_c", "c", "/c"),
+                herdrSpace("sp_b", "b", "/b", pinned = true),
+                herdrSpace("sp_e", "e", "/e"),
+                herdrSpace("sp_d", "d", "/d", pinned = true),
             ),
         )
 
         val group = h.spaces.groups().value.single()
 
-        assertEquals(listOf("sp_b", "sp_d", "sp_c", "sp_e", "sp_a"), group.spaces.map { it.id })
+        assertEquals(listOf("sp_b", "sp_d", "sp_a", "sp_c", "sp_e"), group.spaces.map { it.id })
+        assertEquals(listOf(2, 4, 0, 1, 3), group.spaces.map { it.order })
         assertFalse(group.offline)
     }
 
     /** When the machine drops, its spaces stay on screen from the cache, flagged offline. */
     @Test
     fun anOfflineMachineRendersFromTheCacheWithTheOfflineFlag() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "a", "/a"))))
+        val (h, id) = connectedWith(herdrDoc(herdrSpace("sp_a", "a", "/a")))
         assertFalse(h.spaces.groups().value.single().offline)
 
         h.connector.lastSession!!.kill()
@@ -98,21 +112,24 @@ class SpacesRepositoryTest {
         assertEquals("sp_a", h.cache.get(id)!!.spaces.single().id)
     }
 
-    /** create: a new id, the given folder, and a default name from the folder's last segment. */
+    /** create appends the desktop's minimal shape: only id, name, folder and tabs: [], with no other top-level keys. */
     @Test
     fun createWritesANewSpaceWithDefaults() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
+        val (h, id) = connectedWith(null)
 
         val result = h.spaces.create(id, folder = "~/code/web-app")
 
         val spaceId = (result as SpaceResult.Done).spaceId
         assertTrue(Regex("sp_[0-9a-f]{16}").matches(spaceId))
+        val document = h.core.desktop!!
+        assertEquals(setOf("spaces"), document.keys)
         val written = h.storedSpaces().single()
+        assertEquals(setOf("id", "name", "folder", "tabs"), written.keys)
         assertEquals(spaceId, written.getValue("id").jsonPrimitive.content)
         assertEquals("web-app", written.getValue("name").jsonPrimitive.content)
         assertEquals("~/code/web-app", written.getValue("folder").jsonPrimitive.content)
-        assertEquals(JsonPrimitive(false), written.getValue("pinned"))
-        assertEquals(JsonPrimitive(0), written.getValue("order"))
+        assertEquals(JsonArray(emptyList()), written.getValue("tabs"))
+        assertNull("no pin field is written for a new unpinned space", written["spaces-plus"])
     }
 
     /**
@@ -121,7 +138,7 @@ class SpacesRepositoryTest {
      */
     @Test
     fun spacesStayUnderTheSameMachineAfterAnEdit() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
+        val (h, id) = connectedWith(null)
         val spaceId = (h.spaces.create(id, folder = "~/code/web-app") as SpaceResult.Done).spaceId
         runCurrent()
 
@@ -139,7 +156,7 @@ class SpacesRepositoryTest {
     /** create with no folder uses `~`, and the default name is `~`. */
     @Test
     fun createDefaultsToTheHomeFolder() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
+        val (h, id) = connectedWith(null)
 
         h.spaces.create(id)
 
@@ -151,19 +168,18 @@ class SpacesRepositoryTest {
     /** A folder with a NUL byte is rejected with its typed reason, and nothing is written. */
     @Test
     fun createRejectsABadFolderWithItsTypedReason() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
-        val before = h.core.value
+        val (h, id) = connectedWith(null)
 
         val result = h.spaces.create(id, folder = "a\u0000b")
 
         assertEquals(SpaceResult.Rejected(SpaceField.Folder, Rejection.NUL_OR_LINE_BREAK), result)
-        assertEquals(before, h.core.value)
+        assertNull(h.core.desktop)
     }
 
     /** A name longer than 64 characters is rejected with its typed reason. */
     @Test
     fun createRejectsALongNameWithItsTypedReason() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
+        val (h, id) = connectedWith(null)
 
         val result = h.spaces.create(id, folder = "/tmp", name = "a".repeat(65))
 
@@ -171,46 +187,65 @@ class SpacesRepositoryTest {
     }
 
     /**
-     * Rename, move and pin all write through the document, and every unknown field — top-level and inside a space —
-     * is still there afterwards.
+     * Every write to herdr-app preserves tabs, per-tab root and unknown tab fields, unknown space fields on both the mutated
+     * and untouched spaces, unknown keys inside spaces-plus, and writes no extra top-level key.
      */
     @Test
-    fun renameMoveAndPinKeepEveryUnknownField() = runTest {
-        val (h, id) = connectedWith(
-            spacesDocJson(
-                listOf(
-                    spaceJson("sp_a", "a", "/a", order = 0, extra = mapOf("x_owner" to JsonPrimitive("someone"))),
-                    spaceJson("sp_b", "b", "/b", order = 1),
-                ),
-                extra = mapOf("future_top" to JsonPrimitive("keep-me")),
-            ),
+    fun writesPreserveTabsRootUnknownFieldsAndWriteOnlySpacesAtTopLevel() = runTest {
+        val mutatedTab = withTabsRoot("tb1", "Claude Code")
+        val untouchedTab = withTabsRoot("tb2", "Deploy")
+        val mutatedOriginal = herdrSpace(
+            "sp_a",
+            "a",
+            "/a",
+            tabs = listOf(mutatedTab),
+            spacesPlus = mapOf("pinned" to JsonPrimitive(false), "mod_keep" to JsonPrimitive("yes")),
+            extra = mapOf("x_owner" to JsonPrimitive("someone"), "nested" to JsonObject(mapOf("n" to JsonPrimitive(1)))),
         )
+        val untouchedOriginal = herdrSpace(
+            "sp_b",
+            "b",
+            "/b",
+            tabs = listOf(untouchedTab),
+            extra = mapOf("future_space" to JsonArray(listOf(JsonPrimitive("keep")))),
+        )
+        val (h, id) = connectedWith(herdrDoc(mutatedOriginal, untouchedOriginal))
 
         assertEquals(SpaceResult.Done("sp_a"), h.spaces.rename(id, "sp_a", "alpha"))
         assertEquals(SpaceResult.Done("sp_a"), h.spaces.moveDown(id, "sp_a"))
-        assertEquals(SpaceResult.Done("sp_b"), h.spaces.setPinned(id, "sp_b", true))
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
 
-        val stored = h.core.value!!
-        assertEquals(JsonPrimitive("keep-me"), stored.getValue("future_top"))
+        val document = h.core.desktop!!
+        assertEquals("no extra top-level keys", setOf("spaces"), document.keys)
         val byId = h.storedSpaces().associateBy { it.getValue("id").jsonPrimitive.content }
-        assertEquals("alpha", byId.getValue("sp_a").getValue("name").jsonPrimitive.content)
-        assertEquals(JsonPrimitive("someone"), byId.getValue("sp_a").getValue("x_owner"))
-        assertEquals(JsonPrimitive(true), byId.getValue("sp_b").getValue("pinned"))
-        assertEquals(listOf("sp_b", "sp_a"), h.spaces.groups().value.single().spaces.map { it.id })
+        val mutated = byId.getValue("sp_a")
+        assertEquals(untouchedOriginal, byId.getValue("sp_b"))
+        assertEquals("alpha", mutated.getValue("name").jsonPrimitive.content)
+        assertEquals(mutatedTab, mutated.getValue("tabs").jsonArray.single().jsonObject)
+        assertEquals(JsonPrimitive("someone"), mutated.getValue("x_owner"))
+        assertEquals(JsonPrimitive(1), mutated.getValue("nested").jsonObject.getValue("n"))
+        assertEquals(
+            JsonObject(
+                mapOf(
+                    "pinned" to JsonPrimitive(true),
+                    "mod_keep" to JsonPrimitive("yes"),
+                ),
+            ),
+            mutated.getValue("spaces-plus"),
+        )
+        assertEquals(listOf("sp_b", "sp_a"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
     }
 
     /**
-     * Close kills the live agents that match the space (by label or by folder), skips a finished terminal and one that
-     * matches another space, then removes the space.
+     * Closing a space in Whistl kills its live matching agents, removes it from herdr-app permanently, and it does not come
+     * back on a later refresh.
      */
     @Test
-    fun closeKillsTheLiveMatchingAgentsThenRemovesTheSpace() = runTest {
+    fun closeKillsTheLiveMatchingAgentsThenRemovesTheSpacePermanently() = runTest {
         val (h, id) = connectedWith(
-            spacesDocJson(
-                listOf(
-                    spaceJson("sp_a", "web", "/home/u/web"),
-                    spaceJson("sp_b", "api", "/home/u/api"),
-                ),
+            herdrDoc(
+                herdrSpace("sp_a", "web", "/home/u/web"),
+                herdrSpace("sp_b", "api", "/home/u/api"),
             ),
         )
         h.core.terminals += terminalJson("t-cwd", cwd = "/home/u/web")
@@ -223,84 +258,344 @@ class SpacesRepositoryTest {
         assertEquals(SpaceResult.Done("sp_a"), result)
         assertEquals(listOf("t-cwd", "t-label"), h.core.killed)
         assertEquals(listOf("sp_b"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+
+        h.docChanges.notifyChanged(id)
+        runCurrent()
+        assertEquals("closed space does not come back on refresh", listOf("sp_b"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(listOf("sp_b"), h.spaces.groups().value.single().spaces.map { it.id })
+    }
+
+    /** Close removes a space reached through the desktop tab map and kills its live agent. */
+    @Test
+    fun closeKillsAnAgentThatReachesTheSpaceThroughItsDesktopTab() = runTest {
+        val (h, id) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp_a", "web", "/home/u/web", tabs = listOf(desktopTabJson("tb1", "Claude"))),
+                herdrSpace("sp_b", "api", "/home/u/api"),
+            ),
+        )
+        h.core.terminals += terminalJson(
+            "t-tab",
+            cwd = "/tmp",
+            labels = mapOf("herdr.tab" to "tb1", "herdr.space" to "sp_unknown"),
+        )
+
+        val result = h.spaces.close(id, "sp_a")
+
+        assertEquals(SpaceResult.Done("sp_a"), result)
+        assertEquals(listOf("t-tab"), h.core.killed)
+        assertEquals(listOf("sp_b"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+    }
+
+    /** Pin round-trips through spaces-plus.pinned and keeps other keys inside spaces-plus. */
+    @Test
+    fun pinRoundTripsThroughSpacesPlusAndKeepsItsOtherKeys() = runTest {
+        val original = herdrSpace(
+            "sp_a",
+            "a",
+            "/a",
+            spacesPlus = mapOf("pinned" to JsonPrimitive(true), "mod_extra" to JsonPrimitive("keep")),
+        )
+        val (h, id) = connectedWith(herdrDoc(original))
+        assertTrue(h.spaces.groups().value.single().spaces.single().pinned)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", false))
+        var stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(false), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertFalse(h.spaces.groups().value.single().spaces.single().pinned)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+        stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(true), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertTrue(h.spaces.groups().value.single().spaces.single().pinned)
+    }
+
+    /** Pinning a space without spaces-plus creates it; absent or false reads as unpinned. */
+    @Test
+    fun pinCreatesSpacesPlusWhenAbsentAndUnpinnedWhenFalse() = runTest {
+        val (h, id) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp_a", "a", "/a"),
+                herdrSpace("sp_b", "b", "/b", spacesPlus = mapOf("pinned" to JsonPrimitive(false))),
+            ),
+        )
+        assertEquals(listOf(false, false), h.spaces.groups().value.single().spaces.map { it.pinned })
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+        val stored = h.storedSpaces().associateBy { it.getValue("id").jsonPrimitive.content }
+        assertEquals(JsonObject(mapOf("pinned" to JsonPrimitive(true))), stored.getValue("sp_a").getValue("spaces-plus"))
+        assertEquals(JsonObject(mapOf("pinned" to JsonPrimitive(false))), stored.getValue("sp_b").getValue("spaces-plus"))
     }
 
     /**
-     * The desktop may keep several spaces on one folder. Adoption keeps them all, by id only; the tab map read from the
-     * same document is kept for the machine (0.7.3).
+     * Unpinning removes `spaces-plus.locked_folder` in the same write while keeping unknown keys inside `spaces-plus`,
+     * `tabs` and the raw `folder`; pinning again does not bring the old lock back and never rewrites `folder`.
      */
     @Test
-    fun desktopSpacesThatShareAFolderAreAllAdoptedAndTheirTabsAreKept() = runTest {
-        val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(
-                        desktopSpaceJson("sp74d8", "one", "/p/shared", tabs = listOf("tb1")),
-                        desktopSpaceJson("sp75x", "two", "/p/shared", tabs = listOf("tb2")),
-                    ),
+    fun unpinDropsLockedFolderAndKeepsUnknownKeysTabsAndRawFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val tab = withTabsRoot("tb1", "Claude Code")
+        val original = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            tabs = listOf(tab),
+            spacesPlus = mapOf(
+                "locked_folder" to JsonPrimitive(lockedFolder),
+                "mod_extra" to JsonPrimitive("keep"),
+            ),
+            extra = mapOf("unknown_space" to JsonPrimitive("keep")),
+        )
+        val (h, id) = connectedWith(herdrDoc(original))
+        val before = h.spaces.groups().value.single().spaces.single()
+        assertEquals(lockedFolder, before.folder)
+        assertTrue(before.folderLocked)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", false))
+
+        var stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(false), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertEquals(staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        assertEquals(original.getValue("tabs"), stored.getValue("tabs"))
+        assertEquals(JsonPrimitive("keep"), stored.getValue("unknown_space"))
+        var space = h.spaces.groups().value.single().spaces.single()
+        assertFalse(space.pinned)
+        assertEquals(staleFolder, space.folder)
+        assertFalse(space.folderLocked)
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+
+        stored = h.storedSpaces().single()
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(true), "mod_extra" to JsonPrimitive("keep"))),
+            stored.getValue("spaces-plus"),
+        )
+        assertEquals("a lock from an earlier pin never comes back", staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        assertEquals(original.getValue("tabs"), stored.getValue("tabs"))
+        space = h.spaces.groups().value.single().spaces.single()
+        assertTrue(space.pinned)
+        assertEquals(staleFolder, space.folder)
+        assertFalse(space.folderLocked)
+    }
+
+    /** Pinning an already pinned space leaves its locked folder and the other `spaces-plus` keys untouched. */
+    @Test
+    fun pinningAnAlreadyPinnedSpaceLeavesItsLockedFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val spacesPlus = mapOf(
+            "locked_folder" to JsonPrimitive(lockedFolder),
+            "mod_extra" to JsonPrimitive("keep"),
+        )
+        val original = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            spacesPlus = spacesPlus,
+        )
+        val (h, id) = connectedWith(herdrDoc(original))
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.setPinned(id, "sp_a", true))
+
+        val stored = h.storedSpaces().single()
+        assertEquals(JsonObject(spacesPlus + ("pinned" to JsonPrimitive(true))), stored.getValue("spaces-plus"))
+        assertEquals(staleFolder, stored.getValue("folder").jsonPrimitive.content)
+        val space = h.spaces.groups().value.single().spaces.single()
+        assertEquals(lockedFolder, space.folder)
+        assertTrue(space.folderLocked)
+    }
+
+    /** Rename and move keep `locked_folder`, `tabs` and the raw `folder`; the effective folder stays the locked one. */
+    @Test
+    fun renameAndMoveKeepLockedFolderAndRawFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val tab = withTabsRoot("tb1", "Claude Code")
+        val first = herdrSpace(
+            "sp_a",
+            "web-app",
+            staleFolder,
+            pinned = true,
+            tabs = listOf(tab),
+            spacesPlus = mapOf(
+                "locked_folder" to JsonPrimitive(lockedFolder),
+                "mod_extra" to JsonPrimitive("keep"),
+            ),
+        )
+        val second = herdrSpace("sp_b", "other", "/srv/other", pinned = true)
+        val (h, id) = connectedWith(herdrDoc(first, second))
+
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.rename(id, "sp_a", "web-app-renamed"))
+        assertEquals(SpaceResult.Done("sp_a"), h.spaces.moveDown(id, "sp_a"))
+
+        val stored = h.storedSpaces().associateBy { it.getValue("id").jsonPrimitive.content }
+        assertEquals(listOf("sp_b", "sp_a"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        val moved = stored.getValue("sp_a")
+        assertEquals("web-app-renamed", moved.getValue("name").jsonPrimitive.content)
+        assertEquals(staleFolder, moved.getValue("folder").jsonPrimitive.content)
+        assertEquals(first.getValue("tabs"), moved.getValue("tabs"))
+        assertEquals(
+            JsonObject(
+                mapOf(
+                    "pinned" to JsonPrimitive(true),
+                    "locked_folder" to JsonPrimitive(lockedFolder),
+                    "mod_extra" to JsonPrimitive("keep"),
                 ),
+            ),
+            moved.getValue("spaces-plus"),
+        )
+        assertEquals(second, stored.getValue("sp_b"))
+        val space = h.spaces.groups().value.single().spaces.first { it.id == "sp_a" }
+        assertEquals(lockedFolder, space.folder)
+        assertTrue(space.folderLocked)
+    }
+
+    /** Move reorders the spaces array inside the pinned group; at the group or list edge nothing changes. */
+    @Test
+    fun moveReordersTheArrayWithinThePinnedGroup() = runTest {
+        val (h, id) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp_p1", "p1", "/p1", pinned = true),
+                herdrSpace("sp_p2", "p2", "/p2", pinned = true),
+                herdrSpace("sp_u1", "u1", "/u1"),
+                herdrSpace("sp_u2", "u2", "/u2"),
             ),
         )
 
-        val id = h.addMachine()
-        runCurrent()
+        assertEquals(SpaceResult.Done("sp_p1"), h.spaces.moveDown(id, "sp_p1"))
+        assertEquals(listOf("sp_p2", "sp_p1", "sp_u1", "sp_u2"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(listOf("sp_p2", "sp_p1", "sp_u1", "sp_u2"), h.spaces.groups().value.single().spaces.map { it.id })
 
+        assertEquals(SpaceResult.Done("sp_u1"), h.spaces.moveUp(id, "sp_u1"))
+        assertEquals("cannot cross into the pinned group", listOf("sp_p2", "sp_p1", "sp_u1", "sp_u2"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        assertEquals("at top of pinned group", SpaceResult.Done("sp_p2"), h.spaces.moveUp(id, "sp_p2"))
+        assertEquals("lasting", listOf("sp_p2", "sp_p1", "sp_u1", "sp_u2"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        assertEquals("last cannot move down", SpaceResult.Done("sp_u2"), h.spaces.moveDown(id, "sp_u2"))
+        assertEquals(listOf("sp_p2", "sp_p1", "sp_u1", "sp_u2"), h.storedSpaces().map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(listOf(0, 1, 2, 3), h.spaces.groups().value.single().spaces.sortedBy { it.order }.map { it.order })
+    }
+
+    /** Two spaces sharing one folder stay distinct; identity is the id and closing one leaves the other. */
+    @Test
+    fun duplicateFoldersKeepBothSpacesAndOperationsUseTheId() = runTest {
+        val (h, id) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp_one", "one", "/p/shared", tabs = listOf(desktopTabJson("tb1"))),
+                herdrSpace("sp_two", "two", "/p/shared", tabs = listOf(desktopTabJson("tb2"))),
+            ),
+        )
         val group = h.spaces.groups().value.single()
-        assertEquals(id, group.machineId)
-        assertEquals(listOf("sp74d8", "sp75x"), group.spaces.map { it.id })
+        assertEquals(listOf("sp_one", "sp_two"), group.spaces.map { it.id })
         assertEquals(listOf("/p/shared", "/p/shared"), group.spaces.map { it.folder })
-        assertEquals(mapOf("tb1" to "sp74d8", "tb2" to "sp75x"), group.tabSpaces)
+        assertEquals(mapOf("tb1" to "sp_one", "tb2" to "sp_two"), group.tabSpaces)
+
+        assertEquals(SpaceResult.Done("sp_one"), h.spaces.rename(id, "sp_one", "renamed"))
+        assertEquals(SpaceResult.Done("sp_two"), h.spaces.close(id, "sp_two"))
+        val left = h.storedSpaces().single()
+        assertEquals("sp_one", left.getValue("id").jsonPrimitive.content)
+        assertEquals("renamed", left.getValue("name").jsonPrimitive.content)
+        assertEquals("/p/shared", left.getValue("folder").jsonPrimitive.content)
     }
 
     /**
-     * The rpi5 shape: the desktop's spaces have `folder: ""` and a name of their own. They are adopted with that name, the
-     * empty folder is not probed, and the tabs keep the names the desktop gave them.
+     * Unnamed spaces follow the desktop's naming rule: defaultSpaceName of a non-blank folder, falling back to the id only
+     * when both name and folder are blank. The rpi5 shape with blank folders and names keeps its stored names.
      */
     @Test
-    fun desktopSpacesWithBlankFoldersAreAdoptedWithTheirNamesAndNotProbed() = runTest {
-        val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(
-                        desktopSpaceJson(
-                            "sp9aed68",
-                            "gladcode2",
-                            "",
-                            tabs = listOf("tb987745"),
-                            tabNames = mapOf("tb987745" to "Claude Code"),
-                        ),
-                        desktopSpaceJson("sp646103", "cv-mapa", ""),
-                        desktopSpaceJson("sp820ec2", "node-aec", "/root"),
+    fun unnamedSpacesTakeTheFolderNameOrTheIdWhenFolderIsBlankToo() = runTest {
+        val (h, _) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp1", "", "~/code/web-app"),
+                herdrSpace("sp2", "", "~"),
+                herdrSpace("sp3", "", "/"),
+                herdrSpace("sp4", "", ""),
+                JsonObject(
+                    mapOf(
+                        "id" to JsonPrimitive("sp5"),
+                        "folder" to JsonPrimitive(""),
+                        "tabs" to JsonArray(emptyList()),
                     ),
                 ),
             ),
         )
 
-        h.addMachine()
+        val byId = h.spaces.groups().value.single().spaces.associateBy { it.id }
+        assertEquals("web-app", byId.getValue("sp1").name)
+        assertEquals("~", byId.getValue("sp2").name)
+        assertEquals("/", byId.getValue("sp3").name)
+        assertEquals("sp4", byId.getValue("sp4").name)
+        assertEquals("sp5", byId.getValue("sp5").name)
+    }
+
+    /** A desktop document that cannot be read keeps the last tab map and names. */
+    @Test
+    fun anUnavailableDesktopDocumentKeepsTheLastTabNames() = runTest {
+        val (h, id) = connectedWith(
+            herdrDoc(
+                herdrSpace("sp9aed68", "gladcode2", "/root", tabs = listOf(desktopTabJson("tb1", "Claude Code"))),
+            ),
+        )
+        assertEquals(mapOf("tb1" to "Claude Code"), h.spaces.groups().value.single().tabNames)
+
+        h.core.desktopReadFails = true
+        h.docChanges.notifyChanged(id)
         runCurrent()
 
         val group = h.spaces.groups().value.single()
-        assertEquals(listOf("sp9aed68", "sp646103", "sp820ec2"), group.spaces.map { it.id })
-        assertEquals(listOf("gladcode2", "cv-mapa", "node-aec"), group.spaces.map { it.name })
-        assertEquals(listOf("", "", "/root"), group.spaces.map { it.folder })
-        assertEquals(mapOf("tb987745" to "sp9aed68"), group.tabSpaces)
-        assertEquals(mapOf("tb987745" to "Claude Code"), group.tabNames)
-        assertEquals("only the real folder is probed", listOf("/root"), h.core.probeFolders)
+        assertEquals(mapOf("tb1" to "sp9aed68"), group.tabSpaces)
+        assertEquals(mapOf("tb1" to "Claude Code"), group.tabNames)
+        assertEquals(listOf("gladcode2"), group.spaces.map { it.name })
     }
 
-    /**
-     * The adopted name follows the desktop document until the user renames the space here. A refresh with the same document
-     * writes nothing; a desktop rename is written once; an explicit Whistl rename survives later desktop changes.
-     */
+    /** An edit to a space that is not in the document is reported, not guessed. */
     @Test
-    fun adoptedNamesFollowTheDesktopUntilAWhistlRenameWins() = runTest {
+    fun editingAnUnknownSpaceIsReported() = runTest {
+        val (h, id) = connectedWith(herdrDoc(herdrSpace("sp_a", "a", "/a")))
+
+        assertEquals(SpaceResult.UnknownSpace("sp_missing"), h.spaces.rename(id, "sp_missing", "x"))
+        assertEquals(SpaceResult.UnknownSpace("sp_missing"), h.spaces.close(id, "sp_missing"))
+    }
+
+    /** A `doc` event for a connected machine makes the repository read herdr-app again. */
+    @Test
+    fun aDocumentChangeRereadsTheDocument() = runTest {
+        val (h, id) = connectedWith(herdrDoc(herdrSpace("sp_a", "a", "/a")))
+        h.core.desktop = herdrDoc(herdrSpace("sp_a", "a", "/a"), herdrSpace("sp_new", "new", "/new"))
+
+        h.docChanges.notifyChanged(id)
+        runCurrent()
+
+        assertEquals(listOf("sp_a", "sp_new"), h.spaces.groups().value.single().spaces.map { it.id })
+    }
+
+    /** While the machine is not connected, a write is refused as MachineOffline and nothing is sent. */
+    @Test
+    fun aWriteWhileOfflineIsRefused() = runTest {
+        val (h, id) = connectedWith(null)
+        h.connector.lastSession!!.kill()
+        runCurrent()
+
+        assertEquals(SpaceResult.MachineOffline, h.spaces.create(id, folder = "/tmp"))
+        assertNull(h.core.desktop)
+    }
+
+    /** A desktop document that changes name or folder is followed directly; Whistl's rename writes herdr-app. */
+    @Test
+    fun desktopChangesAreReflectedAndWhistlRenameWritesTheDocument() = runTest {
         val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = desktopDoc("sp9aed68", "gladcode2")
+        h.core.desktop = herdrDoc(herdrSpace("sp9aed68", "gladcode2", "/root"))
         val machineId = h.addMachine()
         runCurrent()
         assertEquals("gladcode2", h.spaces.groups().value.single().spaces.single().name)
@@ -308,80 +603,33 @@ class SpacesRepositoryTest {
         h.core.methods.clear()
         h.docChanges.notifyChanged(machineId)
         runCurrent()
-        assertFalse("an unchanged name is not rewritten", h.core.methods.contains("doc.set"))
+        assertFalse("an unchanged document is not rewritten", h.core.methods.contains("doc.set"))
 
-        h.core.desktop = desktopDoc("sp9aed68", "gladcode2 production")
+        h.core.desktop = herdrDoc(herdrSpace("sp9aed68", "gladcode2 production", "/root"))
         h.docChanges.notifyChanged(machineId)
         runCurrent()
         assertEquals("gladcode2 production", h.spaces.groups().value.single().spaces.single().name)
 
         assertEquals(SpaceResult.Done("sp9aed68"), h.spaces.rename(machineId, "sp9aed68", "mine"))
         runCurrent()
-        h.core.desktop = desktopDoc("sp9aed68", "something else")
+        assertEquals("mine", h.storedSpaces().single().getValue("name").jsonPrimitive.content)
+        assertEquals("mine", h.spaces.groups().value.single().spaces.single().name)
+
         h.docChanges.notifyChanged(machineId)
         runCurrent()
         assertEquals("mine", h.spaces.groups().value.single().spaces.single().name)
     }
 
-    /**
-     * A space adopted before the override marker existed is aligned to the desktop on the first refresh, even when its stored
-     * name came from the old import. The folder follows the desktop too, while pin, order and a Rename made after the upgrade
-     * stay the user's.
-     */
+    /** A blank desktop folder is followed: no stale cwd match and no invented folder line. */
     @Test
-    fun aLegacyAdoptedSpaceAlignsOnUpgradeAndKeepsItsRenameLater() = runTest {
+    fun aDesktopFolderThatBecomesBlankIsFollowed() = runTest {
         val h = RepoStack(this)
-        h.core.value = spacesDocJson(
-            listOf(spaceJson("sp9aed68", "old imported", "/old", pinned = true, order = 7)),
-        )
-        h.core.desktop = desktopDoc("sp9aed68", "gladcode2")
-        val machineId = h.addMachine()
-        runCurrent()
-
-        val aligned = h.spaces.groups().value.single().spaces.single()
-        assertEquals("gladcode2", aligned.name)
-        assertEquals("/root", aligned.folder)
-        assertEquals(true, aligned.pinned)
-        assertEquals(7, aligned.order)
-
-        assertEquals(SpaceResult.Done("sp9aed68"), h.spaces.rename(machineId, "sp9aed68", "mine"))
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(desktopSpaceJson("sp9aed68", "later desktop", "")),
-                ),
-            ),
-        )
-        h.docChanges.notifyChanged(machineId)
-        runCurrent()
-
-        val after = h.spaces.groups().value.single().spaces.single()
-        assertEquals("mine", after.name)
-        assertEquals("the desktop still owns the folder", "", after.folder)
-        assertEquals(true, after.pinned)
-        assertEquals(7, after.order)
-    }
-
-    /**
-     * A desktop folder can become blank after adoption. The record takes the new folder, so it no longer matches by a stale
-     * cwd and no folder line is invented; its name, pin and order stay as they were.
-     */
-    @Test
-    fun anAdoptedSpaceFollowsAFolderThatBecomesBlank() = runTest {
-        val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = desktopDoc("sp9aed68", "gladcode2")
+        h.core.desktop = herdrDoc(herdrSpace("sp9aed68", "gladcode2", "/root"))
         val machineId = h.addMachine()
         runCurrent()
         assertEquals("/root", h.spaces.groups().value.single().spaces.single().folder)
 
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(desktopSpaceJson("sp9aed68", "gladcode2", "")),
-                ),
-            ),
-        )
+        h.core.desktop = herdrDoc(herdrSpace("sp9aed68", "gladcode2", ""))
         h.docChanges.notifyChanged(machineId)
         runCurrent()
 
@@ -393,331 +641,142 @@ class SpacesRepositoryTest {
     }
 
     /**
-     * A compare-and-set conflict re-reads the desktop document as well: the retry must not write a name from a revision that
-     * the newer desktop read already replaced.
+     * One-time idempotent migration: legacy whistl spaces are imported into herdr-app by id with their `sp_...` ids,
+     * duplicate folders, pinned state as spaces-plus, tabs: [], and the legacy doc is marked migrated without losing its old
+     * spaces or unknown fields. Closing a migrated space never re-imports it, and later old Whistl writes are ignored.
      */
     @Test
-    fun aConflictingWriteRereadsTheDesktopBeforeRetrying() = runTest {
+    fun legacyWhistlSpacesMigrateOnceAndClosedOnesDoNotReappear() = runTest {
         val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = desktopDoc("sp9aed68", "first")
-        var changed = false
-        h.core.beforeSet = { core ->
-            if (!changed) {
-                changed = true
-                core.desktop = desktopDoc("sp9aed68", "newest")
-                core.version += 1
-            }
-        }
-
-        h.addMachine()
-        runCurrent()
-
-        assertEquals("newest", h.spaces.groups().value.single().spaces.single().name)
-    }
-
-    /**
-     * A desktop document that cannot be read keeps the last tab map and names, so a refresh does not make a named terminal
-     * anonymous again; the written spaces stay as they were.
-     */
-    @Test
-    fun anUnavailableDesktopDocumentKeepsTheLastTabNames() = runTest {
-        val h = RepoStack(this)
-        h.core.value = spacesDocJson(emptyList())
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(
-                        desktopSpaceJson(
-                            "sp9aed68",
-                            "gladcode2",
-                            "/root",
-                            tabs = listOf("tb1"),
-                            tabNames = mapOf("tb1" to "Claude Code"),
-                        ),
-                    ),
-                ),
+        h.core.value = spacesDocJson(
+            spaces = listOf(
+                spaceJson("sp_dup1", "one", "/p/shared", order = 1, extra = mapOf("legacy_extra" to JsonPrimitive("x"))),
+                spaceJson("sp_pin", "pinned", "/p/shared", pinned = true, order = 2),
+                spaceJson("sp_dup2", "two", "/p/shared", order = 0),
             ),
+            extra = mapOf("future_top" to JsonPrimitive("keep-me")),
         )
         val machineId = h.addMachine()
         runCurrent()
-        assertEquals(mapOf("tb1" to "Claude Code"), h.spaces.groups().value.single().tabNames)
 
-        h.core.desktopReadFails = true
+        val migratedDoc = h.core.desktop!!
+        assertEquals(setOf("spaces"), migratedDoc.keys)
+        val migrated = h.storedSpaces()
+        assertEquals(listOf("sp_pin", "sp_dup2", "sp_dup1"), migrated.map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(listOf("/p/shared", "/p/shared", "/p/shared"), migrated.map { it.getValue("folder").jsonPrimitive.content })
+        assertEquals(listOf("pinned", "two", "one"), migrated.map { it.getValue("name").jsonPrimitive.content })
+        assertTrue(migrated.all { it.getValue("tabs") == JsonArray(emptyList()) })
+        assertEquals(
+            JsonObject(mapOf("pinned" to JsonPrimitive(true))),
+            migrated.first().getValue("spaces-plus"),
+        )
+        assertNull("unpinned migrated spaces have no pin field", migrated[1]["spaces-plus"])
+
+        val legacyAfter = h.core.value!!
+        assertEquals(JsonPrimitive(true), legacyAfter.getValue("migratedToHerdrApp"))
+        assertEquals(JsonPrimitive("keep-me"), legacyAfter.getValue("future_top"))
+        assertEquals(3, legacyAfter.getValue("spaces").jsonArray.size)
+
+        // Closing a migrated space removes it from herdr-app and it must not come back from stale legacy spaces.
+        val closedId = "sp_dup2"
+        assertEquals(SpaceResult.Done(closedId), h.spaces.close(machineId, closedId))
         h.docChanges.notifyChanged(machineId)
         runCurrent()
+        assertTrue(h.storedSpaces().none { it.getValue("id").jsonPrimitive.content == closedId })
 
-        val group = h.spaces.groups().value.single()
-        assertEquals(mapOf("tb1" to "sp9aed68"), group.tabSpaces)
-        assertEquals(mapOf("tb1" to "Claude Code"), group.tabNames)
-        assertEquals(listOf("gladcode2"), group.spaces.map { it.name })
+        // Old Whistl writes only the legacy document: new Whistl ignores them as authority.
+        h.core.value = spacesDocJson(
+            spaces = listOf(
+                spaceJson("sp_dup1", "one", "/p/shared", order = 0),
+                spaceJson("sp_new_old_client", "old-client", "/old", order = 1),
+            ),
+        )
+        h.docChanges.notifyChanged(machineId)
+        runCurrent()
+        assertEquals(
+            listOf("sp_pin", "sp_dup1"),
+            h.storedSpaces().map { it.getValue("id").jsonPrimitive.content },
+        )
+
+        // Idempotent: another refresh writes nothing.
+        h.core.methods.clear()
+        h.docChanges.notifyChanged(machineId)
+        runCurrent()
+        assertFalse("no doc.set after migration is complete", h.core.methods.contains("doc.set"))
     }
 
-    /**
-     * Close kills an agent that reaches the space through the desktop's tab map, even when its cwd does not match and its
-     * `herdr.space` is unknown (0.7.3).
-     */
+    /** A migration updates only missing ids and keeps existing herdr-app spaces untouched. */
     @Test
-    fun closeKillsAnAgentThatReachesTheSpaceThroughItsDesktopTab() = runTest {
+    fun migrationAppendsOnlyMissingIdsAndPreservesExistingSpaces() = runTest {
+        val existing = herdrSpace(
+            "sp_a",
+            "desktop-name",
+            "/desktop",
+            tabs = listOf(withTabsRoot("tb1", "Tab")),
+            extra = mapOf("unknown_keep" to JsonPrimitive(true)),
+        )
         val h = RepoStack(this)
-        h.core.value = spacesDocJson(listOf(spaceJson("sp_a", "web", "/home/u/web")))
-        h.core.desktop = JsonObject(
-            mapOf(
-                "spaces" to JsonArray(
-                    listOf(desktopSpaceJson("sp_a", "web", "/home/u/web", tabs = listOf("tb1"))),
-                ),
+        h.core.value = spacesDocJson(
+            listOf(
+                spaceJson("sp_a", "legacy-name", "/legacy", pinned = true, order = 0),
+                spaceJson("sp_b", "legacy-b", "/legacy-b", order = 1),
             ),
         )
-        h.core.terminals += terminalJson(
-            "t-tab",
-            cwd = "/tmp",
-            labels = mapOf("herdr.tab" to "tb1", "herdr.space" to "sp_unknown"),
-        )
-        h.addMachine()
+        h.core.desktop = herdrDoc(existing)
+        val machineId = h.addMachine()
         runCurrent()
 
-        val result = h.spaces.close(h.machines.machines().value.single().id, "sp_a")
+        val spaces = h.storedSpaces()
+        assertEquals(listOf("sp_a", "sp_b"), spaces.map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(existing, spaces[0])
+        assertNull(spaces[1]["spaces-plus"])
+        assertEquals(setOf("spaces"), h.core.desktop!!.keys)
+        assertEquals(JsonPrimitive(true), h.core.value!!.getValue("migratedToHerdrApp"))
 
-        assertEquals(SpaceResult.Done("sp_a"), result)
-        assertEquals(listOf("t-tab"), h.core.killed)
-    }
-
-    /** An edit to a space that is not in the document is reported, not guessed. */
-    @Test
-    fun editingAnUnknownSpaceIsReported() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "a", "/a"))))
-
-        assertEquals(SpaceResult.UnknownSpace("sp_missing"), h.spaces.rename(id, "sp_missing", "x"))
-        assertEquals(SpaceResult.UnknownSpace("sp_missing"), h.spaces.close(id, "sp_missing"))
-    }
-
-    /** A `doc` event for a connected machine makes the repository read the document again. */
-    @Test
-    fun aDocumentChangeRereadsTheDocument() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "a", "/a"))))
-        h.core.value = spacesDocJson(listOf(spaceJson("sp_a", "a", "/a"), spaceJson("sp_new", "new", "/new")))
-
-        h.docChanges.notifyChanged(id)
+        // No rewrite on a subsequent refresh.
+        h.core.methods.clear()
+        h.docChanges.notifyChanged(machineId)
         runCurrent()
-
-        assertEquals(listOf("sp_a", "sp_new"), h.spaces.groups().value.single().spaces.map { it.id })
-    }
-
-    /** While the machine is not connected, a write is refused as MachineOffline and nothing is sent. */
-    @Test
-    fun aWriteWhileOfflineIsRefused() = runTest {
-        val (h, id) = connectedWith(spacesDocJson(emptyList()))
-        h.connector.lastSession!!.kill()
-        runCurrent()
-
-        assertEquals(SpaceResult.MachineOffline, h.spaces.create(id, folder = "/tmp"))
-        assertTrue(h.storedSpaces().isEmpty())
+        assertFalse(h.core.methods.contains("doc.set"))
     }
 
     /**
-     * The compare-and-set retry, as one exact conversation through HcClient. A concurrent writer bumps the version
-     * after this write has read the document. The repository re-reads, keeps the concurrent writer's space and the
-     * unknown top-level field, adds its own space after it, and writes at the new version.
-     *
-     * Every request is derived in memory: the fixtures name their document `whistl-fixture`, and this repository writes
-     * `whistl`. The fixture replies are used as they are, except where a field changes.
+     * A compare-and-set conflict retry re-reads herdr-app: the concurrent writer's space, tabs, root and unknown fields all
+     * survive, and the retried write keeps only the spaces top-level key.
      */
     @Test
-    fun casRetryKeepsTheConcurrentWritersSpaceAndUnknownFields() = runTest {
-        val read = Fixtures.load("doc_get.json")
-        val write = Fixtures.load("doc_set.json")
-        val conflict = Fixtures.load("doc_set_conflict.json")
-        val ourId = spaceIdsFrom { Random(7).nextBytes(it) }.next()
-        val ourFirst = spaceJson(ourId, "web-app", "~/code/web-app", order = 0)
-        val ourSecond = spaceJson(ourId, "web-app", "~/code/web-app", order = 1)
-        val concurrent = spaceJson("sp_c", "other", "/other", order = 0, extra = mapOf("x_owner" to JsonPrimitive("other-app")))
-        val topExtra = mapOf("future_top" to JsonPrimitive("keep-me"))
-        fun doc(name: String, request: JsonObject) = request.withParam("name", JsonPrimitive(name))
-        fun whistl(request: JsonObject) = doc("whistl", request)
-
-        // Every refresh also reads the Herdr desktop's document, to adopt the spaces made there (0.7.3). Empty here.
-        fun desktop(read: JsonObject, response: JsonObject) = Exchange(
-            "derived in memory from doc_get.json: the desktop keeps no spaces",
-            doc("herdr-app", read),
-            response.withResult(
-                JsonObject(mapOf("value" to JsonNull, "version" to JsonPrimitive(1))),
-            ),
+    fun casConflictRetryKeepsTheConcurrentWritersSpaceAndRawFields() = runTest {
+        val originalTab = withTabsRoot("tb1", "Original")
+        val original = herdrSpace(
+            "sp_a", "a", "/a",
+            tabs = listOf(originalTab),
+            extra = mapOf("x_owner" to JsonPrimitive("original")),
         )
-
-        val h = RepoStack(this)
-        h.connector.commandReply = scriptedCommands(
-            Exchange(
-                "derived in memory from doc_get.json (refresh on connect)",
-                whistl(read.request),
-                read.response,
-            ),
-            desktop(read.request, read.response),
-            Exchange(
-                "derived in memory from doc_get.json (read before the write)",
-                whistl(read.request),
-                read.response,
-            ),
-            // The create path does not refresh, so no desktop read here.
-            Exchange(
-                "derived in memory from doc_set_conflict.json: first write at version 1",
-                whistl(conflict.request)
-                    .withParam("version", JsonPrimitive(1))
-                    .withParam("value", spacesDocJson(listOf(ourFirst))),
-                conflictReply(conflict, currentVersion = 2, sent = 1),
-            ),
-            Exchange(
-                "derived in memory from doc_get.json: a concurrent writer bumped the version to 2",
-                whistl(read.request),
-                read.response.withResult(
-                    JsonObject(
-                        mapOf(
-                            "value" to spacesDocJson(listOf(concurrent), topExtra),
-                            "version" to JsonPrimitive(2),
-                        ),
-                    ),
-                ),
-            ),
-            Exchange(
-                "derived in memory from doc_set.json: retry at version 2 with both spaces, reply version 3",
-                whistl(write.request)
-                    .withParam("value", spacesDocJson(listOf(concurrent, ourSecond), topExtra))
-                    .withParam("version", JsonPrimitive(2)),
-                versionReply(3),
-            ),
-            // F4: after the write, every folder of the document not yet resolved on this connection is resolved, in document
-            // order: the concurrent writer's /other first, then the new ~/code/web-app (HOME first, then its probe).
-            *probeExchanges("/other", "tp1").toTypedArray(),
-            Exchange(
-                "derived in memory: machine.exec printenv HOME for ~ in ~/code/web-app",
-                rpc("machine.exec", "argv" to JsonArray(listOf(JsonPrimitive("printenv"), JsonPrimitive("HOME")))),
-                ok(
-                    JsonObject(
-                        mapOf(
-                            "code" to JsonPrimitive(0),
-                            "ms" to JsonPrimitive(1),
-                            "signal" to JsonNull,
-                            "stderr" to JsonPrimitive(""),
-                            "stdout" to JsonPrimitive(Base64.getEncoder().encodeToString("/home/u\n".toByteArray())),
-                            "timed_out" to JsonPrimitive(false),
-                            "truncated" to JsonPrimitive(false),
-                        ),
-                    ),
-                ),
-            ),
-            *probeExchanges("/home/u/code/web-app", "tp2").toTypedArray(),
+        val concurrentSpace = herdrSpace(
+            "sp_c", "concurrent", "/c",
+            tabs = listOf(withTabsRoot("tb2", "Concurrent")),
+            extra = mapOf("x_owner" to JsonPrimitive("other-app")),
         )
-        val id = h.addMachine()
-        runCurrent()
+        val (h, id) = connectedWith(herdrDoc(original))
+        var conflicted = false
+        h.core.beforeSet = { core ->
+            if (!conflicted) {
+                conflicted = true
+                core.desktop = herdrDoc(original, concurrentSpace)
+                core.desktopVersion += 1
+            }
+        }
 
-        val result = h.spaces.create(id, folder = "~/code/web-app")
-        // The new folder is resolved right after the write (phase 4 r2, F4): the probe conversation follows the write.
-        runCurrent()
+        val result = h.spaces.create(id, folder = "~/code/new-app")
+        val newId = (result as SpaceResult.Done).spaceId
 
-        assertEquals(SpaceResult.Done(ourId), result)
-        val group = h.spaces.groups().value.single()
-        assertEquals(listOf("sp_c", ourId), group.spaces.map { it.id })
-        assertEquals(JsonPrimitive("other-app"), group.spaces.first().unknownFields.getValue("x_owner"))
-        assertEquals(JsonPrimitive("keep-me"), h.cache.get(id)!!.unknownFields.getValue("future_top"))
+        assertTrue("the first write conflicted and retried", conflicted)
+        val document = h.core.desktop!!
+        assertEquals(setOf("spaces"), document.keys)
+        val spaces = h.storedSpaces()
+        assertEquals(listOf("sp_a", "sp_c", newId), spaces.map { it.getValue("id").jsonPrimitive.content })
+        assertEquals(original, spaces[0])
+        assertEquals(concurrentSpace, spaces[1])
+        assertEquals("new-app", spaces[2].getValue("name").jsonPrimitive.content)
     }
-
-    /**
-     * The four exchanges of one folder probe, derived in memory from the recorded `run.json`, `unknown_terminal.json` and
-     * `rm.json` shapes: `pwd` in [folder], the poll that finds it finished, its answer, and its removal.
-     *
-     * @param folder the folder the probe runs in.
-     * @param address the terminal address hc gives the probe.
-     * @return the exchanges, in order.
-     */
-    private fun probeExchanges(folder: String, address: String): List<Exchange> {
-        val probeLabels = JsonObject(mapOf("whistl.probe" to JsonPrimitive("1")))
-        return listOf(
-            Exchange(
-                "derived in memory: pwd probe in $folder",
-                rpc(
-                    "terminal.run",
-                    "argv" to JsonArray(listOf(JsonPrimitive("pwd"))),
-                    "cwd" to JsonPrimitive(folder),
-                    "labels" to probeLabels,
-                    "no_parent" to JsonPrimitive(true),
-                    "no_notify" to JsonPrimitive(true),
-                ),
-                ok(terminalJson(address, state = "live", labels = mapOf("whistl.probe" to "1"), cwd = folder)),
-            ),
-            Exchange(
-                "derived in memory: the probe is finished when listed",
-                rpc("terminal.list", "labels" to probeLabels, "all" to JsonPrimitive(true)),
-                ok(
-                    JsonObject(
-                        mapOf(
-                            "terminals" to JsonArray(
-                                listOf(terminalJson(address, state = "finished", labels = mapOf("whistl.probe" to "1"))),
-                            ),
-                            "machines" to JsonArray(emptyList()),
-                            "hidden_finished" to JsonPrimitive(0),
-                        ),
-                    ),
-                ),
-            ),
-            Exchange(
-                "derived in memory: the probe's answer",
-                rpc("terminal.read", "terminal" to JsonPrimitive(address)),
-                ok(
-                    JsonObject(
-                        mapOf(
-                            "text" to JsonPrimitive("$folder\n"),
-                            "complete" to JsonPrimitive(true),
-                            "how" to JsonPrimitive("history"),
-                        ),
-                    ),
-                ),
-            ),
-            Exchange(
-                "derived in memory: the probe is removed",
-                rpc("terminal.rm", "terminal" to JsonPrimitive(address)),
-                ok(JsonObject(mapOf("removed" to JsonPrimitive(address)))),
-            ),
-        )
-    }
-
-    /** A desktop space object for [HERDR_DOCUMENT], with the tabs it owns and their names (0.7.3). */
-    private fun desktopSpaceJson(
-        id: String,
-        name: String,
-        folder: String,
-        tabs: List<String> = emptyList(),
-        tabNames: Map<String, String> = emptyMap(),
-    ): JsonObject = JsonObject(
-        mapOf(
-            "id" to JsonPrimitive(id),
-            "name" to JsonPrimitive(name),
-            "folder" to JsonPrimitive(folder),
-            "tabs" to JsonArray(
-                tabs.map { tab ->
-                    JsonObject(
-                        mapOf<String, JsonElement>("id" to JsonPrimitive(tab)) +
-                            (tabNames[tab]?.let { mapOf("name" to JsonPrimitive(it)) } ?: emptyMap()),
-                    )
-                },
-            ),
-        ),
-    )
-
-    /** A desktop document with one space and no tabs. */
-    private fun desktopDoc(id: String, name: String): JsonObject = JsonObject(
-        mapOf("spaces" to JsonArray(listOf(desktopSpaceJson(id, name, "/root")))),
-    )
-
-    /** A request object for [method] with the given params (no id; [Exchange] compares without it). */
-    private fun rpc(method: String, vararg params: Pair<String, JsonElement>): JsonObject = JsonObject(
-        mapOf(
-            "jsonrpc" to JsonPrimitive("2.0"),
-            "method" to JsonPrimitive(method),
-            "params" to JsonObject(mapOf(*params)),
-        ),
-    )
-
-    /** A success reply carrying [result]. */
-    private fun ok(result: JsonObject): JsonObject = JsonObject(
-        mapOf("jsonrpc" to JsonPrimitive("2.0"), "result" to result),
-    )
 }

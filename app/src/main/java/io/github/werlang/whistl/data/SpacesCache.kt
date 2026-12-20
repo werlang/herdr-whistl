@@ -3,8 +3,8 @@ package io.github.werlang.whistl.data
 import io.github.werlang.whistl.data.SpacesDocument
 
 /**
- * The last `whistl` document read from each machine (SPEC §1: an offline machine's spaces render from this copy).
- * Tests use an in-memory fake; the app uses a SharedPreferences implementation in `platform/`.
+ * The last spaces document read from each machine's `herdr-app` document (SPEC §1: an offline machine's spaces render from
+ * this copy). Tests use an in-memory fake; the app uses a SharedPreferences implementation in `platform/`.
  */
 interface SpacesCache {
     /**

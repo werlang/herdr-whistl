@@ -3,6 +3,8 @@ package io.github.werlang.whistl.data
 import io.github.werlang.whistl.domain.KnownAgents
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.RepoStack
+import io.github.werlang.whistl.support.desktopDocJson
+import io.github.werlang.whistl.support.desktopSpaceJson
 import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
 import io.github.werlang.whistl.support.snapshotPipe
@@ -14,13 +16,17 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -119,7 +125,7 @@ class SpaceFolderResolutionTest {
         return Triple(h, machine, launches)
     }
 
-    /** The `whistl` document keeps the folder exactly as typed, after resolution and after an edit. */
+    /** The `herdr-app` document keeps the folder exactly as typed, after resolution and after an edit. */
     @Test
     fun theDocumentKeepsTheFolderAsTyped() = runTest {
         val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "web", "~/code/web"))))
@@ -127,7 +133,7 @@ class SpaceFolderResolutionTest {
 
         assertEquals(SpaceResult.Done("sp_a"), h.spaces.rename(id, "sp_a", "web-2"))
 
-        val folder = h.core.value!!.getValue("spaces").jsonArray.single().jsonObject.getValue("folder").jsonPrimitive.content
+        val folder = h.core.desktop!!.getValue("spaces").jsonArray.single().jsonObject.getValue("folder").jsonPrimitive.content
         assertEquals("~/code/web", folder)
     }
 
@@ -135,8 +141,11 @@ class SpaceFolderResolutionTest {
     @Test
     fun aDocumentChangeResolvesOnlyTheNewFolder() = runTest {
         val (h, id) = connectedWith(spacesDocJson(listOf(spaceJson("sp_a", "web", "~/code/web"))))
-        h.core.value = spacesDocJson(
-            listOf(spaceJson("sp_a", "web", "~/code/web"), spaceJson("sp_new", "new", "/srv/new")),
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceJson("sp_a", "web", "~/code/web"),
+                desktopSpaceJson("sp_new", "new", "/srv/new"),
+            ),
         )
 
         h.docChanges.notifyChanged(id)
@@ -295,12 +304,45 @@ class SpaceFolderResolutionTest {
         return launches
     }
 
-    /** A pinned space with a locked folder always launches in that locked folder even when a live terminal is elsewhere. */
+    /** The `spaces-plus` object of a space, optionally carrying a raw `locked_folder` value. */
+    private fun spacesPlus(pinned: Boolean = true, lockedFolder: JsonElement? = null): JsonObject {
+        val fields = LinkedHashMap<String, JsonElement>()
+        fields[SPACES_PLUS_PINNED_KEY] = JsonPrimitive(pinned)
+        if (lockedFolder != null) fields[SPACES_PLUS_LOCKED_FOLDER_KEY] = lockedFolder
+        return JsonObject(fields)
+    }
+
+    /** One `herdr-app` space with an optional `spaces-plus` object. */
+    private fun desktopSpaceWithPlus(
+        id: String,
+        name: String,
+        folder: String,
+        plus: JsonObject?,
+    ): JsonObject = desktopSpaceJson(
+        id,
+        name,
+        folder,
+        extra = if (plus == null) emptyMap() else mapOf(SPACES_PLUS_KEY to plus),
+    )
+
+    /**
+     * Reported case: the desktop's space `web-app` has a stale `folder`, pinned with `spaces-plus.locked_folder`; New agent
+     * starts in the locked folder even with a live terminal elsewhere, and the raw `folder` is never rewritten.
+     */
     @Test
     fun pinnedSpaceWithLockedFolderStartsInLockedFolder() = runTest {
+        val staleFolder = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
         val h = RepoStack(this)
-        h.core.value = spacesDocJson(
-            listOf(spaceJson("sp_pin", "pinned", "/srv/locked", pinned = true)),
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceWithPlus(
+                    "sp_webapp",
+                    "web-app",
+                    staleFolder,
+                    spacesPlus(pinned = true, lockedFolder = JsonPrimitive(lockedFolder)),
+                ),
+            ),
         )
         h.connector.eventsPipeFactory = {
             snapshotPipe(
@@ -309,7 +351,43 @@ class SpaceFolderResolutionTest {
                     listOf(
                         terminalJson(
                             "t-live",
-                            cwd = "/home/workspaces/other",
+                            cwd = "/Users/me/workspaces/other",
+                            labels = mapOf("whistl.space" to "sp_webapp"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_webapp", claude))
+        assertEquals(lockedFolder, launches.single().getValue("cwd").jsonPrimitive.content)
+        val rawFolder = h.core.desktop!!.getValue("spaces").jsonArray.single().jsonObject
+            .getValue("folder").jsonPrimitive.content
+        assertEquals("the document folder stays the desktop's raw one", staleFolder, rawFolder)
+    }
+
+    /** A pinned space with no `locked_folder` (mod absent or old) starts in its live terminal's cwd, not the stale folder. */
+    @Test
+    fun pinnedSpaceWithoutLockedFolderUsesLiveTerminalCwd() = runTest {
+        val staleFolder = "/Users/me"
+        val liveFolder = "/Users/me/workspaces/live"
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceWithPlus("sp_pin", "pinned", staleFolder, spacesPlus(pinned = true)),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = liveFolder,
                             labels = mapOf("whistl.space" to "sp_pin"),
                         ),
                     ),
@@ -321,7 +399,218 @@ class SpaceFolderResolutionTest {
         runCurrent()
 
         assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_pin", claude))
-        assertEquals("/srv/locked", launches.single().getValue("cwd").jsonPrimitive.content)
+        assertEquals(liveFolder, launches.single().getValue("cwd").jsonPrimitive.content)
+        val rawFolder = h.core.desktop!!.getValue("spaces").jsonArray.single().jsonObject
+            .getValue("folder").jsonPrimitive.content
+        assertEquals("the document folder stays the desktop's raw one", staleFolder, rawFolder)
+    }
+
+    /** A pinned space with no `locked_folder` and no live terminal starts in the document's folder. */
+    @Test
+    fun pinnedSpaceWithoutLockedFolderAndNoLiveTerminalUsesDocumentFolder() = runTest {
+        val folder = "/Users/me"
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            listOf(desktopSpaceWithPlus("sp_pin", "pinned", folder, spacesPlus(pinned = true))),
+        )
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_pin", claude))
+        assertEquals(folder, launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** A missing locked folder blocks the start with its typed reason and never falls back to a live terminal elsewhere. */
+    @Test
+    fun missingLockedFolderBlocksStartWithoutLiveFallback() = runTest {
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val h = RepoStack(this)
+        h.core.missingFolders += lockedFolder
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceWithPlus(
+                    "sp_webapp",
+                    "web-app",
+                    "/Users/me",
+                    spacesPlus(pinned = true, lockedFolder = JsonPrimitive(lockedFolder)),
+                ),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = "/Users/me/workspaces/other",
+                            labels = mapOf("whistl.space" to "sp_webapp"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        assertEquals(StartResult.FolderUnavailable(UnresolvableReason.NotFound), h.agents.start(machine, "sp_webapp", claude))
+        assertTrue("a failed locked folder must not fall back to the live cwd", launches.isEmpty())
+    }
+
+    /** A `locked_folder` on an unpinned space is ignored: the live terminal's cwd wins, as without any lock. */
+    @Test
+    fun lockedFolderIsIgnoredWhileUnpinned() = runTest {
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val liveFolder = "/Users/me/workspaces/live"
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceWithPlus(
+                    "sp_pin",
+                    "unpinned",
+                    "/Users/me",
+                    spacesPlus(pinned = false, lockedFolder = JsonPrimitive(lockedFolder)),
+                ),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson(
+                            "t-live",
+                            cwd = liveFolder,
+                            labels = mapOf("whistl.space" to "sp_pin"),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        val space = h.spaces.groups().value.single().spaces.single()
+        assertEquals("/Users/me", space.folder)
+        assertFalse(space.folderLocked)
+        assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_pin", claude))
+        assertEquals(liveFolder, launches.single().getValue("cwd").jsonPrimitive.content)
+    }
+
+    /** A blank, number, object or array `locked_folder` is ignored without throwing and never locks or probes the folder. */
+    @Test
+    fun blankOrNonStringLockedFolderIsIgnoredWithoutThrowing() = runTest {
+        val invalid = listOf(
+            "sp_blank" to JsonPrimitive(""),
+            "sp_spaces" to JsonPrimitive("   "),
+            "sp_number" to JsonPrimitive(42),
+            "sp_object" to JsonObject(mapOf("path" to JsonPrimitive("/srv/object"))),
+            "sp_array" to JsonArray(listOf(JsonPrimitive("/srv/array"))),
+        )
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            invalid.map { (id, locked) ->
+                desktopSpaceWithPlus(
+                    id,
+                    id,
+                    "/srv/$id",
+                    spacesPlus(pinned = true, lockedFolder = locked),
+                )
+            },
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    invalid.map { (id, _) ->
+                        terminalJson("t-$id", cwd = "/work/$id", labels = mapOf("whistl.space" to id))
+                    },
+                ),
+            )
+        }
+        val launches = captureLaunches(h)
+        val machine = h.addMachine()
+        runCurrent()
+
+        val byId = h.spaces.groups().value.single().spaces.associateBy { it.id }
+        invalid.forEach { (id, _) ->
+            val space = byId.getValue(id)
+            assertEquals("raw folder for $id", "/srv/$id", space.folder)
+            assertFalse("no lock for $id", space.folderLocked)
+            assertTrue(space.pinned)
+        }
+        invalid.forEach { (id, _) ->
+            assertEquals(StartResult.Started("t-new"), h.agents.start(machine, id, claude))
+        }
+        assertEquals(
+            invalid.map { (id, _) -> "/work/$id" },
+            launches.map { it.getValue("cwd").jsonPrimitive.content },
+        )
+    }
+
+    /** Offline still wins over a locked folder: the start returns Offline and no probe or launch reaches the core. */
+    @Test
+    fun offlineMachineBeatsLockedFolder() = runTest {
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val h = RepoStack(this)
+        h.connector.script(FakeMachineConnector.Attempt.Unreachable)
+        h.cache.put(
+            "m1",
+            SpacesDocument(
+                spaces = listOf(
+                    SpaceRecord(
+                        id = "sp_pin",
+                        name = "web-app",
+                        folder = lockedFolder,
+                        pinned = true,
+                        order = 0,
+                        folderLocked = true,
+                    ),
+                ),
+            ),
+        )
+
+        val machine = h.addMachine()
+        runCurrent()
+
+        val group = h.spaces.groups().value.single()
+        assertTrue(group.offline)
+        assertEquals(lockedFolder, group.spaces.single().folder)
+        assertTrue(group.spaces.single().folderLocked)
+        assertEquals(StartResult.Offline, h.agents.start(machine, "sp_pin", claude))
+        assertTrue("offline sends no probe or launch", h.core.methods.isEmpty())
+    }
+
+    /** An unlabelled terminal in the locked folder matches that space, while another space sits on the parent folder. */
+    @Test
+    fun unlabelledTerminalInLockedFolderMatchesThatSpaceNotTheParentFolderSpace() = runTest {
+        val parent = "/Users/me"
+        val lockedFolder = "/Users/me/workspaces/team/web-app"
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(
+            listOf(
+                desktopSpaceWithPlus(
+                    "sp_webapp",
+                    "web-app",
+                    parent,
+                    spacesPlus(pinned = true, lockedFolder = JsonPrimitive(lockedFolder)),
+                ),
+                desktopSpaceWithPlus("sp_home", "home", parent, spacesPlus(pinned = false)),
+            ),
+        )
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(eventsSnapshot(1, listOf(terminalJson("t-cwd", cwd = lockedFolder))))
+        }
+        h.addMachine()
+        runCurrent()
+
+        val group = h.spaces.groups().value.single()
+        assertEquals(FolderResolution.Resolved(lockedFolder), group.resolutions["sp_webapp"])
+        assertEquals(FolderResolution.Resolved(parent), group.resolutions["sp_home"])
+        assertEquals(listOf("sp_webapp"), h.agents.agents.value.mapNotNull { it.space?.id })
     }
 
     /** A blank-folder space launches in its live terminal's cwd (probed) and stays FolderUnavailable with no live terminal. */
@@ -364,7 +653,7 @@ class SpaceFolderResolutionTest {
         assertEquals(StartResult.Started("t-new"), h.agents.start(machine, "sp_live", claude))
         assertEquals("/home/workspaces/x", launches.single().getValue("cwd").jsonPrimitive.content)
         assertTrue("live folder must be probed before launch", "/home/workspaces/x" in h.core.probeFolders)
-        val storedFolder = h.core.value!!.getValue("spaces").jsonArray
+        val storedFolder = h.core.desktop!!.getValue("spaces").jsonArray
             .first { it.jsonObject.getValue("id").jsonPrimitive.content == "sp_live" }
             .jsonObject.getValue("folder").jsonPrimitive.content
         assertEquals("live folder must never be written back to the core document", "", storedFolder)

@@ -28,7 +28,8 @@ import kotlinx.serialization.json.longOrNull
  * @property machineId the machine the agent runs on.
  * @property agent the agent (its terminal).
  * @property space the matched space, or `null` for "No space".
- * @property tabName the name of the desktop tab whose id the terminal carries, or `null` when the machine's document has none.
+ * @property tabName the non-blank name of the desktop tab the terminal resolves to, or `null` when it is in no tab or
+ *   the tab has no non-blank name.
  * @property herdrSpaceName the raw desktop name of the space, for the `where` prefix even after a Whistl Rename.
  */
 data class MachineAgent(

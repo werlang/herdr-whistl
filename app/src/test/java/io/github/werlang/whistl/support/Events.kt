@@ -26,6 +26,8 @@ fun terminalJson(
     app: String? = null,
     // The optional foreground object hc reports (observed, not in SPEC §5).
     foreground: JsonObject? = null,
+    // The spawning terminal address for a sub-agent, or null for a top-level terminal.
+    parent: String? = null,
 ): JsonObject = JsonObject(
     mapOf<String, JsonElement>(
         "address" to JsonPrimitive(address),
@@ -44,6 +46,7 @@ fun terminalJson(
         "created_ms" to JsonPrimitive(1794006620358L),
         "finished_ms" to JsonNull,
         "pid" to JsonPrimitive(4242),
+        "parent" to (parent?.let { JsonPrimitive(it) } ?: JsonNull),
         "signal" to JsonNull,
         "reason" to JsonNull,
         "foreground" to (foreground ?: JsonNull),
@@ -192,8 +195,9 @@ fun desktopSpaceJson(
     name: String,
     folder: String,
     tabs: List<JsonObject> = emptyList(),
+    extra: Map<String, JsonElement> = emptyMap(),
 ): JsonObject = JsonObject(
-    mapOf(
+    extra + mapOf(
         "id" to JsonPrimitive(id),
         "name" to JsonPrimitive(name),
         "folder" to JsonPrimitive(folder),
@@ -201,7 +205,33 @@ fun desktopSpaceJson(
     ),
 )
 
-/** A Herdr desktop document: `{ "spaces": [...] }`. */
+    /** A Herdr desktop document: `{ "spaces": [...] }`. */
 fun desktopDocJson(spaces: List<JsonObject>): JsonObject = JsonObject(
     mapOf("spaces" to JsonArray(spaces)),
 )
+
+/** A Herdr desktop tab with a `root` tree. */
+fun desktopTabWithRootJson(id: String, name: String? = null, root: JsonObject): JsonObject = JsonObject(
+    mapOf<String, JsonElement>("id" to JsonPrimitive(id)) +
+        (name?.let { mapOf("name" to JsonPrimitive(it)) } ?: emptyMap()) +
+        mapOf("root" to root),
+)
+
+/** A desktop tab tree node of the given type; `children` is included only when non-empty. */
+fun desktopNodeJson(
+    id: String,
+    type: String,
+    content: JsonObject? = null,
+    children: List<JsonElement> = emptyList(),
+): JsonObject {
+    val fields = LinkedHashMap<String, JsonElement>()
+    fields["id"] = JsonPrimitive(id)
+    fields["type"] = JsonPrimitive(type)
+    content?.let { fields["content"] = it }
+    if (children.isNotEmpty()) fields["children"] = JsonArray(children)
+    return JsonObject(fields)
+}
+
+/** A terminal pane block whose `content.terminal` is [address]. */
+fun desktopTerminalBlock(id: String, address: String): JsonObject =
+    desktopNodeJson(id, "block", JsonObject(mapOf("terminal" to JsonPrimitive(address))))

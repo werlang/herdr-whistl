@@ -13,6 +13,7 @@ import io.github.werlang.whistl.data.SpaceResult
 import io.github.werlang.whistl.data.SpacesRepository
 import io.github.werlang.whistl.data.StartChoice
 import io.github.werlang.whistl.data.StartResult
+import io.github.werlang.whistl.data.TabRename
 import io.github.werlang.whistl.data.UnresolvableReason
 import io.github.werlang.whistl.domain.Agent
 import io.github.werlang.whistl.domain.AgentStatus
@@ -83,7 +84,7 @@ class SpaceDetailViewModelTest {
         override suspend fun act(machineId: String, address: String, action: io.github.werlang.whistl.data.AgentAction): io.github.werlang.whistl.data.ActionResult =
             io.github.werlang.whistl.data.ActionResult.Gone
 
-        override suspend fun start(machineId: String, spaceId: String, choice: StartChoice): StartResult {
+        override suspend fun start(machineId: String, spaceId: String, choice: StartChoice, tabId: String?): StartResult {
             started += choice
             return answer
         }
@@ -128,6 +129,12 @@ class SpaceDetailViewModelTest {
             moved += "up"
             return SpaceResult.Done(spaceId)
         }
+
+        override suspend fun renameAgentTab(
+            machineId: String,
+            terminal: Terminal,
+            name: String,
+        ): TabRename = TabRename.NoTab
 
         override suspend fun moveDown(machineId: String, spaceId: String): SpaceResult {
             moved += "down"
@@ -410,7 +417,14 @@ class SpaceDetailViewModelTest {
     /** A pinned space with a locked folder stays enabled with a live terminal elsewhere, and does not fall back if the locked folder is unavailable. */
     @Test
     fun aPinnedSpaceWithLockedFolderUsesOnlyItsLockedFolder() {
-        val pinned = SpaceRecord(id = SPACE, name = "pinned", folder = "/srv/locked", pinned = true, order = 0)
+        val pinned = SpaceRecord(
+            id = SPACE,
+            name = "pinned",
+            folder = "/srv/locked",
+            pinned = true,
+            order = 0,
+            folderLocked = true,
+        )
         val liveElsewhere = MachineAgent(
             machineId = MACHINE,
             agent = Agent(terminal("t1", status = null).copy(cwd = "/home/workspaces/other")),

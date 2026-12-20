@@ -13,6 +13,8 @@ import io.github.werlang.whistl.support.eventLine
 import io.github.werlang.whistl.support.eventsSnapshot
 import io.github.werlang.whistl.support.foregroundJson
 import io.github.werlang.whistl.support.snapshotPipe
+import io.github.werlang.whistl.support.desktopDocJson
+import io.github.werlang.whistl.support.desktopSpaceJson
 import io.github.werlang.whistl.support.spaceJson
 import io.github.werlang.whistl.support.withId
 import io.github.werlang.whistl.support.spacesDocJson
@@ -536,6 +538,46 @@ class AgentsRepositoryTest {
 
         val matched = h.agents.agents.value.associate { it.agent.terminal.address to it.spaceId }
         assertEquals(mapOf("t-label" to "sp_b", "t-cwd" to "sp_b", "t-none" to null), matched)
+    }
+
+    /**
+     * Sub-agents inherit the doc space of their parent/ancestor on the same machine; unknown parents and cycles resolve to
+     * no space without hanging.
+     */
+    @Test
+    fun subAgentsInheritTheirAncestorsSpaceAndCyclesResolveToNoSpace() = runTest {
+        val h = RepoStack(this)
+        h.core.desktop = desktopDocJson(listOf(desktopSpaceJson("sp_a", "web", "/home/u/web")))
+        h.connector.eventsPipeFactory = {
+            snapshotPipe(
+                eventsSnapshot(
+                    1,
+                    listOf(
+                        terminalJson("t-parent", labels = mapOf("herdr.space" to "sp_a")),
+                        terminalJson("t-child", labels = emptyMap(), parent = "t-parent"),
+                        terminalJson("t-grandchild", labels = emptyMap(), parent = "t-child"),
+                        terminalJson("t-orphan", labels = emptyMap(), parent = "t-missing"),
+                        terminalJson("t-cycle-a", labels = emptyMap(), parent = "t-cycle-b"),
+                        terminalJson("t-cycle-b", labels = emptyMap(), parent = "t-cycle-a"),
+                    ),
+                ),
+            )
+        }
+        h.addMachine()
+        runCurrent()
+
+        val matched = h.agents.agents.value.associate { it.agent.terminal.address to it.space?.id }
+        assertEquals(
+            mapOf(
+                "t-parent" to "sp_a",
+                "t-child" to "sp_a",
+                "t-grandchild" to "sp_a",
+                "t-orphan" to null,
+                "t-cycle-a" to null,
+                "t-cycle-b" to null,
+            ),
+            matched,
+        )
     }
 
     /**

@@ -289,6 +289,8 @@ internal class TerminalWire(
      * does not know must never drop the whole terminal (see [foregroundOf]).
      */
     val foreground: JsonElement? = null,
+    /** The address of the terminal that spawned this sub-agent, or `null` for a top-level terminal. */
+    val parent: String? = null,
 )
 
 /** A `machine` object inside `terminal.list` and `machine.list`. Lenient: unknown keys are ignored. */
@@ -513,6 +515,7 @@ internal fun TerminalWire.toDomain(): Terminal = Terminal(
     where = whereOf(where),
     agentApp = appOf(status),
     foreground = foregroundOf(foreground),
+    parent = parent,
 )
 
 /** Converts a wire machine to the domain [CoreMachine]. */

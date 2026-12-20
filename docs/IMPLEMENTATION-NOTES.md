@@ -6,22 +6,67 @@ Where the implementation had to choose something the spec does not pin down. Rea
 ## Agent menu model picker
 
 The model popover is an overlay in the Agent screen, anchored below the header and aligned to its actions edge. Its
-scrollable height is capped at 420 dp and overlays the conversation. The action sheet contains its trigger; the composer
-keeps only the text field and Send because the model control must not take typing width. The Agent screen has no session picker.
+scrollable height is capped at 420 dp and overlays the conversation. The action sheet contains its trigger labeled
+simply "Change model" / "Alterar modelo" (never repeating the active model or effort); the composer keeps only the text
+field and Send because the model control must not take typing width. The Agent screen has no session picker.
 
-The app resolves its curated model catalog from the foreground harness and reads the current choice from the
-terminal footer. Antigravity already has labeled family rows linked to explicit variant ids. Its effort choice
-still applies to the next family selection. Claude Code has curated notes and harness-wide effort levels.
-The Claude transcript reader reads session metadata and JSONL, so it cannot supply the per-model notes and
-efforts that the mod gets from the CLI's stream-JSON initialization. The `/model` command remains the native
-picker. Codex uses localized curated notes. Its JSONL reader does not query app-server `model/list`, which
-would supply display names, descriptions and per-model reasoning levels.
+The popover follows the desktop `agent-chat` mod's two-screen structure (`model-control.js`, `main.js`):
 
-OpenCode's SQLite transcript reader reads the session, messages and parts, and its footer can identify a
-current model. It has no provider inventory, so the shipped picker offers the native `/models` action.
-The grouping code uses provider metadata when it is supplied on a catalog row. The mod's read-only
-`/api/model` query supplies model ids and provider ids, and `/api/provider` supplies provider display names.
-Wiring those discovery requests into the Android catalog is separate from this presentation change.
+- **Effort screen first:** when the active (or staged) model exposes effort levels, the popover opens on the discrete
+  effort slider (`Slider` with a custom 48 dp thumb target wrapping a 28 dp bright circle) positioned at
+  `resolveEffortIndex` (exact match → `default`/`auto` alias when unknown → `medium` → middle). Dragging only updates
+  the preview value; releasing (`onValueChangeFinished`) or tapping a stop label commits once and closes the popover.
+  When a harness or model exposes no effort levels, the popover opens directly on the model list with no empty slider.
+- **Model list second:** tapping the model header row opens the searchable list (search field shown only above 6
+  models), grouped by provider for OpenCode and by family for Antigravity, with a check on the active model. Choosing a
+  model with multiple effort levels stages it (`pendingModel`) and returns to the effort slider for that model; choosing
+  a model with at most one effort stop applies it immediately and closes; choosing the already-active model closes
+  without sending a redundant command. Returning via Back preserves `pendingModel`.
+- **Faithful discovery:** curated model lists and `ModelNote` were removed. `MachineModelCatalogRepository` discovers
+  models over the live machine's `machine.exec` using fixed `argv` arrays (no user input interpolated): Claude Code's
+  `stream-json` initialize handshake, OpenCode's `GET /api/model` + `GET /api/provider`, Codex's `app-server`
+  `model/list` FIFO script, and Antigravity's `agy models`. Results are cached per `(machineId, harnessId)` for 60 s,
+  or 5 s for every harness while no catalog has landed yet; an OpenCode answer that is valid but empty is retried twice,
+  750 ms apart, inside the same discovery call (virtual-time friendly `delay`); failed refreshes retain the last good
+  catalog, and harnesses with no catalog show an honest "The harness did not report models" state alongside the native
+  picker and optional custom id.
+- **Switching:** Claude Code, Codex and Antigravity keep `ModelSwitcher`'s `terminal.send` path (`/model <id>`,
+  `/effort <level>`, family variant ids or `--reasoning=<effort>`); a Claude follow-up `/effort` is sent only if the
+  switch is still current for the same generation and terminal fingerprint, and a refused follow-up keeps the model as
+  sent, drops any unapplied effort (keeping an effort the footer itself reported) and shows the matching notice even if
+  the footer already confirmed the model before the follow-up; a newer switch or another terminal fingerprint is left
+  untouched. OpenCode switches through its server API
+  instead: `ModelCatalogRepository.switchOpenCodeModel` runs `opencode api --data <json> POST
+  /api/session/<sessionId>/model` over a short machine lease, building `{"model":{"id","providerID","variant"}}` with
+  kotlinx.serialization and validating the `ses_…` id before it enters the path. The request carries the raw model id
+  exactly as discovery reported it (`ModelOption.providerModelId`, even when it starts with the provider id; catalog
+  `ModelOption.id` is always provider-prefixed so two rows stay distinct) plus the provider id. One request carries
+  model and effort; an effort-only change re-sends the current model ref with the new variant, `default` is explicit.
+  The session id comes from one fresh reader opened on the OpenCode transcript seam and refreshed once, never from
+  Chat's reader; placeholder title, `WaitingMetadata` and `WaitingTranscript` mean no session yet and fail with the
+  first-message notice, while a missing service, `WaitingDatabase`, `ReadError`, timeout or exception ends refused with
+  the existing notice. Nothing is ever sent as `/model` text to OpenCode. An OpenCode pending switch starts
+  unaccepted and cannot be confirmed by any footer until the POST exits 0; the POST itself is skipped if the switch's
+  generation or terminal fingerprint changed. On acceptance the latest frame already on screen is re-evaluated through
+  the normal frame path (clearing the baseline), so a footer redrawn during the call confirms immediately and the 6 s
+  timeout is scheduled only when it is still pending. `AgentViewModel` keeps the same pending, double-tap,
+  footer-confirmation and 6 s settle states.
+- **Footer confirmation:** for every harness a pending target effort only confirms when the footer reports no effort or
+  the same effort; a mismatch stays pending and settles after 6 s. Settling re-reads the latest frame once outside
+  Pending, so an old footer replaces the remembered effort (and one with no readable footer leaves the choice alone).
+  OpenCode's footer without an effort reads as `default`, and Codex's `extra high` reads as `xhigh`. An Antigravity
+  family-only line reports no effort, confirms the pending target and keeps that target's variant and effort; it never
+  invents `medium` and never overwrites a remembered effort. A custom model id only carries a target effort when its
+  sent variant id encodes one. A refused Claude follow-up re-evaluates the latest frame after dropping the target
+  effort, so an arrived model footer confirms and keeps its reported effort with the refusal notice still shown.
+- **Observed effort:** a footer effort replaces `modelEffort` while no switch is pending (OpenCode's footer without an
+  effort means `default`; other harnesses keep the remembered value). Releasing on an effort only skips sending when it
+  matches an effort really observed or successfully sent, and opening the picker never stores an assumed default. Applying
+  a model with `default` (or no effort stops) replaces the old model's remembered effort instead of carrying it over.
+- **OpenCode footer resolution:** when several provider rows share a label, `TerminalModelParser` prefers the row whose
+  provider label is also on the line, longest provider label first (`OpenCode Go` before `OpenCode`); if several remain,
+  the detected model is marked ambiguous and an effort-only change opens the model list instead of sending to a guessed
+  provider.
 
 ## Chat transcripts
 

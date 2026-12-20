@@ -5,6 +5,46 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-20
+
+### Fixed
+
+- **Pinned spaces start agents in their locked folder.** A pinned space now opens new agents in the folder the desktop
+  locked for it instead of falling back to the space's old stored folder. Unpinned spaces, and pinned spaces without a
+  locked folder, prefer a live terminal's working folder and then the space's folder. The desktop needs the matching
+  spaces-plus 0.4.0 for the lock to be visible.
+
+## [0.18.0] - 2026-12-18
+
+### Changed
+
+- **Model control rebuilt with effort slider and live model catalogs.** The Agent action sheet now says "Change model" /
+  "Alterar modelo". Opening it lands on an effort slider with a large handle that applies on release and closes the
+  popover, with a searchable model list on a second screen (or shown directly when a harness has no effort levels).
+  Model lists come from each harness itself. OpenCode now switches models reliably, picks the right provider when
+  several offer the same model, shows the effort actually in use, explains when it needs a first message, and waits
+  briefly when its catalog is still starting. Claude's follow-up effort refusal no longer shows an effort as applied.
+
+### Fixed
+
+- **Agent renames sync both ways with the Herdr desktop.** Renaming an agent now writes its desktop tab's `name` in the
+  core's `herdr-app` document and clears any leftover `whistl.name` label, and the tab's name wins on screen so a rename
+  made on the desktop shows immediately. Terminals in no desktop tab (the desktop document is absent, the agent is not in
+  a tab yet, or it is a sub-agent) still fall back to the `whistl.name` label, as does a blank tab name; panes in the same
+  desktop tab share one name.
+
+## [0.17.0] - 2026-12-16
+
+### Changed
+
+- **Spaces, pins, and agents sync in real time with Herdr desktop.** Whistl now reads and writes the core's
+  `herdr-app` document as the single source of truth — opening, closing, renaming, moving, and pinning spaces
+  (via the per-space `"spaces-plus"` field) reflect immediately on both clients. Existing spaces from the legacy
+  `whistl` document are migrated once by id on first sync.
+- **Agents started in Whistl appear on the desktop, and agent pins sync across clients.** New agents carry the
+  `herdr.space` (and `herdr.tab` when present) labels alongside `whistl.space`, sub-agents inherit their parent's
+  space, and pinning an agent uses the shared `herdr.pinned` core label instead of local device storage.
+
 ## [0.16.1] - 2026-12-13
 
 ### Changed

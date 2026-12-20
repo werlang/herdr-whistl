@@ -32,4 +32,7 @@ interface DemoCore {
 
     /** The chat conversations the demo agents show, without contacting a machine. */
     val chat: ChatTranscriptService
+
+    /** The demo model catalogs, so demo mode exercises the two-screen control without contacting a machine. */
+    val modelCatalogs: ModelCatalogRepository
 }

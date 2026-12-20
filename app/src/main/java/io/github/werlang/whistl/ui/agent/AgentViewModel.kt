@@ -22,6 +22,8 @@ import io.github.werlang.whistl.data.LimitsRepository
 import io.github.werlang.whistl.data.LimitsResult
 import io.github.werlang.whistl.data.MachineAgent
 import io.github.werlang.whistl.data.MachinesRepository
+import io.github.werlang.whistl.data.ModelCatalogRepository
+import io.github.werlang.whistl.data.ModelCatalogResult
 import io.github.werlang.whistl.data.PinnedAgents
 import io.github.werlang.whistl.data.SettingsRepository
 import io.github.werlang.whistl.data.TerminalAction
@@ -35,6 +37,8 @@ import io.github.werlang.whistl.domain.DetectedModel
 import io.github.werlang.whistl.domain.Keystrokes
 import io.github.werlang.whistl.domain.KeyAction
 import io.github.werlang.whistl.domain.ModelCatalog
+import io.github.werlang.whistl.domain.ModelControl
+import io.github.werlang.whistl.domain.ModelOption
 import io.github.werlang.whistl.domain.ModelSwitchCommand
 import io.github.werlang.whistl.domain.ModelSwitchFailure
 import io.github.werlang.whistl.domain.ModelSwitchKind
@@ -87,6 +91,9 @@ enum class AgentNotice {
 
     /** The last action was refused by hc for another reason. Shown until the next action. */
     Refused,
+
+    /** OpenCode has no ready session yet, so its model can only be changed after a first message. */
+    OpenCodeNeedsMessage,
 
     /** A typed character is not a key the core can press. Shown until the next action. */
     NotTypable,
@@ -148,35 +155,98 @@ sealed interface ModelFlash {
     data class EffortSet(val label: String) : ModelFlash
 }
 
+/** Live discovery state of the harness's model catalog (SPEC §2.5). */
+enum class ModelCatalogState {
+    /** Discovery is running and no cached catalog has landed yet. */
+    Loading,
+
+    /** At least one model was discovered from the harness (live or last good cache). */
+    Ready,
+
+    /** Discovery failed, returned empty, or this harness exposes no discovery command. */
+    Unavailable,
+}
+
 /**
- * What the model switcher shows on the Agent screen (SPEC §2.5). An empty catalog means no chip: the terminal is
+ * A model picked in the list and staged until the effort slider is released or Apply is tapped (SPEC §2.5).
+ *
+ * @property id the model id in the catalog.
+ * @property label the display name shown in the effort screen header and banner.
+ * @property provider optional provider name shown beneath [label].
+ */
+data class StagedModel(
+    val id: String,
+    val label: String,
+    val provider: String? = null,
+)
+
+/**
+ * What the model switcher shows on the Agent screen (SPEC §2.5). A null catalog means no menu entry: the terminal is
  * a plain shell or a program the switcher does not know.
  *
- * @property catalog the harness's curated catalog, or `null` when the chip is not shown.
+ * @property catalog the harness descriptor populated with discovered models, or `null` for a plain shell.
+ * @property catalogState whether live catalog discovery is loading, ready, or unavailable.
  * @property detected the model the terminal footer last showed.
  * @property chosen the model selected locally, kept when the footer cannot confirm it.
  * @property phase the switch state machine.
  * @property canSwitch whether a new command may be sent now.
  * @property pickerOpen whether the popover is open.
+ * @property listOpen whether the popover is showing the model list screen (instead of the effort slider).
+ * @property stagedModel the model picked from the list and waiting for slider release / Apply.
+ * @property effortSliderValue the effort slider's current value (`0f..100f`).
+ * @property effortDragging whether the user is currently dragging the effort slider.
  * @property search the search field's text.
  * @property customOpen whether "Other model…" is expanded.
  * @property customId the custom model id being typed.
- * @property effort the effort selected in the popover.
+ * @property effort the last selected or confirmed effort level.
  * @property flash the short status-bar message, or `null`.
  */
 data class AgentModelUiState(
     val catalog: ModelCatalog? = null,
+    val catalogState: ModelCatalogState = ModelCatalogState.Unavailable,
     val detected: DetectedModel? = null,
     val chosen: DetectedModel? = null,
     val phase: ModelSwitchPhase = ModelSwitchPhase.Idle,
     val canSwitch: Boolean = false,
     val pickerOpen: Boolean = false,
+    val listOpen: Boolean = false,
+    val stagedModel: StagedModel? = null,
+    val effortSliderValue: Float = 0f,
+    val effortDragging: Boolean = false,
     val search: String = "",
     val customOpen: Boolean = false,
     val customId: String = "",
     val effort: String? = null,
     val flash: ModelFlash? = null,
-)
+) {
+    /** The active committed model id (pending target, detected footer, or remembered choice), ignoring [stagedModel]. */
+    fun committedModelId(): String? = when (val current = phase) {
+        is ModelSwitchPhase.Pending -> current.targetId.takeIf {
+            current.kind != ModelSwitchKind.NativePicker && it.isNotBlank()
+        }
+        else -> (detected ?: chosen ?: (current as? ModelSwitchPhase.Confirmed)?.detected)?.id
+    }
+
+    /** The model id the effort slider points at: the staged model when one was picked, otherwise the active model. */
+    fun sliderModelId(): String? = stagedModel?.id ?: committedModelId()
+
+    /** The discrete effort stops offered for the slider's target model. */
+    fun effortStops(): List<String> = catalog?.effortsFor(sliderModelId()).orEmpty()
+
+    /** The currently active effort level, before any drag preview. */
+    fun activeEffort(): String? =
+        (phase as? ModelSwitchPhase.Pending)?.targetEffort
+            ?: effort
+            ?: detected?.effort
+            ?: chosen?.effort
+            ?: (phase as? ModelSwitchPhase.Confirmed)?.detected?.effort
+
+    /** The stop index currently previewed on the slider, or `-1` when there are no stops. */
+    fun previewEffortIndex(): Int = ModelControl.effortIndexFromSlider(effortSliderValue, effortStops().size)
+
+    /** The effort level currently previewed on the slider, or `null` when there are no stops. */
+    fun previewEffort(): String? = effortStops().getOrNull(previewEffortIndex())
+}
 
 /**
  * What the Agent screen shows.
@@ -283,9 +353,16 @@ private data class Interaction(
     val mode: AgentViewMode = AgentViewMode.Terminal,
     /** Question item ids that have already sent a tap answer or cancellation, preventing double-send. */
     val answeringQuestions: Set<Long> = emptySet(),
-    /** The model switcher's catalog for the terminal's harness, or `null` when the chip is hidden. */
+    /** The model switcher's catalog for the terminal's harness, or `null` when the entry is hidden. */
     val modelCatalog: ModelCatalog? = null,
+    val modelCatalogState: ModelCatalogState = ModelCatalogState.Unavailable,
     val modelPickerOpen: Boolean = false,
+    val modelListOpen: Boolean = false,
+    /** Whether the user explicitly opened the model list in this popover session. */
+    val modelListExplicit: Boolean = false,
+    val stagedModel: StagedModel? = null,
+    val effortSliderValue: Float = 0f,
+    val effortDragging: Boolean = false,
     val modelSearch: String = "",
     val modelCustomOpen: Boolean = false,
     val modelCustomId: String = "",
@@ -337,6 +414,7 @@ class AgentViewModel(
     private val agentsRepo: AgentsRepository = agents,
     private val limits: LimitsRepository? = null,
     private val chat: ChatTranscriptService? = null,
+    private val modelCatalogs: ModelCatalogRepository? = null,
 ) : ViewModel() {
     private val handle = MutableStateFlow<TerminalHandle?>(null)
     private val interaction = MutableStateFlow(
@@ -393,11 +471,20 @@ class AgentViewModel(
     /** The terminal/PID + harness the remembered model belongs to (SPEC §2.5). */
     private var modelFingerprint: ModelFingerprint? = null
 
+    /** The fingerprint for which [state.value.frame] was actually observed (prevents re-parsing a prior PID's frame). */
+    private var modelFrameFingerprint: ModelFingerprint? = null
+
     /** The timer that settles an unconfirmed model switch after [ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS]. */
     private var modelTimeoutJob: Job? = null
 
+    /** Bumped for every switch a user starts, so a late follow-up from an older switch never edits the state. */
+    private var modelSwitchGeneration: Long = 0L
+
     /** The timer that hides a model status-bar flash. */
     private var modelFlashJob: Job? = null
+
+    /** The active live catalog discovery job, cancelled when the harness changes. */
+    private var modelDiscoveryJob: Job? = null
 
     /** The key the pin is stored under, the same one the Agents list and the Space detail use. */
     private val pinKey: String = PinnedAgents.key(machineId, address)
@@ -1010,7 +1097,17 @@ class AgentViewModel(
 
     /** Opens the overflow menu. */
     fun onOpenMenu() {
-        interaction.update { it.copy(menuOpen = true, modelPickerOpen = false, modelCustomOpen = false) }
+        interaction.update {
+            it.copy(
+                menuOpen = true,
+                modelPickerOpen = false,
+                modelListOpen = false,
+                modelListExplicit = false,
+                stagedModel = null,
+                effortDragging = false,
+                modelCustomOpen = false,
+            )
+        }
     }
 
     /**
@@ -1030,6 +1127,10 @@ class AgentViewModel(
             renameDraft = draft,
             menuOpen = true,
             modelPickerOpen = false,
+            modelListOpen = false,
+            modelListExplicit = false,
+            stagedModel = null,
+            effortDragging = false,
             modelCustomOpen = false,
         )
     }
@@ -1040,7 +1141,9 @@ class AgentViewModel(
     }
 
     /**
-     * Saves the typed name as the terminal's `whistl.name` label, the same action the Agents list uses (0.7.6).
+     * Saves the typed name through the Rename action the Agents list uses (0.7.6): it renames the agent's Herdr desktop tab
+     * when the terminal resolves to one, clearing a leftover `whistl.name`, and falls back to the terminal's `whistl.name`
+     * label when the terminal is in no tab.
      *
      * An empty name is refused here rather than sent to the core, and the header takes the new name at once because the list
      * and this screen read the same terminal.
@@ -1103,8 +1206,8 @@ class AgentViewModel(
     }
 
     /**
-     * Pins this agent, or unpins it, in the same store the Agents list and the Space detail write. A pin is local: nothing
-     * is sent to the core, and the sheet closes as it does on the lists.
+     * Pins this agent, or unpins it, through the same shared pins implementation the Agents list and the Space detail
+     * write (the core's `herdr.pinned` label in the app), and closes the sheet as it does on the lists.
      */
     fun onTogglePin() {
         pins.toggle(pinKey)
@@ -1112,32 +1215,159 @@ class AgentViewModel(
     }
 
     /**
-     * Opens the model popover for the terminal's harness. A plain shell has no catalog, so there is nothing to open.
+     * Opens the model popover for the terminal's harness (SPEC §2.5). Opens on the discrete effort slider when the
+     * active model exposes effort levels, or directly on the model list when it does not. A plain shell has no
+     * catalog, so there is nothing to open.
      */
     fun onOpenModelPicker() {
         val current = state.value
-        val catalog = current.model.catalog ?: return
+        val baseCatalog = current.model.catalog ?: return
         if (!current.model.canSwitch || current.model.phase is ModelSwitchPhase.Pending) return
-        val selected = interaction.value.modelEffort
-            ?: interaction.value.detectedModel?.effort
-            ?: defaultEffort(catalog)
+        val cached = if (baseCatalog.supportsDiscovery && baseCatalog.models.isEmpty()) {
+            modelCatalogs?.cached(machineId, baseCatalog.id)
+        } else {
+            null
+        }
+        val effectiveCatalog = if (cached != null && !cached.isEmpty) {
+            baseCatalog.withDiscovered(cached)
+        } else {
+            baseCatalog
+        }
+        val own = interaction.value
+        val currentModelId = committedModelIdOf(own)
+        val stops = effectiveCatalog.effortsFor(currentModelId)
+        val currentEffort = currentEffortOf(own, effectiveCatalog, currentModelId)
+        val sliderIndex = ModelControl.resolveEffortIndex(stops, currentEffort)
+        val sliderValue = ModelControl.sliderValueForEffort(sliderIndex, stops.size)
+        val nextCatalogState = when {
+            effectiveCatalog.models.isNotEmpty() -> ModelCatalogState.Ready
+            effectiveCatalog.supportsDiscovery && modelCatalogs != null -> ModelCatalogState.Loading
+            else -> ModelCatalogState.Unavailable
+        }
         interaction.update {
             it.copy(
+                modelCatalog = effectiveCatalog,
+                modelCatalogState = nextCatalogState,
                 modelPickerOpen = true,
+                modelListOpen = stops.isEmpty(),
+                modelListExplicit = false,
+                stagedModel = null,
+                effortSliderValue = sliderValue,
+                effortDragging = false,
                 menuOpen = false,
                 confirmingClose = false,
                 renaming = false,
                 modelSearch = "",
                 modelCustomOpen = false,
                 modelCustomId = "",
-                modelEffort = selected,
+                modelEffort = observedEffortOf(own),
             )
+        }
+        if (effectiveCatalog.supportsDiscovery && modelCatalogs != null) {
+            refreshModelCatalog(effectiveCatalog.id, modelFingerprint)
         }
     }
 
     /** Closes the model popover without changing anything. */
     fun onCloseModelPicker() {
-        interaction.update { it.copy(modelPickerOpen = false, modelCustomOpen = false) }
+        interaction.update {
+            it.copy(
+                modelPickerOpen = false,
+                modelListOpen = false,
+                modelListExplicit = false,
+                stagedModel = null,
+                effortDragging = false,
+                modelCustomOpen = false,
+            )
+        }
+    }
+
+    /** Swaps the popover to the searchable model list screen. */
+    fun onOpenModelList() {
+        interaction.update {
+            it.copy(
+                modelListOpen = true,
+                modelListExplicit = true,
+                modelSearch = "",
+                modelCustomOpen = false,
+            )
+        }
+    }
+
+    /** Returns from the model list to the effort slider, preserving any staged model. */
+    fun onBackToEffort() {
+        interaction.update { own ->
+            val catalog = own.modelCatalog ?: return@update own
+            val targetId = own.stagedModel?.id ?: committedModelIdOf(own)
+            val stops = catalog.effortsFor(targetId)
+            if (stops.isEmpty()) return@update own
+            val effort = currentEffortOf(own, catalog, targetId)
+            val index = ModelControl.resolveEffortIndex(stops, effort)
+            own.copy(
+                modelListOpen = false,
+                effortDragging = false,
+                effortSliderValue = ModelControl.sliderValueForEffort(index, stops.size),
+                modelCustomOpen = false,
+            )
+        }
+    }
+
+    /** Cancels a staged model and returns to the active model's effort slider (or list when it has no efforts). */
+    fun onCancelStagedModel() {
+        interaction.update { own ->
+            val catalog = own.modelCatalog ?: return@update own.copy(stagedModel = null)
+            val currentId = committedModelIdOf(own)
+            val stops = catalog.effortsFor(currentId)
+            val effort = currentEffortOf(own, catalog, currentId)
+            val index = ModelControl.resolveEffortIndex(stops, effort)
+            own.copy(
+                stagedModel = null,
+                modelListOpen = stops.isEmpty(),
+                effortDragging = false,
+                effortSliderValue = ModelControl.sliderValueForEffort(index, stops.size),
+            )
+        }
+    }
+
+    /** Updates the effort slider preview during a drag; sends nothing to the harness. */
+    fun onEffortSliderDrag(value: Float) {
+        val clamped = ModelControl.clampFloat(value, 0f, 100f)
+        interaction.update { own ->
+            if (!own.modelPickerOpen) own else own.copy(effortSliderValue = clamped, effortDragging = true)
+        }
+    }
+
+    /** Commits the previewed effort stop (and any staged model) once when the slider is released. */
+    fun onEffortSliderRelease() {
+        val own = interaction.value
+        if (!own.modelPickerOpen) return
+        val catalog = state.value.model.catalog ?: return
+        val targetId = own.stagedModel?.id ?: committedModelIdOf(own)
+        val stops = catalog.effortsFor(targetId)
+        if (stops.isEmpty()) {
+            interaction.update { it.copy(effortDragging = false) }
+            return
+        }
+        val index = ModelControl.effortIndexFromSlider(own.effortSliderValue, stops.size)
+        commitEffortStop(index)
+    }
+
+    /** Commits one effort stop directly (from tapping a stop label or releasing the slider). */
+    fun onSelectEffortStop(index: Int) {
+        if (!interaction.value.modelPickerOpen) return
+        commitEffortStop(index)
+    }
+
+    /** Confirms a staged model with the currently positioned effort stop and closes the popover. */
+    fun onApplyStagedModel() {
+        val own = interaction.value
+        val staged = own.stagedModel ?: return
+        val catalog = state.value.model.catalog ?: return
+        val stops = catalog.effortsFor(staged.id)
+        val index = ModelControl.effortIndexFromSlider(own.effortSliderValue, stops.size)
+        val chosenEffort = stops.getOrNull(index)
+        interaction.update { it.copy(effortDragging = false) }
+        commitStagedModel(staged, chosenEffort)
     }
 
     /** @param text what the user typed into the model search field. */
@@ -1156,8 +1386,10 @@ class AgentViewModel(
     }
 
     /**
-     * Selects a curated model row. One command goes out: `/model <id>` or, for an effort family, the variant id
-     * that carries the selected effort. The popover closes with the pending chip (SPEC §2.5).
+     * Picks a model from the list (SPEC §2.5):
+     * - Picking the already-active model closes the popover without sending a redundant command.
+     * - Picking a model with multiple effort levels stages it and returns to the effort slider.
+     * - Picking a model with at most one effort stop applies it immediately and closes the popover.
      *
      * @param modelId the base id of the row.
      */
@@ -1166,44 +1398,212 @@ class AgentViewModel(
         val catalog = current.model.catalog ?: return
         if (!current.model.canSwitch) return
         val option = catalog.optionFor(modelId) ?: return
-        val effort = interaction.value.modelEffort
-            ?: interaction.value.detectedModel?.effort
-            ?: defaultEffort(catalog)
-        val variant = catalog.variantFor(modelId, effort)
-        val command = ModelSwitchCommand.model(catalog, variant) ?: return
-        sendModelCommand(
-            command = command,
-            targetId = variant,
-            targetLabel = option.label,
-            targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
-            kind = ModelSwitchKind.Model,
-        )
-    }
-
-    /**
-     * Selects an effort. Claude Code sends `/effort <level>` as its own command; Antigravity records the level
-     * and applies it to the family row the user picks next, because its command carries the variant id.
-     *
-     * @param level the effort level, such as `high`.
-     */
-    fun onSelectEffort(level: String) {
-        val current = state.value
-        val catalog = current.model.catalog ?: return
-        if (!current.model.canSwitch || level !in catalog.efforts) return
-        if (catalog.effortCommand == null) {
-            if (interaction.value.modelPhase is ModelSwitchPhase.Pending) return
-            interaction.update { it.copy(modelEffort = level) }
+        val own = interaction.value
+        val ambiguousCurrent = own.detectedModel?.ambiguous == true
+        val currentOption = committedModelIdOf(own)?.takeUnless { ambiguousCurrent }?.let(catalog::optionFor)
+        if (currentOption != null && currentOption.id.equals(option.id, ignoreCase = true)) {
+            onCloseModelPicker()
             return
         }
-        val command = ModelSwitchCommand.effort(catalog, level) ?: return
-        val detected = interaction.value.detectedModel
-        sendModelCommand(
-            command = command,
-            targetId = detected?.id.orEmpty(),
-            targetLabel = detected?.label.orEmpty(),
-            targetEffort = level,
-            kind = ModelSwitchKind.Effort,
-        )
+        val stops = catalog.effortsFor(option.id)
+        if (stops.size <= 1) {
+            applyModelAndEffort(catalog, option, stops.firstOrNull())
+            return
+        }
+        val preferredEffort = currentEffortOf(own, catalog, option.id)
+        val index = ModelControl.resolveEffortIndex(stops, preferredEffort)
+        interaction.update {
+            it.copy(
+                stagedModel = StagedModel(option.id, option.label, option.provider?.label),
+                modelListOpen = false,
+                modelSearch = "",
+                modelCustomOpen = false,
+                effortDragging = false,
+                effortSliderValue = ModelControl.sliderValueForEffort(index, stops.size),
+            )
+        }
+    }
+
+    private fun commitEffortStop(index: Int) {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch) {
+            interaction.update { it.copy(effortDragging = false) }
+            return
+        }
+        val own = interaction.value
+        val staged = own.stagedModel
+        val targetId = staged?.id ?: committedModelIdOf(own)
+        val stops = catalog.effortsFor(targetId)
+        val choice = stops.getOrNull(index) ?: return
+        val snapped = ModelControl.sliderValueForEffort(index, stops.size)
+        interaction.update { it.copy(effortSliderValue = snapped, effortDragging = false) }
+
+        if (staged != null) {
+            commitStagedModel(staged, choice)
+            return
+        }
+
+        if (catalog.id == "opencode") {
+            val option = resolveOpenCodeOption(own, catalog)
+            if (option == null) {
+                // Several providers share the label or the model is unknown: never send to a guessed provider.
+                interaction.update {
+                    it.copy(modelListOpen = true, modelListExplicit = true, stagedModel = null)
+                }
+                return
+            }
+            val observed = observedEffortOf(own)
+            if (observed != null && choice.equals(observed, ignoreCase = true)) {
+                onCloseModelPicker()
+                return
+            }
+            sendOpenCodeModel(
+                option = option,
+                targetId = option.id,
+                targetLabel = option.label,
+                targetEffort = choice,
+                kind = ModelSwitchKind.Effort,
+                replaceEffort = true,
+            )
+            return
+        }
+
+        val currentEffort = observedEffortOf(own)
+        if (currentEffort != null && choice.equals(currentEffort, ignoreCase = true)) {
+            // Released on the stop already in use: nothing to send, close the popover.
+            onCloseModelPicker()
+            return
+        }
+
+        when {
+            catalog.effortCommand != null -> {
+                val command = ModelSwitchCommand.effort(catalog, choice, stops) ?: return
+                val detected = own.detectedModel ?: own.chosenModel
+                sendModelCommand(
+                    command = command,
+                    targetId = detected?.id.orEmpty(),
+                    targetLabel = detected?.label.orEmpty(),
+                    targetEffort = choice,
+                    kind = ModelSwitchKind.Effort,
+                    replaceEffort = true,
+                )
+            }
+
+            catalog.supportsFamilies -> {
+                val baseId = targetId?.let { catalog.optionFor(it)?.id ?: it }
+                if (baseId == null) {
+                    interaction.update { it.copy(modelEffort = choice) }
+                    onCloseModelPicker()
+                    return
+                }
+                val option = catalog.optionFor(baseId)
+                val variant = catalog.variantFor(baseId, choice)
+                val command = ModelSwitchCommand.model(catalog, variant) ?: return
+                sendModelCommand(
+                    command = command,
+                    targetId = variant,
+                    targetLabel = option?.label ?: variant,
+                    targetEffort = choice,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
+            catalog.id == "codex" -> {
+                val command = ModelSwitchCommand.codexModel(rawId = null, rawEffort = choice) ?: return
+                val detected = own.detectedModel ?: own.chosenModel
+                sendModelCommand(
+                    command = command,
+                    targetId = detected?.id.orEmpty(),
+                    targetLabel = detected?.label.orEmpty(),
+                    targetEffort = choice,
+                    kind = ModelSwitchKind.Effort,
+                    replaceEffort = true,
+                )
+            }
+
+            else -> {
+                interaction.update { it.copy(modelEffort = choice.takeUnless { it == "default" }) }
+                onCloseModelPicker()
+            }
+        }
+    }
+
+    private fun commitStagedModel(staged: StagedModel, chosenEffort: String?) {
+        val current = state.value
+        val catalog = current.model.catalog ?: return
+        if (!current.model.canSwitch) return
+        val option = catalog.optionFor(staged.id) ?: return
+        applyModelAndEffort(catalog, option, chosenEffort)
+    }
+
+    private fun applyModelAndEffort(catalog: ModelCatalog, option: ModelOption, chosenEffort: String?) {
+        val normalizedEffort = chosenEffort?.takeUnless { it.equals("default", ignoreCase = true) }
+        when {
+            catalog.id == "opencode" -> {
+                val variant = chosenEffort?.takeIf { it.isNotBlank() } ?: "default"
+                sendOpenCodeModel(
+                    option = option,
+                    targetId = option.id,
+                    targetLabel = option.label,
+                    targetEffort = variant,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
+            catalog.familyFor(option.id) != null -> {
+                val variant = catalog.variantFor(option.id, normalizedEffort)
+                val command = ModelSwitchCommand.model(catalog, variant) ?: return
+                sendModelCommand(
+                    command = command,
+                    targetId = variant,
+                    targetLabel = option.label,
+                    targetEffort = catalog.effortFor(variant) ?: normalizedEffort,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
+            catalog.effortCommand != null -> {
+                val modelCmd = ModelSwitchCommand.model(catalog, option.id) ?: return
+                val effortCmd = normalizedEffort?.let { ModelSwitchCommand.effort(catalog, it, option.efforts) }
+                sendModelCommand(
+                    command = modelCmd,
+                    followUpCommand = effortCmd,
+                    targetId = option.id,
+                    targetLabel = option.label,
+                    targetEffort = normalizedEffort,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
+            catalog.id == "codex" -> {
+                val command = ModelSwitchCommand.codexModel(option.id, normalizedEffort) ?: return
+                sendModelCommand(
+                    command = command,
+                    targetId = option.id,
+                    targetLabel = option.label,
+                    targetEffort = normalizedEffort,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+
+            else -> {
+                val command = ModelSwitchCommand.model(catalog, option.id) ?: return
+                sendModelCommand(
+                    command = command,
+                    targetId = option.id,
+                    targetLabel = option.label,
+                    targetEffort = normalizedEffort,
+                    kind = ModelSwitchKind.Model,
+                    replaceEffort = true,
+                )
+            }
+        }
     }
 
     /**
@@ -1224,8 +1624,9 @@ class AgentViewModel(
             command = command,
             targetId = variant,
             targetLabel = option?.label ?: variant,
-            targetEffort = catalog.effortFor(variant) ?: effort.takeIf { catalog.effortCommand != null },
+            targetEffort = catalog.effortFor(variant),
             kind = ModelSwitchKind.Model,
+            replaceEffort = true,
         )
     }
 
@@ -1247,8 +1648,8 @@ class AgentViewModel(
     }
 
     /**
-     * The one place a model command is sent. The phase is set before the coroutine starts and the switch is
-     * refused while another one is [ModelSwitchPhase.Pending], so a double tap sends exactly one command.
+     * The one place a terminal-text model command is sent. The phase is set before the coroutine starts and the
+     * switch is refused while another one is [ModelSwitchPhase.Pending], so a double tap sends exactly one command.
      */
     private fun sendModelCommand(
         command: String,
@@ -1256,6 +1657,8 @@ class AgentViewModel(
         targetLabel: String,
         targetEffort: String?,
         kind: ModelSwitchKind,
+        followUpCommand: String? = null,
+        replaceEffort: Boolean = false,
     ) {
         val pending = ModelSwitchPhase.Pending(
             targetId = targetId,
@@ -1274,15 +1677,21 @@ class AgentViewModel(
                     modelPhase = pending,
                     modelBaseline = baseline,
                     modelPickerOpen = false,
+                    modelListOpen = false,
+                    modelListExplicit = false,
+                    stagedModel = null,
+                    effortDragging = false,
                     modelCustomOpen = false,
                     modelFlash = null,
                     refusal = null,
                     lastKey = null,
-                    modelEffort = targetEffort ?: own.modelEffort,
+                    modelEffort = if (replaceEffort) targetEffort else targetEffort ?: own.modelEffort,
                 )
             }
         }
         if (previous.modelPhase is ModelSwitchPhase.Pending) return
+        val generation = ++modelSwitchGeneration
+        val fingerprint = modelFingerprint
         modelTimeoutJob?.cancel()
         viewModelScope.launch {
             val outcome = handle.value?.send(command, force = false) ?: TerminalAction.Offline
@@ -1302,23 +1711,60 @@ class AgentViewModel(
                     }
 
                     else -> {
-                        interaction.update {
-                            if (it.modelPhase == pending) {
-                                it.copy(
-                                    // An effort switch with no known current model must not replace the remembered
-                                    // choice with an empty label: keep it, and let the chip fall back to "Model".
-                                    chosenModel = if (targetId.isBlank()) {
-                                        it.chosenModel
-                                    } else {
-                                        DetectedModel(targetId, targetLabel, targetEffort)
-                                    },
-                                    detectedModel = null,
-                                )
-                            } else {
-                                it
+                        var followUpNotice: AgentNotice? = null
+                        if (followUpCommand != null) {
+                            delay(CLAUDE_EFFORT_FOLLOWUP_DELAY_MS)
+                            // The program or the switch may have changed while the follow-up waited.
+                            if (!isCurrentSwitch(generation, fingerprint)) return@launch
+                            val followUp = handle.value?.send(followUpCommand, force = false) ?: TerminalAction.Offline
+                            if (followUp != TerminalAction.Done) followUpNotice = followUp.notice()
+                        }
+                        val notice = followUpNotice
+                        val settledPending = if (notice != null) pending.copy(targetEffort = null) else pending
+                        var handledNotice = false
+                        interaction.update { current ->
+                            if (generation != modelSwitchGeneration || modelFingerprint != fingerprint) {
+                                return@update current
+                            }
+                            when {
+                                current.modelPhase == pending -> {
+                                    if (notice != null) handledNotice = true
+                                    current.copy(
+                                        modelPhase = settledPending,
+                                        // An effort switch with no known current model must not replace the remembered
+                                        // choice with an empty label. A refused follow-up effort is not remembered.
+                                        chosenModel = if (targetId.isBlank()) {
+                                            current.chosenModel
+                                        } else {
+                                            DetectedModel(targetId, targetLabel, if (notice != null) null else targetEffort)
+                                        },
+                                        detectedModel = null,
+                                        modelEffort = if (notice != null) null else current.modelEffort,
+                                        modelBaseline = if (notice != null) null else current.modelBaseline,
+                                        refusal = notice ?: current.refusal,
+                                    )
+                                }
+
+                                notice != null && current.modelPhase is ModelSwitchPhase.Confirmed &&
+                                    matchesConfirmedTarget(current, current.modelPhase.detected, targetId) -> {
+                                    handledNotice = true
+                                    current.copy(
+                                        // The footer confirmed the model before the refused follow-up: show the notice
+                                        // and keep only an effort the footer itself reported.
+                                        modelEffort = current.modelPhase.detected.effort ?: current.detectedModel?.effort,
+                                        refusal = notice,
+                                    )
+                                }
+
+                                else -> current
                             }
                         }
-                        if (interaction.value.modelPhase == pending) scheduleModelTimeout(pending)
+                        if (notice != null && handledNotice && isCurrentSwitch(generation, fingerprint)) {
+                            // Re-evaluate a footer that already arrived now that the refused effort is no longer
+                            // the pending target; the refusal notice stays in state.
+                            handle.value?.screen?.value?.let { observeModel(it) }
+                        }
+                        if (interaction.value.modelPhase == settledPending) scheduleModelTimeout(settledPending)
                     }
                 }
 
@@ -1341,17 +1787,292 @@ class AgentViewModel(
         }
     }
 
+    /**
+     * Switches an OpenCode session through its server API (SPEC §2.5). Nothing is ever sent to the terminal as text;
+     * the pending phase is set synchronously so a double tap is refused like any other harness.
+     */
+    private fun sendOpenCodeModel(
+        option: ModelOption,
+        targetId: String,
+        targetLabel: String,
+        targetEffort: String?,
+        kind: ModelSwitchKind,
+        replaceEffort: Boolean,
+    ) {
+        val pending = ModelSwitchPhase.Pending(
+            targetId = targetId,
+            targetLabel = targetLabel,
+            targetEffort = targetEffort,
+            command = "opencode api POST /api/session/model",
+            startedAtMs = System.nanoTime() / 1_000_000,
+            kind = kind,
+            accepted = false,
+        )
+        val baseline = TerminalModelParser.tail(state.value.frame).joinToString("\n") // i18n-ok: a newline separator, not visible
+        val previous = interaction.getAndUpdate { own ->
+            if (own.modelPhase is ModelSwitchPhase.Pending) {
+                own
+            } else {
+                own.copy(
+                    modelPhase = pending,
+                    modelBaseline = baseline,
+                    modelPickerOpen = false,
+                    modelListOpen = false,
+                    modelListExplicit = false,
+                    stagedModel = null,
+                    effortDragging = false,
+                    modelCustomOpen = false,
+                    modelFlash = null,
+                    refusal = null,
+                    lastKey = null,
+                    modelEffort = if (replaceEffort) targetEffort else targetEffort ?: own.modelEffort,
+                )
+            }
+        }
+        if (previous.modelPhase is ModelSwitchPhase.Pending) return
+        val generation = ++modelSwitchGeneration
+        val fingerprint = modelFingerprint
+        modelTimeoutJob?.cancel()
+        viewModelScope.launch {
+            val rawId = option.openCodeRawId()
+            val providerId = option.provider?.id?.takeIf { it.isNotBlank() }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
+            val session = if (rawId != null && providerId != null) {
+                resolveOpenCodeSession(currentTerminal())
+            } else {
+                OpenCodeSession.Failed
+            }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
+            val ready = session as? OpenCodeSession.Ready
+            val accepted = if (ready != null && rawId != null && providerId != null) {
+                if (!isCurrentSwitch(generation, fingerprint)) return@launch
+                val repo = modelCatalogs
+                if (repo == null) {
+                    false
+                } else {
+                    try {
+                        val variant = targetEffort?.takeIf { it.isNotBlank() } ?: "default"
+                        repo.switchOpenCodeModel(machineId, ready.sessionId, rawId, providerId, variant)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+            if (!isCurrentSwitch(generation, fingerprint)) return@launch
+            if (!accepted) {
+                val noSession = session is OpenCodeSession.None
+                val failure = if (noSession) ModelSwitchFailure.NoSession else ModelSwitchFailure.Refused
+                val notice = if (noSession) AgentNotice.OpenCodeNeedsMessage else AgentNotice.Refused
+                interaction.update {
+                    if (it.modelPhase == pending) {
+                        it.copy(
+                            modelPhase = ModelSwitchPhase.Failed(targetLabel, failure),
+                            modelEffort = previous.modelEffort,
+                            refusal = notice,
+                            modelBaseline = null,
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+            val acceptedPending = pending.copy(accepted = true)
+            var acceptedNow = false
+            interaction.update {
+                if (it.modelPhase == pending) {
+                    acceptedNow = true
+                    it.copy(
+                        modelPhase = acceptedPending,
+                        // The screen may already show the new footer from while the API call was in flight.
+                        modelBaseline = null,
+                        chosenModel = if (targetId.isBlank()) {
+                            it.chosenModel
+                        } else {
+                            DetectedModel(targetId, targetLabel, targetEffort)
+                        },
+                        detectedModel = null,
+                    )
+                } else {
+                    it
+                }
+            }
+            if (!acceptedNow) return@launch
+            // Re-evaluate the latest frame through the same path as a new frame, so an idle TUI confirms immediately.
+            handle.value?.screen?.value?.let { observeModel(it) }
+            if (interaction.value.modelPhase == acceptedPending) scheduleModelTimeout(acceptedPending)
+        }
+    }
+
+    /**
+     * Resolves the current OpenCode session through the transcript seam (SPEC §2.5). It always opens a fresh reader and
+     * refreshes it once, never touching the Chat loop's reader; placeholder titles and waiting-for-session statuses mean
+     * OpenCode has no session yet, while every read failure is a refusal.
+     */
+    private suspend fun resolveOpenCodeSession(terminal: io.github.werlang.whistl.domain.Terminal?): OpenCodeSession {
+        if (terminal == null) return OpenCodeSession.Failed
+        if (OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)) return OpenCodeSession.None
+        val service = chat ?: return OpenCodeSession.Failed
+        val reader = service.open(machineId, terminal) ?: return OpenCodeSession.Failed
+        val read = try {
+            withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.refresh() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return OpenCodeSession.Failed
+        } ?: return OpenCodeSession.Failed
+        return when (read.status) {
+            ChatReadStatus.WaitingMetadata, ChatReadStatus.WaitingTranscript -> OpenCodeSession.None
+            ChatReadStatus.WaitingDatabase, ChatReadStatus.ReadError -> OpenCodeSession.Failed
+            ChatReadStatus.Ready -> {
+                val sessionId = read.sessionId ?: return OpenCodeSession.Failed
+                if (OpenCodeTranscriptCommand.isValidSessionId(sessionId)) {
+                    OpenCodeSession.Ready(sessionId)
+                } else {
+                    OpenCodeSession.Failed
+                }
+            }
+        }
+    }
+
+    /** Whether a confirmed model is the same target the follow-up was sent for. */
+    private fun matchesConfirmedTarget(own: Interaction, detected: DetectedModel, targetId: String): Boolean {
+        if (targetId.isBlank()) return false
+        val catalog = own.modelCatalog
+        return if (catalog != null) {
+            TerminalModelParser.matchesTarget(detected, targetId, catalog)
+        } else {
+            detected.id.equals(targetId, ignoreCase = true)
+        }
+    }
+
+    /** Whether a confirm/follow-up still belongs to the current switch and foreground program. */
+    private fun isCurrentSwitch(generation: Long, fingerprint: ModelFingerprint?): Boolean =
+        generation == modelSwitchGeneration && modelFingerprint == fingerprint
+
+    /** The raw provider model id for OpenCode, exactly as the harness reported it. */
+    private fun ModelOption.openCodeRawId(): String? {
+        provider?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = providerModelId?.takeIf { it.isNotBlank() } ?: id
+        return raw.takeIf { it.isNotBlank() }
+    }
+
+    /** The unique OpenCode catalog row currently shown, or `null` when the footer was ambiguous or unknown. */
+    private fun resolveOpenCodeOption(own: Interaction, catalog: ModelCatalog): ModelOption? {
+        if (own.detectedModel?.ambiguous == true) return null
+        val id = committedModelIdOf(own) ?: return null
+        val option = catalog.optionFor(id) ?: return null
+        return option.takeIf { it.openCodeRawId() != null && !it.provider?.id.isNullOrBlank() }
+    }
+
+    private sealed interface OpenCodeSession {
+        data class Ready(val sessionId: String) : OpenCodeSession
+
+        /** No session exists yet: placeholder title, WaitingMetadata or WaitingTranscript. */
+        data object None : OpenCodeSession
+
+        /** The session could not be read or resolved (failure, timeout, exception or missing service). */
+        data object Failed : OpenCodeSession
+    }
+
+    /** Queries the live harness catalog over `machine.exec` (respecting the repository's cache/retry window). */
+    private fun refreshModelCatalog(harnessId: String, fingerprint: ModelFingerprint?) {
+        val repo = modelCatalogs ?: return
+        modelDiscoveryJob?.cancel()
+        modelDiscoveryJob = viewModelScope.launch {
+            val result = repo.discover(machineId, harnessId)
+            if (fingerprint != null && fingerprint != modelFingerprint) return@launch
+            interaction.update { own ->
+                val base = own.modelCatalog?.takeIf { it.id == harnessId } ?: return@update own
+                when (result) {
+                    is ModelCatalogResult.Ready -> {
+                        val merged = base.withDiscovered(result.catalog)
+                        val canInspectCurrentFrame = fingerprint != null && modelFrameFingerprint == fingerprint
+                        val detected = own.detectedModel ?: if (canInspectCurrentFrame) {
+                            TerminalModelParser.detect(state.value.frame, merged)
+                        } else {
+                            null
+                        }
+                        val nextWithCatalog = own.copy(
+                            modelCatalog = merged,
+                            modelCatalogState = ModelCatalogState.Ready,
+                            detectedModel = detected,
+                            modelEffort = if (own.modelPhase is ModelSwitchPhase.Pending) {
+                                own.modelEffort
+                            } else {
+                                detected?.effort ?: own.modelEffort
+                            },
+                        )
+                        if (nextWithCatalog.modelPickerOpen && !nextWithCatalog.effortDragging) {
+                            val targetId = nextWithCatalog.stagedModel?.id ?: committedModelIdOf(nextWithCatalog)
+                            val stops = merged.effortsFor(targetId)
+                            val effort = currentEffortOf(nextWithCatalog, merged, targetId)
+                            val index = ModelControl.resolveEffortIndex(stops, effort)
+                            nextWithCatalog.copy(
+                                effortSliderValue = ModelControl.sliderValueForEffort(index, stops.size),
+                                modelListOpen = if (nextWithCatalog.modelListExplicit) true else stops.isEmpty(),
+                            )
+                        } else {
+                            nextWithCatalog
+                        }
+                    }
+
+                    ModelCatalogResult.Unavailable -> {
+                        val hasExisting = base.models.isNotEmpty()
+                        val nextState = if (hasExisting) ModelCatalogState.Ready else ModelCatalogState.Unavailable
+                        val targetId = own.stagedModel?.id ?: committedModelIdOf(own)
+                        val hasStops = base.effortsFor(targetId).isNotEmpty()
+                        own.copy(
+                            modelCatalogState = nextState,
+                            modelListOpen = if (own.modelPickerOpen && !hasStops) true else own.modelListOpen,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun committedModelIdOf(own: Interaction): String? = when (val phase = own.modelPhase) {
+        is ModelSwitchPhase.Pending -> phase.targetId.takeIf {
+            phase.kind != ModelSwitchKind.NativePicker && it.isNotBlank()
+        }
+        else -> (own.detectedModel ?: own.chosenModel ?: (phase as? ModelSwitchPhase.Confirmed)?.detected)?.id
+    }
+
+    /** The effort really observed in the footer or successfully sent, without assuming a model default. */
+    private fun observedEffortOf(own: Interaction): String? =
+        (own.modelPhase as? ModelSwitchPhase.Pending)?.targetEffort
+            ?: own.detectedModel?.effort
+            ?: own.modelEffort
+            ?: own.chosenModel?.effort
+            ?: (own.modelPhase as? ModelSwitchPhase.Confirmed)?.detected?.effort
+
+    private fun currentEffortOf(own: Interaction, catalog: ModelCatalog, modelId: String?): String? {
+        observedEffortOf(own)?.let { return it }
+        val option = modelId?.let(catalog::optionFor)
+        return option?.defaultEffort ?: defaultEffort(catalog)
+    }
+
     /** Settles a pending switch as [ModelSwitchPhase.SentUnverified] after the confirmation window. */
     private fun scheduleModelTimeout(pending: ModelSwitchPhase.Pending) {
         modelTimeoutJob?.cancel()
         modelTimeoutJob = viewModelScope.launch {
             delay(ModelSwitchPhase.MODEL_CONFIRM_TIMEOUT_MS)
+            var settled = false
             interaction.update {
                 if (it.modelPhase == pending) {
+                    settled = true
                     it.copy(modelPhase = ModelSwitchPhase.SentUnverified, modelBaseline = null)
                 } else {
                     it
                 }
+            }
+            if (settled) {
+                handle.value?.screen?.value?.let { observeModel(it) }
             }
         }
     }
@@ -1377,8 +2098,17 @@ class AgentViewModel(
         val terminal = currentTerminal()
         val catalog = ModelSwitcher.catalogFor(terminal)
         val frame = output?.frame
+        val previousFingerprint = modelFingerprint
         val previous = interaction.getAndUpdate { own -> applyModelState(own, terminal, catalog, frame) }
         val now = interaction.value
+        val currentFingerprint = modelFingerprint
+        if (currentFingerprint != previousFingerprint) {
+            modelDiscoveryJob?.cancel()
+            val discoveredCatalog = now.modelCatalog
+            if (discoveredCatalog != null && discoveredCatalog.supportsDiscovery && modelCatalogs != null) {
+                refreshModelCatalog(discoveredCatalog.id, currentFingerprint)
+            }
+        }
         if (previous.modelPhase is ModelSwitchPhase.Pending && now.modelPhase !is ModelSwitchPhase.Pending) {
             modelTimeoutJob?.cancel()
             val pending = previous.modelPhase
@@ -1402,17 +2132,22 @@ class AgentViewModel(
         frame: TerminalFrame?,
     ): Interaction {
         if (catalog == null) {
-            // A terminal that is merely gone/offline keeps the last catalog so its disabled chip stays visible.
-            // A terminal that now runs a plain shell or an unknown harness loses the chip.
+            // A terminal that is merely gone/offline keeps the last catalog so its menu stays consistent.
+            // A terminal that now runs a plain shell or an unknown harness loses the model entry.
             return if (terminal != null && own.modelCatalog != null) {
                 modelFingerprint = null
                 own.copy(
                     modelCatalog = null,
+                    modelCatalogState = ModelCatalogState.Unavailable,
                     detectedModel = null,
                     chosenModel = null,
                     modelPhase = ModelSwitchPhase.Idle,
                     modelBaseline = null,
                     modelPickerOpen = false,
+                    modelListOpen = false,
+                    modelListExplicit = false,
+                    stagedModel = null,
+                    effortDragging = false,
                     modelCustomOpen = false,
                     modelFlash = null,
                 )
@@ -1424,13 +2159,26 @@ class AgentViewModel(
         var next = own
         if (fingerprint != modelFingerprint) {
             modelFingerprint = fingerprint
+            val cached = if (catalog.supportsDiscovery) modelCatalogs?.cached(machineId, catalog.id) else null
+            val hydrated = if (cached != null && !cached.isEmpty) catalog.withDiscovered(cached) else catalog
+            val initialState = when {
+                hydrated.models.isNotEmpty() -> ModelCatalogState.Ready
+                hydrated.supportsDiscovery && modelCatalogs != null -> ModelCatalogState.Loading
+                else -> ModelCatalogState.Unavailable
+            }
             next = own.copy(
-                modelCatalog = catalog,
+                modelCatalog = hydrated,
+                modelCatalogState = initialState,
                 detectedModel = null,
                 chosenModel = null,
                 modelPhase = ModelSwitchPhase.Idle,
                 modelBaseline = null,
                 modelPickerOpen = false,
+                modelListOpen = false,
+                modelListExplicit = false,
+                stagedModel = null,
+                effortSliderValue = 0f,
+                effortDragging = false,
                 modelSearch = "",
                 modelCustomOpen = false,
                 modelCustomId = "",
@@ -1440,26 +2188,34 @@ class AgentViewModel(
         } else if (next.modelCatalog?.id != catalog.id) {
             next = next.copy(modelCatalog = catalog)
         }
+        val activeCatalog = next.modelCatalog ?: catalog
         if (frame == null) return next
+        modelFrameFingerprint = fingerprint
         val tail = TerminalModelParser.tail(frame).joinToString("\n") // i18n-ok: a newline separator, not visible
         if (next.modelBaseline != null) {
             if (tail == next.modelBaseline) return next
             next = next.copy(modelBaseline = null)
         }
-        val detected = TerminalModelParser.detect(frame, catalog) ?: return next
+        val detected = TerminalModelParser.detect(frame, activeCatalog) ?: return next
         val phase = next.modelPhase
         return when (phase) {
             is ModelSwitchPhase.Pending -> {
-                val matches = if (phase.kind == ModelSwitchKind.Effort) {
-                    phase.targetId.isEmpty() || TerminalModelParser.matchesTarget(detected, phase.targetId, catalog)
-                } else {
-                    TerminalModelParser.matchesTarget(detected, phase.targetId, catalog)
-                }
-                if (matches) {
+                if (TerminalModelParser.matchesTarget(detected, phase, activeCatalog)) {
+                    // A family-only footer carries no variant or effort; keep the pending target's variant and
+                    // effort rather than letting a missing value replace them.
+                    val confirmed = if (phase.targetId.isNotBlank() &&
+                        !detected.id.equals(phase.targetId, ignoreCase = true) &&
+                        detected.effort == null && phase.targetEffort != null
+                    ) {
+                        detected.copy(id = phase.targetId, effort = phase.targetEffort)
+                    } else {
+                        detected
+                    }
                     next.copy(
-                        modelPhase = ModelSwitchPhase.Confirmed(detected),
-                        detectedModel = detected,
-                        chosenModel = detected,
+                        modelPhase = ModelSwitchPhase.Confirmed(confirmed),
+                        detectedModel = confirmed,
+                        chosenModel = confirmed,
+                        modelEffort = confirmed.effort ?: next.modelEffort,
                     )
                 } else {
                     next
@@ -1469,6 +2225,7 @@ class AgentViewModel(
             else -> next.copy(
                 detectedModel = detected,
                 chosenModel = if (phase is ModelSwitchPhase.SentUnverified) detected else next.chosenModel,
+                modelEffort = detected.effort ?: next.modelEffort,
             )
         }
     }
@@ -2037,12 +2794,17 @@ class AgentViewModel(
             chatEnabled = terminal != null && chat?.identify(terminal) is ChatHarnessIdentity.Supported,
             model = AgentModelUiState(
                 catalog = catalog,
+                catalogState = own.modelCatalogState,
                 detected = own.detectedModel,
                 chosen = own.chosenModel,
                 phase = own.modelPhase,
                 canSwitch = catalog != null && derived == null && output.reach == TerminalReach.Connected &&
                     live && !blockedSwitch,
                 pickerOpen = own.modelPickerOpen,
+                listOpen = own.modelListOpen,
+                stagedModel = own.stagedModel,
+                effortSliderValue = own.effortSliderValue,
+                effortDragging = own.effortDragging,
                 search = own.modelSearch,
                 customOpen = own.modelCustomOpen,
                 customId = own.modelCustomId,
@@ -2102,6 +2864,9 @@ class AgentViewModel(
 
         /** How long a model status-bar flash stays, matching the screen's short notices. */
         const val MODEL_FLASH_MS: Long = 2_000L
+
+        /** Delay between Claude's `/model` and `/effort` when applying both together (matching `main.js:5801`). */
+        const val CLAUDE_EFFORT_FOLLOWUP_DELAY_MS: Long = 350L
 
         /** One transcript read is bounded; a slow machine never holds the loop forever. */
         const val CHAT_READ_TIMEOUT_MS: Long = 8_000L
