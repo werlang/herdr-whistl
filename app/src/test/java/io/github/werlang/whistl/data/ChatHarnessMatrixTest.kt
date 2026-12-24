@@ -252,6 +252,60 @@ class ChatHarnessMatrixTest {
         assertEquals(execsBefore, stack.core.methods.count { it == "machine.exec" })
     }
 
+    @Test
+    fun transportLostDuringChatExecReportsLostOnLease() = runTest {
+        val stack = RepoStack(this)
+        var reportedLost = 0
+        val brokenPipe = object : io.github.werlang.whistl.core.rpc.LinePipe {
+            override suspend fun readLine(): String? = null
+            override suspend fun writeLine(line: String) {
+                throw io.github.werlang.whistl.core.rpc.TransportLost("half-open socket")
+            }
+            override suspend fun close() = Unit
+        }
+        val rpc = io.github.werlang.whistl.core.rpc.JsonRpcConnection(brokenPipe, backgroundScope)
+        val brokenClient = io.github.werlang.whistl.core.rpc.HcClient(
+            command = rpc,
+            openEventsPipe = { throw io.github.werlang.whistl.core.rpc.TransportLost("unused") },
+            scope = backgroundScope,
+        )
+        val recordingMachines = object : MachinesRepository by stack.machines {
+            override suspend fun acquire(id: String): MachineLease = object : MachineLease {
+                override val machineId: String = id
+                override fun client(): io.github.werlang.whistl.core.rpc.HcClient = brokenClient
+                override suspend fun openStream(): io.github.werlang.whistl.core.rpc.FramedSession =
+                    throw io.github.werlang.whistl.core.rpc.TransportLost("unused")
+                override fun reportLost(
+                    client: io.github.werlang.whistl.core.rpc.HcClient,
+                    cause: io.github.werlang.whistl.core.rpc.TransportLost,
+                ) {
+                    if (client === brokenClient) reportedLost++
+                }
+                override suspend fun release() = Unit
+            }
+        }
+        val chatService = MachineChatTranscriptService(
+            machines = recordingMachines,
+            claudeScript = "# test",
+            codexScript = "# test",
+            openCodeScript = "# test",
+            antigravityScript = "# test",
+        )
+        val reader = chatService.open(
+            "m1",
+            terminal(
+                agentApp = "claude-code",
+                argv = listOf("claude"),
+                foreground = Foreground(pid = 7L, name = "claude", argv = listOf("claude"), cwd = "/home/u/project"),
+            ),
+        )!!
+
+        val read = reader.refresh()
+
+        assertEquals(io.github.werlang.whistl.core.chat.ChatReadStatus.ReadError, read.status)
+        assertEquals("TransportLost from machine.exec must be reported on the lease", 1, reportedLost)
+    }
+
     private suspend fun TestScope.openAgent(
         stack: RepoStack,
         matrix: MachineChatTranscriptService,

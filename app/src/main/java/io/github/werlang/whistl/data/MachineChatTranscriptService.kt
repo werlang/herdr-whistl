@@ -72,11 +72,16 @@ class MachineChatTranscriptService(
         } catch (e: NoSuchElementException) {
             return null
         }
+        var client: HcClient? = null
         return try {
-            val client = lease.client() ?: return null
-            block(client)
+            val live = lease.client() ?: return null
+            client = live
+            block(live)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: TransportLost) {
+            client?.let { lease.reportLost(it, e) }
+            null
         } catch (e: Exception) {
             null
         } finally {
