@@ -306,23 +306,33 @@ and the label **New agent**.
    circular "scroll to bottom" button (bottom-right overlay in Chat only, 48 dp touch target, hidden when at the bottom
    of a live window) smoothly and rapidly scrolls back to the tail and re-arms following; in a detached history window,
    the strip remains and tapping the same floating button discards the detached pages and restores live following at the tail.
+   Only an actual user scroll (touch drag or accessibility scroll) disengages tail following; a layout pass that appends
+   new items — such as a completed turn arriving in one batch on return from background — keeps following armed so the
+   list scrolls to the newest message.
    Chat is
    polled immediately and then about
    every 3 seconds, and only while Chat is selected, the Agent destination visible and the app started (ON_START); a
-   read talks to the machine only while it is connected. A poll is woken only when this terminal's lifecycle state,
-   foreground PID or harness identity changes, or when a connection comes back; a status, turn or title change that
-   leaves those alone never wakes it, except that entering or leaving the exact OpenCode placeholder wakes it. A harness change under
+   read talks to the machine only while it is connected, and a `TransportLost` during a chat `machine.exec` is reported
+   on the machine lease so a half-open socket triggers reconnection promptly. A poll is woken when this terminal's
+   lifecycle state, foreground PID, harness identity or listed presence in the events snapshot changes, when a
+   connection comes back, when this agent leaves `Working` for `Done` or `Idle` (which also resets transient error
+   backoff), or when entering or leaving the exact OpenCode placeholder; repeated `turn` ticks, other agents' status
+   events, and non-placeholder title changes never wake it. When a terminal leaves `Live` (e.g. `Finished`), Chat runs
+   one final transcript read while connected before publishing `Finished` so messages written just before exit are not
+   lost. A harness change under
    the same PID — a wrapper that `exec`s another agent —
    replaces the reader and discards an answer in flight, including a pagination or jump publication. An OpenCode foreground PID change also immediately clears its visible window before a replacement reader runs. A title change is
    still seen by the next scheduled poll: the reader receives the current terminal before each read, so OpenCode follows
    `/new` or `/resume` under the same PID when the dynamic `OC | <title>` changes. The exact `OpenCode` placeholder
    immediately clears the window and paging errors, invalidates in-flight reads, and waits for attributable metadata. Each read is single-flight with a bounded timeout,
-   and a late result is discarded when the mode or target changes, including a dynamic-title change during the read (the
-   old title's session is never published as the new conversation). OpenCode Earlier and Jump also wait for the reader
+   and a late result is discarded when the mode or target changes; a dynamic-title change during the read discards the
+   result only for OpenCode (where the title identifies the session, so the old title's session is never published as
+   the new conversation), never for Claude Code, Codex or Antigravity. When an in-flight read is discarded, the loop
+   preserves any wake that arrived meanwhile and retries promptly (~250 ms) instead of sleeping a full 3 s interval. OpenCode Earlier and Jump also wait for the reader
    to bind the current signature before starting. Stopping Chat or replacing a reader clears the earlier-page loading
    state; an old completion cannot clear a newer request. A turn change alone does not discard a read. A failed
    read backs off to 6,
-   12 and 24 seconds and then every 30 seconds, and a successful read or Retry resets it to 3 seconds. The states are
+   12 and 24 seconds and then every 30 seconds, and a successful read, Retry, or finishing a turn (`Working` → `Done`/`Idle`) resets it to 3 seconds. The states are
    distinct: unsupported harness, waiting for metadata, waiting for the transcript, waiting for a safe database read,
    offline, connecting, read error (with Retry), a machine without `base64` (its own message, no Retry), an OpenCode
    host without `python3` (Unsupported with its own reason, no Retry), and finished; a session change shows a transient
@@ -608,8 +618,9 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `@end`; or `@error nobase64` / `@error nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc` and
   `base64`, and the transcript bytes are capped at 256 KiB per read. The app validates the session id and project
   directory, tries the direct path whenever the metadata names a cwd, and scans `~/.claude/projects/*` only while
-  the direct path is not confirmed and a previous miss is older than 10 s. A refresh runs at most two `machine.exec`
-  calls (a metadata probe plus the tail on a first round, session change or truncation; one in the steady state).
+  the direct path is not confirmed and a previous miss is older than 10 s. A refresh drains incremental deltas across
+  at most four `machine.exec` calls (up to ~1 MiB per refresh while not detached; one in the steady state, or two for
+  a metadata probe / session change / truncation plus its tail).
   A result the core flags `truncated`, or one that timed out, is a read error, and the items already loaded stay in the
   feed. Nothing is written on the machine: no `hc get` subprocess, remote temporary file, daemon or extra polling is
   used. The reader keeps a partial line, resets on a new session id or a smaller
@@ -704,10 +715,12 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   the frame. Long message strings are clipped recursively while keys, list lengths, row identity, the row's original
   fingerprint/byte length and the tool `status` survive; a pathological row that still does not fit travels with
   `data: null` so the cursor can move past it. The forward query is bounded and ordered by the explicit continuation key
-  `(time_updated, seq)`; it selects rows after the returned pair with `?` bindings, plus the equal-time boundary row so a
+  `(time_updated, seq)` — where, on OpenCode v2.4.4+ stores with `session_part`, `time_updated` is the effective
+  maximum of `session_message.time_updated` and the message's `session_part.time_updated` so late part updates after a
+  subsequent row (such as `idle`) are still selected; it selects rows after the returned pair with `?` bindings, plus the equal-time boundary row so a
   change that kept both `seq` and time is visible, and a page stopped by the byte cap sets the cursor to the last
   completed row, so the next poll resumes at the first omitted row. Rows sharing one `time_updated` still advance by
-  `seq`; the boundary row is replayed idempotently, and its fingerprint lets the app replace it. `more` is true while changed rows remain unsent. Item ids are
+  `seq`; the boundary row is replayed idempotently, and its fingerprint lets the app replace it. `more` is true while changed rows remain unsent, and an incremental `refresh()` drains up to four frames per poll while `more` is true and the cursor advances. Item ids are
   `seq * 4096 + part`, and an assistant row's thinking, text and tool parts keep their own indexes. The mapper reads
   `user.text`, assistant `content` parts (`reasoning`, `text`, `tool` with embedded `state.status` and
   `state.content`/`error`), and the `error`/`idle`/`compaction` notices; harness wrappers and `/models`/`/effort` echoes

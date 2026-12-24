@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Chat no longer loses the final messages when a turn finishes while Whistl is in the background.** Returning to
+  Chat after a turn completes now keeps auto-scroll armed when the accumulated batch lands, drains multi-chunk deltas
+  in one refresh across Claude Code, Codex, Antigravity and OpenCode (up to 4 frames / ~1 MiB), wakes immediately when
+  an agent transitions from Working to Done/Idle or reappears after reconnecting, runs one final transcript read before
+  marking a finished terminal `Finished`, stops discarding Claude/Codex/Antigravity reads on terminal title spinners,
+  reports `TransportLost` on half-open chat exec sockets, and tracks `session_part.time_updated` on OpenCode 2.4+ so
+  late assistant parts written after an `idle` row stay visible.
+
 ## [0.18.1] - 2026-12-20
 
 ### Fixed
