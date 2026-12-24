@@ -294,11 +294,11 @@ class AgentChatViewModelTest {
         val before = fake.refreshCount
         vm.onReconnect()
         runCurrent()
-        // The read resumes as soon as the agent list lists the terminal again, which the repository re-reads after the
-        // connection comes back; one poll period covers that, and two reads cannot fit in it.
+        // Reconnecting wakes immediately once the terminal reappears in the snapshot, instead of waiting 3 s.
+        assertEquals("reconnecting reads again at once", before + 1, fake.refreshCount)
         advanceTimeBy(3_500)
         runCurrent()
-        assertEquals("reconnecting reads again", before + 1, fake.refreshCount)
+        assertEquals("steady poll resumes after reconnect", before + 2, fake.refreshCount)
     }
 
     @Test
@@ -524,6 +524,7 @@ class AgentChatViewModelTest {
     fun aTitleChangeWhileAReadIsInFlightDoesNotPublishTheOldConversation() = chatTest {
         val gate = CompletableDeferred<Unit>()
         val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("opencode", "OpenCode") }
             this.gate = gate
             nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "old title session"))) }
         }
@@ -544,6 +545,17 @@ class AgentChatViewModelTest {
 
         assertEquals(1, fake.refreshCount)
         assertTrue("the result of the old title was published", vm.state.value.chat.items.isEmpty())
+
+        // The discarded read retries promptly instead of sleeping the full 3 s poll interval.
+        fake.gate = null
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "second title session"))) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+        assertEquals(
+            listOf("second title session"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
     }
 
     /** A poll started under a real title cannot publish after the placeholder replaces it. */
@@ -942,11 +954,9 @@ class AgentChatViewModelTest {
         runCurrent()
         gate.complete(Unit)
         runCurrent()
-        assertTrue("the old harness read must not be published", vm.state.value.chat.items.isEmpty())
 
-        advanceTimeBy(3_001)
-        runCurrent()
-
+        // The old harness read is discarded, and the wake queued by the harness change opens and reads the new harness
+        // immediately without sleeping 3 s.
         assertEquals("a new reader is opened for the new harness", listOf(7L, 7L), fake.openPids)
         assertEquals(2, fake.refreshCount)
         assertEquals(
@@ -1421,5 +1431,186 @@ class AgentChatViewModelTest {
         vm.startChat()
         runCurrent()
         assertEquals(listOf("a.kt"), (vm.state.value.chat.items[2] as ChatItem.Assistant).changedFiles)
+    }
+
+    @Test
+    fun aTitleChangeDuringInFlightReadDoesNotDiscardClaudeOrCodex() = chatTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = FakeChat().apply {
+            identity = { ChatHarnessIdentity.Supported("claude-code", "Claude Code") }
+            this.gate = gate
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "final reply"))) }
+        }
+        val (h, vm) = openAgent(
+            fake,
+            terminal = terminalJson("t1", status = "working", app = "claude-code", title = "⠋ Working"),
+        )
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        // Claude Code spinner / completion title update arrives while the read is in flight.
+        h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("✳ Done"))))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+        assertEquals(
+            listOf("final reply"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
+    }
+
+    @Test
+    fun leavingWorkingWakesChatPollImmediatelyAndResetsBackoff() = chatTest {
+        var fail = true
+        val fake = FakeChat().apply {
+            nextRead = {
+                if (fail) ChatRead(ChatReadStatus.ReadError)
+                else ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "turn finished")))
+            }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "claude-code"))
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+        assertEquals(ChatAvailability.ReadError, vm.state.value.chat.availability)
+
+        // Even while backed off to 6 s, transitioning Working -> Done wakes the poll immediately.
+        fail = false
+        h.pushEvent(eventLine("status", "t1", 2, dataOf("status" to JsonPrimitive("done"))))
+        runCurrent()
+
+        assertEquals(2, fake.refreshCount)
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+        assertEquals(
+            listOf("turn finished"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
+    }
+
+    @Test
+    fun finishedTerminalReadsFinalTailOnceBeforeReportingFinished() = chatTest {
+        var reply = "before exit"
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, reply))) }
+        }
+        val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "claude-code"))
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+        assertEquals(listOf("before exit"), vm.state.value.chat.items.map { (it as ChatItem.Assistant).text })
+
+        reply = "final message before process exit"
+        h.pushEvent(
+            eventLine(
+                "finished",
+                "t1",
+                2,
+                dataOf("exit_code" to JsonPrimitive(0), "finished_ms" to JsonPrimitive(2_000L)),
+            ),
+        )
+        runCurrent()
+
+        assertEquals("expected one final refresh on Finished", 2, fake.refreshCount)
+        assertEquals(ChatAvailability.Finished, vm.state.value.chat.availability)
+        assertEquals(
+            listOf("final message before process exit"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
+
+        // Subsequent scheduled polls do not re-read the finished terminal.
+        advanceTimeBy(3_500)
+        runCurrent()
+        assertEquals(2, fake.refreshCount)
+    }
+
+    @Test
+    fun reconnectingBeforeSnapshotStillWakesWhenTerminalReappears() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "initial"))) }
+        }
+        val term = terminalJson("t1", status = "working", app = "claude-code")
+        val (h, vm) = openAgent(fake, terminal = term)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        // Drop the connection while the app is stopped; the terminal disappears from agentsRepo.
+        vm.onLifecycleStarted(false)
+        runCurrent()
+        var heldPipe: io.github.werlang.whistl.support.FakeLinePipe? = null
+        var heldRequestId = 1L
+        h.connector.eventsPipeFactory = {
+            io.github.werlang.whistl.support.FakeLinePipe { line ->
+                heldPipe = this
+                heldRequestId = io.github.werlang.whistl.support.requestIdOf(line)
+            }
+        }
+        h.connector.script(
+            FakeMachineConnector.Attempt.Unreachable,
+            FakeMachineConnector.Attempt.Unreachable,
+            FakeMachineConnector.Attempt.Unreachable,
+        )
+        h.connector.lastSession!!.kill()
+        advanceTimeBy(500)
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(h.agents.agents.value.isEmpty())
+
+        // Reconnect: Connected fires before the events snapshot repopulates the terminal -> transient Offline.
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "after reconnect"))) }
+        vm.onLifecycleStarted(true)
+        vm.onReconnect()
+        runCurrent()
+        assertEquals("poll cannot read while snapshot is still absent", 1, fake.refreshCount)
+        assertEquals(ChatAvailability.Offline, vm.state.value.chat.availability)
+
+        // When the snapshot arrives, Chat must wake immediately without waiting 3 s.
+        heldPipe!!.push(io.github.werlang.whistl.support.withId(eventsSnapshot(1, listOf(term)), heldRequestId))
+        runCurrent()
+
+        assertEquals("terminal reappearing in snapshot must wake poll immediately", 2, fake.refreshCount)
+        assertEquals(ChatAvailability.Ready, vm.state.value.chat.availability)
+        assertEquals(
+            listOf("after reconnect"),
+            vm.state.value.chat.items.map { (it as ChatItem.Assistant).text },
+        )
+    }
+
+    @Test
+    fun onStopThenOnStartPublishesAccumulatedTurnWholeWithoutReveal() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "hi"), ChatItem.Assistant(2, "first"))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals(1, fake.refreshCount)
+
+        vm.onLifecycleStarted(false)
+        runCurrent()
+
+        val longReply = "A complete reply written while the app was in the background, long enough to pace if primed."
+        fake.nextRead = {
+            ChatRead(
+                ChatReadStatus.Ready,
+                listOf(
+                    ChatItem.User(1, "hi"),
+                    ChatItem.Assistant(2, "first"),
+                    ChatItem.Thought(3, "thinking"),
+                    ChatItem.Assistant(4, longReply),
+                ),
+            )
+        }
+
+        vm.onLifecycleStarted(true)
+        runCurrent()
+
+        assertEquals(2, fake.refreshCount)
+        assertNull("returning from background must publish whole without paced reveal", vm.state.value.chat.reveal)
+        assertEquals(longReply, (vm.state.value.chat.items.last() as ChatItem.Assistant).text)
     }
 }

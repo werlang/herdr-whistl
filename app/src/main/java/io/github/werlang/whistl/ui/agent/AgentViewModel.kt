@@ -468,6 +468,9 @@ class AgentViewModel(
     /** Whether the reader is at the tail of the Chat, as the screen reports it; reading above, nothing is revealed. */
     private var chatReadingTail: Boolean = true
 
+    /** Whether the single final transcript read after [TerminalState.Finished] has already completed. */
+    private var finishedFinalReadDone: Boolean = false
+
     /** The terminal/PID + harness the remembered model belongs to (SPEC §2.5). */
     private var modelFingerprint: ModelFingerprint? = null
 
@@ -546,6 +549,7 @@ class AgentViewModel(
         val pid: Long?,
         val identity: ChatHarnessIdentity?,
         val openCodePlaceholder: Boolean = false,
+        val listed: Boolean = false,
     )
 
     private val chatTarget: StateFlow<ChatTarget> = agentsRepo.agents
@@ -553,12 +557,13 @@ class AgentViewModel(
             list.firstOrNull { it.machineId == machineId && it.agent.terminal.address == address }
                 ?.agent?.terminal
         }
-        // An offline machine drops its agents from the list; the last one seen still decides support (V5, V7).
-        .scan<io.github.werlang.whistl.domain.Terminal?, io.github.werlang.whistl.domain.Terminal?>(null) { previous, now ->
-            now ?: previous
+        // An offline machine drops its agents from the list; the last one seen still decides support (V5, V7), while
+        // `listed` tracks whether the terminal is currently in the snapshot so reconnection wakes the poll.
+        .scan<io.github.werlang.whistl.domain.Terminal?, Pair<io.github.werlang.whistl.domain.Terminal?, Boolean>>(null to false) { (previous, _), now ->
+            (now ?: previous) to (now != null)
         }
         .distinctUntilChanged()
-        .map { terminal ->
+        .map { (terminal, listed) ->
             val identity = terminal?.let { chat?.identify(it) }
             ChatTarget(
                 state = terminal?.state,
@@ -566,6 +571,7 @@ class AgentViewModel(
                 identity = identity,
                 openCodePlaceholder = (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
                     OpenCodeTranscriptCommand.isPlaceholderTitle(terminal?.title),
+                listed = listed,
             )
         }
         .distinctUntilChanged()
@@ -634,7 +640,7 @@ class AgentViewModel(
                     }
                 }
                 if (!identityChanged && (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
-                    chatReader != null && target.pid != chatReaderPid
+                    target.state == TerminalState.Live && chatReader != null && target.pid != chatReaderPid
                 ) {
                     // A replacement process cannot inherit the old reader's visible conversation.
                     clearOpenCodeWindow()
@@ -717,6 +723,26 @@ class AgentViewModel(
                 if (connected && wasConnected != true && chatActive) chatWake.trySend(Unit)
                 wasConnected = connected
             }
+        }
+        // Wake the poll once when this agent finishes a turn (Working -> Done/Idle) and reset any transient error
+        // backoff, without waking on repeated turn ticks or other agents' status changes.
+        viewModelScope.launch {
+            var previousStatus: AgentStatus? = null
+            agentsRepo.agents
+                .map { list ->
+                    list.firstOrNull { it.machineId == machineId && it.agent.terminal.address == address }
+                        ?.agent?.terminal?.status
+                }
+                .distinctUntilChanged()
+                .collect { status ->
+                    val leftWorking = previousStatus == AgentStatus.Working &&
+                        (status == AgentStatus.Done || status == AgentStatus.Idle)
+                    previousStatus = status
+                    if (leftWorking && chatActive) {
+                        chatPollDelayMs = CHAT_POLL_MS
+                        chatWake.trySend(Unit)
+                    }
+                }
         }
     }
 
@@ -2372,12 +2398,15 @@ class AgentViewModel(
      */
     private data class ModelFingerprint(val pid: Long?, val harnessId: String)
 
-    private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature = ChatSignature(
-        state = terminal.state,
-        pid = terminal.foreground?.pid,
-        title = terminal.title,
-        harnessId = chat?.identify(terminal)?.key,
-    )
+    private fun signatureOf(terminal: io.github.werlang.whistl.domain.Terminal): ChatSignature {
+        val identity = chat?.identify(terminal)
+        return ChatSignature(
+            state = terminal.state,
+            pid = terminal.foreground?.pid,
+            title = if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode") terminal.title else null,
+            harnessId = identity?.key,
+        )
+    }
 
     /** The current terminal's signature, or `null` when the machine no longer lists it. */
     private fun currentSignature(): ChatSignature? = currentTerminal()?.let { signatureOf(it) }
@@ -2397,6 +2426,7 @@ class AgentViewModel(
         chatReader = null
         finishReveal()
         revealPrimed = false
+        finishedFinalReadDone = false
         clearAnsweringQuestions()
         chatState.update { it.copy(loadingEarlier = false) }
         chatReaderPid = null
@@ -2535,6 +2565,11 @@ class AgentViewModel(
         }
         chatJob = viewModelScope.launch {
             while (chatActive) {
+                // Consume any coalesced wakes that queued before this read started; a wake that arrives while the read
+                // is in flight (e.g. Working -> Done or a target change) stays queued so the next read runs at once.
+                while (chatWake.tryReceive().isSuccess) {
+                    // Coalesce.
+                }
                 val generation = chatGeneration
                 var failed = false
                 val next = try {
@@ -2555,14 +2590,14 @@ class AgentViewModel(
                     revealPrimed = next.availability == ChatAvailability.Ready && !next.detached
                     ensureRevealClock()
                     failed = failed || next.availability in ERROR_AVAILABILITIES
+                    // A successful read resets the three-second cadence; an error doubles the wait up to thirty seconds (V3).
+                    chatPollDelayMs = if (failed) backoffAfter(chatPollDelayMs) else CHAT_POLL_MS
+                    withTimeoutOrNull(chatPollDelayMs) { chatWake.receive() }
+                } else {
+                    // The in-flight read was discarded (e.g. OpenCode title changed in flight): retry promptly instead
+                    // of sleeping a full poll interval, and wake at once if a signal arrived meanwhile.
+                    withTimeoutOrNull(CHAT_DISCARD_RETRY_MS) { chatWake.receive() }
                 }
-                // A successful read resets the three-second cadence; an error doubles the wait up to thirty seconds (V3).
-                chatPollDelayMs = if (failed) backoffAfter(chatPollDelayMs) else CHAT_POLL_MS
-                // A wake that arrived while the read ran is stale: that read already used the current target.
-                while (chatWake.tryReceive().isSuccess) {
-                    // Drop it.
-                }
-                withTimeoutOrNull(chatPollDelayMs) { chatWake.receive() }
             }
         }
     }
@@ -2578,7 +2613,10 @@ class AgentViewModel(
         if (identity is ChatHarnessIdentity.Unsupported) {
             return unsupportedChat(ChatUnsupportedReason.NoAdapter, identity.displayName)
         }
-        if (terminal.state != io.github.werlang.whistl.domain.TerminalState.Live) {
+        val liveTerminal = terminal.state == io.github.werlang.whistl.domain.TerminalState.Live
+        if (liveTerminal) {
+            finishedFinalReadDone = false
+        } else if (finishedFinalReadDone) {
             return chatState.value.copy(availability = ChatAvailability.Finished)
         }
         when (connectionNow()) {
@@ -2588,14 +2626,20 @@ class AgentViewModel(
         }
         if ((identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" &&
             OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)
-        ) return chatState.value.copy(availability = ChatAvailability.WaitingMetadata)
+        ) {
+            if (!liveTerminal) {
+                finishedFinalReadDone = true
+                return chatState.value.copy(availability = ChatAvailability.Finished)
+            }
+            return chatState.value.copy(availability = ChatAvailability.WaitingMetadata)
+        }
         val signature = signatureOf(terminal)
         if (signature != chatSignature) {
             val previous = chatSignature
             val harnessChanged = previous == null || previous.harnessId != signature.harnessId
             val processChanged = previous == null || signature.pid != chatReaderPid ||
                 (signature.pid == null && (identity as? ChatHarnessIdentity.Supported)?.adapterId != "opencode")
-            if (chatReader != null && (harnessChanged || processChanged)) {
+            if (chatReader != null && (harnessChanged || (liveTerminal && processChanged))) {
                 if (processChanged && (identity as? ChatHarnessIdentity.Supported)?.adapterId == "opencode") {
                     clearOpenCodeWindow()
                 }
@@ -2625,6 +2669,20 @@ class AgentViewModel(
         if (after == null || signatureOf(after) != signature) return null
         if (read.reason == ChatReadReason.MissingPython) {
             return unsupportedChat(ChatUnsupportedReason.MissingPython)
+        }
+        if (!liveTerminal) {
+            finishedFinalReadDone = true
+            val current = chatState.value
+            val items = withTurnChanges(read.items)
+            return current.copy(
+                availability = ChatAvailability.Finished,
+                unsupportedReason = null,
+                unsupportedHarness = null,
+                items = items,
+                hasEarlier = read.hasEarlier,
+                detached = read.detached,
+                reveal = null,
+            )
         }
         if (read.sessionChanged) {
             clearAnsweringQuestions()
@@ -2855,6 +2913,9 @@ class AgentViewModel(
     private companion object {
         /** Chat is polled immediately and then about every three seconds while it is the selected surface. */
         const val CHAT_POLL_MS: Long = 3_000L
+
+        /** Short retry delay after an in-flight read is discarded by a signature change. */
+        const val CHAT_DISCARD_RETRY_MS: Long = 250L
 
         /** The longest wait between automatic reads after failures: the loop never gives up. */
         const val RETRY_MAX_MS: Long = 30_000L
