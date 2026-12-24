@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-24
+
 ### Fixed
 
 - **Chat no longer loses the final messages when a turn finishes while Whistl is in the background.** Returning to
