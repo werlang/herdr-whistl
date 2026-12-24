@@ -40,6 +40,11 @@ TITLE_CAP = 256
 DIRECTORY_CAP = 1024
 SESSION_COLUMNS = "id, title, directory, time_updated"
 MESSAGE_COLUMNS = "id, seq, type, time_updated, data"
+EFFECTIVE_UPDATED_EXPR = (
+    "MAX(m.time_updated, COALESCE("
+    "(SELECT MAX(p.time_updated) FROM session_part p "
+    "WHERE p.session_id = m.session_id AND p.message_id = m.id), 0))"
+)
 
 
 def emit(document, code=0):
@@ -402,23 +407,43 @@ def poll(connection, title, cwd, since, since_seq, limit, known_session, min_cre
     session_id = session[0]
     rows_limit = min(max(1, limit), MAX_LIMIT)
     initial = session_id != known_session or (since <= 0 and since_seq <= 0)
+    parts_table = has_session_part(connection)
     if initial:
-        rows = connection.execute(
-            "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? "
-            "ORDER BY seq DESC LIMIT ?",
-            (session_id, rows_limit + 1),
-        ).fetchall()
+        if parts_table:
+            rows = connection.execute(
+                "SELECT m.id, m.seq, m.type, " + EFFECTIVE_UPDATED_EXPR + " AS time_updated, m.data "
+                "FROM session_message m WHERE m.session_id = ? "
+                "ORDER BY m.seq DESC LIMIT ?",
+                (session_id, rows_limit + 1),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? "
+                "ORDER BY seq DESC LIMIT ?",
+                (session_id, rows_limit + 1),
+            ).fetchall()
         has_earlier = len(rows) > rows_limit
         rows = rows[:rows_limit]
         rows.reverse()
         more_hint = False
     else:
-        rows = connection.execute(
-            "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? "
-            "AND (time_updated > ? OR (time_updated = ? AND seq >= ?)) "
-            "ORDER BY time_updated ASC, seq ASC LIMIT ?",
-            (session_id, since, since, since_seq, rows_limit + 1),
-        ).fetchall()
+        if parts_table:
+            rows = connection.execute(
+                "SELECT id, seq, type, effective_updated, data FROM ("
+                "SELECT m.id, m.seq, m.type, " + EFFECTIVE_UPDATED_EXPR + " AS effective_updated, m.data "
+                "FROM session_message m WHERE m.session_id = ?"
+                ") "
+                "WHERE effective_updated > ? OR (effective_updated = ? AND seq >= ?) "
+                "ORDER BY effective_updated ASC, seq ASC LIMIT ?",
+                (session_id, since, since, since_seq, rows_limit + 1),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? "
+                "AND (time_updated > ? OR (time_updated = ? AND seq >= ?)) "
+                "ORDER BY time_updated ASC, seq ASC LIMIT ?",
+                (session_id, since, since, since_seq, rows_limit + 1),
+            ).fetchall()
         more_hint = len(rows) > rows_limit
         rows = rows[:rows_limit]
         has_earlier = False
@@ -436,11 +461,19 @@ def poll(connection, title, cwd, since, since_seq, limit, known_session, min_cre
 
 def earlier(connection, session_id, before_seq, limit):
     rows_limit = min(max(1, limit), MAX_LIMIT)
-    rows = connection.execute(
-        "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? AND seq < ? "
-        "ORDER BY seq DESC LIMIT ?",
-        (session_id, before_seq, rows_limit + 1),
-    ).fetchall()
+    if has_session_part(connection):
+        rows = connection.execute(
+            "SELECT m.id, m.seq, m.type, " + EFFECTIVE_UPDATED_EXPR + " AS time_updated, m.data "
+            "FROM session_message m WHERE m.session_id = ? AND m.seq < ? "
+            "ORDER BY m.seq DESC LIMIT ?",
+            (session_id, before_seq, rows_limit + 1),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? AND seq < ? "
+            "ORDER BY seq DESC LIMIT ?",
+            (session_id, before_seq, rows_limit + 1),
+        ).fetchall()
     has_earlier = len(rows) > rows_limit
     rows = rows[:rows_limit]
     # rows is newest first, the allocation order; the frame is oldest first.

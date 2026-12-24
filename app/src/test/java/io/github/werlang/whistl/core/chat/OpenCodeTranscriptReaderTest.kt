@@ -690,6 +690,64 @@ class OpenCodeTranscriptReaderTest {
     }
 
     @Test
+    fun partUpdateAfterIdleRowStillReplacesLoadedAssistantMessage() = runBlocking {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+        // Keep msg_parts_idle intact (time_updated > msg_parts_a1.time_updated): the cursor advances past msg_parts_a1.
+        val subject = reader(terminal(title = "OC | Parts feature"))
+        val initial = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, initial.status)
+        assertEquals(
+            "The config is valid and missing.json was not found.",
+            (initial.items.last() as ChatItem.Assistant).text,
+        )
+
+        // Update session_part with a timestamp newer than msg_parts_idle (1600) without touching session_message.
+        store.updatePart(
+            messageId = "msg_parts_a1",
+            ordinal = 3,
+            dataJson = """{"type":"text","text":"Final tail written after idle row."}""",
+            updatedMs = 1700L,
+        )
+        val updated = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, updated.status)
+        assertEquals("Final tail written after idle row.", (updated.items.last() as ChatItem.Assistant).text)
+    }
+
+    @Test
+    fun incrementalPollDrainsWhenMoreFlagIsTrue() = runBlocking {
+        clearMessages()
+        store.append(1L, "user", """{"text":"start","files":[]}""", 1000L)
+        store.append(2L, "assistant", """{"content":[{"type":"text","text":"before"}]}""", 1010L)
+        val subject = reader()
+        val initial = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, initial.status)
+
+        // Insert 28 new rows (> DEFAULT_LIMIT = 20) so the first incremental poll returns more=true.
+        for (i in 1..27) {
+            store.append(
+                2L + i,
+                "assistant",
+                """{"content":[{"type":"text","text":"step $i"}]}""",
+                1010L + i * 10L,
+            )
+        }
+        store.append(
+            30L,
+            "assistant",
+            """{"content":[{"type":"text","text":"final drained reply"}]}""",
+            1400L,
+        )
+
+        machine.clearCalls()
+        val drained = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, drained.status)
+        assertTrue("expected more than one poll to drain frame.more", machine.calls.size >= 2)
+        assertEquals("final drained reply", (drained.items.last() as ChatItem.Assistant).text)
+    }
+
+    @Test
     fun anUnknownHarnessDoesNotMatch() {
         val adapter = OpenCodeTranscriptAdapter(script)
         val claude = terminal(app = "claude-code").copy(

@@ -597,4 +597,32 @@ class OpenCodeTranscriptScriptTest {
         assertEquals(4, content.size)
         assertEquals("reasoning", (content[0] as JsonObject)["type"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun incrementalPollSelectsAssistantMessageWhenSessionPartUpdatesAfterIdleRow() {
+        store.create(File(Fixtures.repoRoot(), "app/src/test/resources/opencode/opencode-session-parts.json"))
+        val initial = poll("Parts feature", "/home/u/project")
+        assertEquals(OpenCodeTranscriptState.Ready, initial.state)
+
+        // Update session_part for msg_parts_a1 with a timestamp newer than msg_parts_idle (1600) without touching session_message.
+        store.updatePart(
+            messageId = "msg_parts_a1",
+            ordinal = 3,
+            dataJson = """{"type":"text","text":"Tail after idle"}""",
+            updatedMs = 1700L,
+        )
+
+        val incremental = poll(
+            title = "Parts feature",
+            cwd = "/home/u/project",
+            since = initial.since,
+            sinceSeq = initial.sinceSeq,
+            known = initial.sessionId.orEmpty(),
+        )
+        assertEquals(OpenCodeTranscriptState.Ready, incremental.state)
+        val assistant = incremental.messages.singleOrNull { it.type == "assistant" }
+        assertNotNull("assistant row must be re-selected when its session_part updates past idle", assistant)
+        assertEquals(1700L, assistant!!.timeUpdated)
+        assertEquals(1700L, incremental.since)
+    }
 }

@@ -105,46 +105,76 @@ class OpenCodeTranscriptReader(
         val untitled = OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)
         if (untitled) return waitForPlaceholder()
         val generation = targetGeneration
-        val request = OpenCodePollRequest(
-            title = OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
-            cwd = foregroundDirectory(),
-            since = since,
-            sinceSeq = sinceSeq,
-            limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
-            knownSessionId = sessionId,
-            strictTitle = sessionId == null,
-            minCreatedMs = (terminal.createdMs ?: 0L).let { if (it > 0L) (it - CLOCK_SKEW_MS).coerceAtLeast(0L) else 0L },
-        )
-        val outcome = exchangePoll(request)
-        if (generation != targetGeneration) return snapshot(ChatReadStatus.WaitingMetadata)
-        val frame = when (outcome) {
-            is Outcome.Failure -> return snapshot(ChatReadStatus.ReadError, reason = outcome.reason)
-            is Outcome.Frame -> outcome.frame
-        }
-        return when (frame.state) {
-            OpenCodeTranscriptState.Wal -> snapshot(ChatReadStatus.WaitingDatabase)
-            OpenCodeTranscriptState.Missing -> snapshot(ChatReadStatus.WaitingTranscript)
-            OpenCodeTranscriptState.NoSession -> {
-                val changed = windowChanged || sessionId != null
-                windowChanged = false
-                if (sessionId != null) {
-                    resetWindow()
-                    sessionId = null
+        var changed = false
+        var execs = 0
+        var appliedAny = false
+        while (execs < MAX_EXECS_PER_REFRESH) {
+            val wasInitial = sessionId == null || (since == 0L && sinceSeq == 0L)
+            val previousSince = since
+            val previousSeq = sinceSeq
+            val request = OpenCodePollRequest(
+                title = OpenCodeTranscriptCommand.tuiTitle(terminal.title).orEmpty(),
+                cwd = foregroundDirectory(),
+                since = since,
+                sinceSeq = sinceSeq,
+                limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
+                knownSessionId = sessionId,
+                strictTitle = sessionId == null,
+                minCreatedMs = (terminal.createdMs ?: 0L).let { if (it > 0L) (it - CLOCK_SKEW_MS).coerceAtLeast(0L) else 0L },
+            )
+            val outcome = exchangePoll(request)
+            execs++
+            if (generation != targetGeneration) return snapshot(ChatReadStatus.WaitingMetadata)
+            val frame = when (outcome) {
+                is Outcome.Failure -> return if (appliedAny) {
+                    snapshot(ChatReadStatus.Ready, sessionChanged = changed)
+                } else {
+                    snapshot(ChatReadStatus.ReadError, reason = outcome.reason)
                 }
-                snapshot(ChatReadStatus.WaitingMetadata, sessionChanged = changed)
+                is Outcome.Frame -> outcome.frame
             }
-            OpenCodeTranscriptState.NoHome -> snapshot(ChatReadStatus.ReadError, reason = ChatReadReason.NoHome)
-            OpenCodeTranscriptState.Error, OpenCodeTranscriptState.Malformed ->
-                snapshot(ChatReadStatus.ReadError)
+            when (frame.state) {
+                OpenCodeTranscriptState.Wal -> return snapshot(ChatReadStatus.WaitingDatabase)
+                OpenCodeTranscriptState.Missing -> return snapshot(ChatReadStatus.WaitingTranscript)
+                OpenCodeTranscriptState.NoSession -> {
+                    val sessionDropped = changed || windowChanged || sessionId != null
+                    windowChanged = false
+                    if (sessionId != null) {
+                        resetWindow()
+                        sessionId = null
+                    }
+                    return snapshot(ChatReadStatus.WaitingMetadata, sessionChanged = sessionDropped)
+                }
+                OpenCodeTranscriptState.NoHome -> return snapshot(ChatReadStatus.ReadError, reason = ChatReadReason.NoHome)
+                OpenCodeTranscriptState.Error, OpenCodeTranscriptState.Malformed -> return if (appliedAny) {
+                    snapshot(ChatReadStatus.Ready, sessionChanged = changed)
+                } else {
+                    snapshot(ChatReadStatus.ReadError)
+                }
 
-            OpenCodeTranscriptState.Ready -> {
-                if (frame.sessionId == null) return snapshot(ChatReadStatus.WaitingMetadata)
-                val changed = windowChanged
-                windowChanged = false
-                val read = applyPoll(frame)
-                read.copy(sessionChanged = read.sessionChanged || changed)
+                OpenCodeTranscriptState.Ready -> {
+                    if (frame.sessionId == null) return snapshot(ChatReadStatus.WaitingMetadata)
+                    if (windowChanged) {
+                        changed = true
+                        windowChanged = false
+                    }
+                    val read = applyPoll(frame)
+                    appliedAny = true
+                    changed = changed || read.sessionChanged
+                    val cursorAdvanced = since > previousSince || (since == previousSince && sinceSeq > previousSeq)
+                    val shouldDrain = !wasInitial &&
+                        !read.sessionChanged &&
+                        !detached &&
+                        frame.more &&
+                        cursorAdvanced &&
+                        execs < MAX_EXECS_PER_REFRESH
+                    if (!shouldDrain) {
+                        return read.copy(sessionChanged = changed)
+                    }
+                }
             }
         }
+        return snapshot(ChatReadStatus.Ready, sessionChanged = changed)
     }
 
     override suspend fun earlier(): ChatRead {
@@ -435,6 +465,9 @@ class OpenCodeTranscriptReader(
 
         /** The terminal-creation skew allowance for the cwd/time fallback. */
         const val CLOCK_SKEW_MS: Long = 5_000L
+
+        /** Bounded incremental drain cap per refresh when `frame.more` signals additional rows. */
+        const val MAX_EXECS_PER_REFRESH: Int = 4
     }
 }
 
