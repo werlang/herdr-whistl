@@ -589,6 +589,38 @@ class AntigravityTranscriptReaderTest {
     }
 
     @Test
+    fun incrementalRefreshDrainsDeltaLargerThanOneRead() = runBlocking {
+        val id = "11111111-2222-4333-8444-555555555555"
+        val file = transcript(
+            id = id,
+            body = userLine("start") + "\n" + assistantLine("before background") + "\n",
+        )
+        val subject = reader(terminal(foregroundArgv = listOf("agy", "--resume", id)))
+        val initial = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, initial.status)
+
+        val padding = "x".repeat(4_000)
+        val delta = buildString {
+            repeat(75) { i ->
+                append(assistantLine("chunk-$i-$padding")).append('\n')
+            }
+            append(assistantLine("final antigravity answer after background")).append('\n')
+        }
+        assertTrue("delta must exceed one 256 KiB read", delta.toByteArray().size > 256 * 1024)
+        file.appendText(delta)
+
+        machine.clearCalls()
+        val refreshed = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, refreshed.status)
+        assertTrue("expected more than one exec to drain the delta", machine.calls.size >= 2)
+        assertEquals(
+            "final antigravity answer after background",
+            (refreshed.items.last() as ChatItem.Assistant).text,
+        )
+    }
+
+    @Test
     fun theAdapterUsesTheForegroundProcessAndNeverAStaleTerminalArgvOrTheDisplayName() {
         val adapter = AntigravityTranscriptAdapter(script)
 

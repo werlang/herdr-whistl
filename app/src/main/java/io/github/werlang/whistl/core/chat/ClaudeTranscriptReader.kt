@@ -150,6 +150,7 @@ class ClaudeTranscriptReader(
     private suspend fun refreshWith(pid: Long, sessionChanged: Boolean): ChatRead {
         var changed = sessionChanged
         var execs = 0
+        var appliedAny = false
         var tail = cursor == null
         while (execs < MAX_EXECS_PER_REFRESH) {
             if (sessionId == null) {
@@ -187,7 +188,11 @@ class ClaudeTranscriptReader(
             )
             execs++
             val frame = when (reply) {
-                is Exchange.Failure -> return snapshot(ChatReadStatus.ReadError, changed, reply.reason)
+                is Exchange.Failure -> return if (appliedAny) {
+                    snapshot(ChatReadStatus.Ready, changed)
+                } else {
+                    snapshot(ChatReadStatus.ReadError, changed, reply.reason)
+                }
                 is Exchange.Frame -> reply.frame
             }
 
@@ -214,10 +219,21 @@ class ClaudeTranscriptReader(
                 // The user is reading history; new bytes stay unread until latest().
                 return snapshot(ChatReadStatus.Ready, changed)
             }
+            val previousCursor = cursor
             applyData(frame, tail)
+            appliedAny = true
+            val nextCursor = cursor
+            val hasMore = !tail &&
+                !detached &&
+                frame.start + frame.data.size < frame.size &&
+                nextCursor != null &&
+                (previousCursor == null || nextCursor > previousCursor)
+            if (hasMore && execs < MAX_EXECS_PER_REFRESH) {
+                continue
+            }
             return snapshot(ChatReadStatus.Ready, changed)
         }
-        return snapshot(ChatReadStatus.ReadError, changed)
+        return snapshot(if (appliedAny) ChatReadStatus.Ready else ChatReadStatus.ReadError, changed)
     }
 
     /**
@@ -537,8 +553,8 @@ class ClaudeTranscriptReader(
         /** How long a failed `projects` scan is remembered. The direct path is always checked. */
         const val SCAN_MISS_MS: Long = 10_000L
 
-        /** A metadata probe and its tail read, a session reset and its tail, or a truncation and its tail. */
-        const val MAX_EXECS_PER_REFRESH: Int = 2
+        /** Bounded drain cap per refresh (up to 4 x 256 KiB = 1 MiB), also covering probe/reset + tail. */
+        const val MAX_EXECS_PER_REFRESH: Int = 4
 
         /** The line separator byte, used only to recognise a read wholly inside a giant line. */
         const val NEWLINE: Byte = 10

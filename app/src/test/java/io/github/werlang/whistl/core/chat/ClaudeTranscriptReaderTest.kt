@@ -636,6 +636,37 @@ class ClaudeTranscriptReaderTest {
     }
 
     @Test
+    fun incrementalRefreshDrainsDeltaLargerThanOneRead() = runBlocking {
+        writeSession()
+        val file = directFile()
+        file.writeText(userLine("start") + "\n" + assistantLine("before background", id = "m0") + "\n")
+        val subject = reader()
+        val initial = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, initial.status)
+
+        // Append > 256 KiB of incremental lines ending with a final assistant reply.
+        val padding = "x".repeat(4_000)
+        val delta = buildString {
+            repeat(75) { i ->
+                append(assistantLine("chunk-$i-$padding", id = "p$i")).append('\n')
+            }
+            append(assistantLine("final answer after background", id = "m-final")).append('\n')
+        }
+        assertTrue("delta must exceed one 256 KiB read", delta.toByteArray().size > 256 * 1024)
+        file.appendText(delta)
+
+        machine.clearCalls()
+        val refreshed = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, refreshed.status)
+        assertTrue("expected more than one exec to drain the delta", machine.calls.size >= 2)
+        assertEquals(
+            "final answer after background",
+            (refreshed.items.last() as ChatItem.Assistant).text,
+        )
+    }
+
+    @Test
     fun aMissingForegroundPidIsWaitingMetadataWithoutRunningACommand() = runBlocking {
         writeSession()
         directFile().writeText(userLine("not read") + "\n")

@@ -665,6 +665,34 @@ class CodexTranscriptReaderTest {
     }
 
     @Test
+    fun incrementalRefreshDrainsDeltaLargerThanOneRead() = runBlocking {
+        val file = rollout(body = userLine("start") + "\n" + assistantLine("before background") + "\n")
+        val subject = reader()
+        val initial = subject.refresh()
+        assertEquals(ChatReadStatus.Ready, initial.status)
+
+        val padding = "x".repeat(4_000)
+        val delta = buildString {
+            repeat(75) { i ->
+                append(assistantLine("chunk-$i-$padding")).append('\n')
+            }
+            append(assistantLine("final codex answer after background")).append('\n')
+        }
+        assertTrue("delta must exceed one 256 KiB read", delta.toByteArray().size > 256 * 1024)
+        file.appendText(delta)
+
+        machine.clearCalls()
+        val refreshed = subject.refresh()
+
+        assertEquals(ChatReadStatus.Ready, refreshed.status)
+        assertTrue("expected more than one exec to drain the delta", machine.calls.size >= 2)
+        assertEquals(
+            "final codex answer after background",
+            (refreshed.items.last() as ChatItem.Assistant).text,
+        )
+    }
+
+    @Test
     fun aPartialLastLineIsReadOnceItIsCompleted() = runBlocking {
         val file = rollout(body = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"warning\",\"message\":\"pending\"}}")
         val subject = reader()

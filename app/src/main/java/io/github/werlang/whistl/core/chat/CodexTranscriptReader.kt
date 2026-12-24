@@ -194,6 +194,7 @@ class CodexTranscriptReader(
     private suspend fun readFresh(now: Long, knownChanged: Boolean): ChatRead {
         var changed = knownChanged
         var execs = 0
+        var appliedAny = false
         var tail = cursor == null
         var target = session ?: return snapshot(ChatReadStatus.WaitingMetadata, changed)
         while (execs < MAX_EXECS_PER_REFRESH) {
@@ -208,7 +209,11 @@ class CodexTranscriptReader(
             )
             execs++
             val frame = when (reply) {
-                is Exchange.Failure -> return snapshot(ChatReadStatus.ReadError, changed, reply.reason)
+                is Exchange.Failure -> return if (appliedAny) {
+                    snapshot(ChatReadStatus.Ready, changed)
+                } else {
+                    snapshot(ChatReadStatus.ReadError, changed, reply.reason)
+                }
                 is Exchange.Frame -> reply.frame
             }
             if (!frame.filePresent) {
@@ -254,12 +259,23 @@ class CodexTranscriptReader(
                 // The user is reading history; new bytes stay unread until latest().
                 return snapshot(ChatReadStatus.Ready, changed)
             }
+            val previousCursor = cursor
             applyData(frame, tail)
+            appliedAny = true
             lastSize = frame.size
             if (frame.data.isNotEmpty()) lastGrowthAt = now
+            val nextCursor = cursor
+            val hasMore = !tail &&
+                !detached &&
+                frame.start + frame.data.size < frame.size &&
+                nextCursor != null &&
+                (previousCursor == null || nextCursor > previousCursor)
+            if (hasMore && execs < MAX_EXECS_PER_REFRESH) {
+                continue
+            }
             return snapshot(ChatReadStatus.Ready, changed)
         }
-        return snapshot(ChatReadStatus.ReadError, changed)
+        return snapshot(if (appliedAny) ChatReadStatus.Ready else ChatReadStatus.ReadError, changed)
     }
 
     /**
@@ -589,8 +605,8 @@ class CodexTranscriptReader(
         /** The bytes one detached read requests: enough for the size and session checks, not for the transcript. */
         const val DETACHED_PROBE_BYTES: Int = 1
 
-        /** A metadata/session replacement and its tail, or a truncation and its tail. */
-        const val MAX_EXECS_PER_REFRESH: Int = 2
+        /** Bounded drain cap per refresh (up to 4 x 256 KiB = 1 MiB), also covering reset/truncation + tail. */
+        const val MAX_EXECS_PER_REFRESH: Int = 4
 
         /** How long a quiet rollout waits before discovery is tried again. */
         const val RELOCATE_STALE_MS: Long = 5_000L
