@@ -1447,6 +1447,7 @@ internal fun ChatTranscript(
     // suspended until a real drag of the list settles at the true end; otherwise the next reply would silently restore it.
     var followSuspended by remember { mutableStateOf(false) }
     var userScrolled by remember { mutableStateOf(false) }
+    var autoScrolling by remember { mutableStateOf(false) }
     var pinnedTargetId by remember { mutableStateOf<Long?>(null) }
     // Jump to latest is explicit: keep following until the list really reaches the tail, even if the click's own layout
     // pass (removing the pin's room) would otherwise report that the viewport is no longer at the bottom.
@@ -1549,8 +1550,12 @@ internal fun ChatTranscript(
                         pinnedFocus = false
                     }
                 }
-            } else {
+            } else if (userScrolled || (viewport.scrolling && !autoScrolling)) {
+                // Only a real user scroll (drag or accessibility scroll) may disengage tail following; a layout pass
+                // that grows totalItemsCount (e.g. a batch arriving after returning from background) must keep
+                // followsBottom intact so the auto-scroll effect lands on the new tail.
                 followsBottom = atBottom
+                if (!viewport.scrolling) userScrolled = false
             }
         }
     }
@@ -1561,7 +1566,12 @@ internal fun ChatTranscript(
         if (state.items.isNotEmpty() && (followsBottom || followForced) && !state.detached) {
             toBottomJob?.cancel()
             toBottomJob = null
-            listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            autoScrolling = true
+            try {
+                listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            } finally {
+                autoScrolling = false
+            }
             if (followForced) {
                 followForced = false
                 followsBottom = true
@@ -1572,7 +1582,12 @@ internal fun ChatTranscript(
         val pending = anchor ?: return@LaunchedEffect
         val index = state.items.indexOfFirst { it.id == pending.id }
         if (index >= 0) {
-            listState.scrollToItem(leading + index, pending.offset)
+            autoScrolling = true
+            try {
+                listState.scrollToItem(leading + index, pending.offset)
+            } finally {
+                autoScrolling = false
+            }
             anchor = null
         }
     }

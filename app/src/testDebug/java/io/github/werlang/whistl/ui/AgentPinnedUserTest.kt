@@ -803,6 +803,116 @@ class AgentPinnedUserTest : ScreenHarness() {
         assertTrue("scroll to bottom took ${virtualMs}ms (> 600ms)", virtualMs <= 600L)
     }
 
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun batchAppendWhileFollowingBottomScrollsToNewTail() {
+        val initialItems = conversation("prompt", replies = 14) + listOf(
+            ChatItem.Thought(199L, (1..60).joinToString("\n") { "reasoning line $it" }),
+            ChatItem.Assistant(200L, "before background"),
+        )
+        val host = ChatHost(
+            ChatUiState(
+                availability = ChatAvailability.Ready,
+                items = initialItems,
+            ),
+        )
+        val listState = LazyListState()
+        val readingTailEvents = mutableListOf<Boolean>()
+        composeRule.setContent {
+            WhistlTheme(darkTheme = true) {
+                ChatTranscript(
+                    state = host.state,
+                    onLoadEarlier = {},
+                    onRetry = {},
+                    onJumpToLatest = {},
+                    onReadingTail = { readingTailEvents += it },
+                    listState = listState,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
+            assertFalse("initial chat must sit at the bottom", listState.canScrollForward)
+            readingTailEvents.clear()
+        }
+
+        // Trigger a layout pass that pushes the last item below the viewport without any user scroll/drag
+        // (the same viewport sample that occurs when a background batch grows totalItemsCount before scrollToItem).
+        val thoughtLabel = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_thought)
+        composeRule.onNode(hasText(thoughtLabel, substring = true) and hasClickAction()).performClick()
+        composeRule.waitForIdle()
+
+        assertFalse(
+            "a non-scroll layout pass must never disengage followsBottom / readingTail",
+            readingTailEvents.contains(false),
+        )
+
+        // Simulate returning from background: a full turn (multiple items at once) arrives in a single state emission.
+        val batch = buildList {
+            add(ChatItem.Assistant(201L, "step 1 completed\n".repeat(4)))
+            add(ChatItem.Assistant(202L, "step 2 completed\n".repeat(4)))
+            add(ChatItem.Assistant(203L, "step 3 completed\n".repeat(4)))
+            add(ChatItem.Assistant(204L, "step 4 completed\n".repeat(4)))
+            add(ChatItem.Assistant(205L, "final answer after background"))
+        }
+        composeRule.runOnIdle {
+            host.state = host.state.copy(items = host.state.items + batch)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("final answer after background", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.runOnIdle {
+            assertEquals(
+                "auto-follow must land on the last appended item",
+                host.state.items.lastIndex,
+                listState.layoutInfo.visibleItemsInfo.last().index,
+            )
+            assertFalse("must remain at bottom without leaving tail off-screen", listState.canScrollForward)
+        }
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun batchAppendAfterUserDragUpDoesNotAutoScroll() {
+        val host = ChatHost(
+            ChatUiState(
+                availability = ChatAvailability.Ready,
+                items = conversation("prompt", replies = 24),
+            ),
+        )
+        val listState = LazyListState()
+        showChat(host, listState)
+
+        // Real user drag downward (scrolling up toward earlier items) disengages auto-follow.
+        composeRule.onNodeWithTag(AGENT_CHAT_TAG).performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 600f))
+            up()
+        }
+        composeRule.waitForIdle()
+        val beforeFirst = composeRule.runOnIdle { listState.firstVisibleItemIndex }
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertIsDisplayed()
+
+        composeRule.runOnIdle {
+            host.state = host.state.copy(
+                items = host.state.items + listOf(
+                    ChatItem.Assistant(301L, "late batch 1"),
+                    ChatItem.Assistant(302L, "late batch 2"),
+                    ChatItem.Assistant(303L, "late batch 3"),
+                ),
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
+            assertEquals("scrolled-up viewport must not jump on batch append", beforeFirst, listState.firstVisibleItemIndex)
+            assertTrue("tail must stay below viewport", listState.canScrollForward)
+        }
+        composeRule.onNodeWithTag(AGENT_CHAT_TO_BOTTOM_TAG).assertIsDisplayed()
+    }
+
     /** The last user prompt in a mapper output. */
     private fun List<ChatItem>.lastUserText(): String? = lastOrNull { it is ChatItem.User }?.let { (it as ChatItem.User).text }
 
