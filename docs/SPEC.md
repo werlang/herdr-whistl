@@ -295,9 +295,11 @@ and the label **New agent**.
    blanked; a tail that shows nothing at all, because one huge line or hidden entries filled it, is completed backwards
    in the same refresh, and an empty transcript simply stays empty.
    **History loads by itself.** When less than 1.5 viewports remain above what is visible, one earlier page is read, one
-   at a time, and each published page looks again, so short pages chain until the top is far. A drag, fling or
-   accessibility scroll allows at most 8 pages in a row in each direction; with no scroll at all, only 3 earlier pages
-   load, to fill the screen when a conversation opens. Nothing loads by itself after a failure, during a jump to a
+   at a time, and each published page looks again, so short pages chain until the top is far. A drag, fling, key or
+   accessibility scroll loads pages only the way it goes, at most 8 in a row: earlier ones going up, newer ones going
+   down. The way is the movement asked for, so it counts even when everything fits the screen and the list cannot move,
+   and a gesture that turns back by more than the touch slop loads the new way. With no scroll at all, only 3 earlier
+   pages load, to fill the screen when a conversation opens. Nothing loads by itself after a failure, during a jump to a
    prompt or under a session notice, nor unless the state is ready or finished. The page in flight ("Loading…") and
    its Retry after a failure float over the top of the list: they take no row and move nothing, and Retry both clears
    the failure and loads. The row being read keeps its exact place whatever the page's length, even when the page
@@ -305,8 +307,11 @@ and the label **New agent**.
    While the tail is followed, pages that fill a short conversation neither move it nor stop following.
    A window holds 200 items or 1 MiB until it is paged, then 600 items or 3 MiB. Which edge gives way depends on what
    the user is reading: at the tail the oldest entries are dropped and the window stays live; above it the newest are
-   dropped by a page, or new ones are not appended by a poll, and the window is **detached**, showing history only. A
-   detached window grows forward the same way: near its end, after a scroll of the user, newer pages load ("Loading
+   dropped by a page, or new ones are not appended by a poll, and the window is **detached**, showing history only. An
+   earlier page the user asked for, with a scroll or Retry, always advances: over the caps it drops the newest entries
+   even while the last row is on screen, as when a long run of tools is one closed group, so following stops and the
+   button to the tail appears. A page that only fills the screen never detaches the window. A
+   detached window grows forward the same way: near its end, after a scroll down, newer pages load ("Loading
    newer messages…" or Retry over the bottom of the list) and the oldest entries give way. The end of a detached window
    is not the tail, so following stays off there; once a page reaches the end of the transcript the window is live
    again, and following resumes if the list rests at its very end. The view follows new messages only while it is at
@@ -669,8 +674,9 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   1 MiB; once paged, 600 items or 3 MiB. The caller says before each read whether the user is at the tail: if so the
   oldest lines go and the window stays live, otherwise the newest go (the cursor goes back with them, so no gap is
   left) or appends pause, and the window is detached. `earlier` reads the 256 KiB that end at the oldest byte read, so a
-  page always advances, even one with nothing visible in it, except that a window already at its caps while the user is
-  at the tail takes no more; `later` reads 256 KiB from the cursor of a detached window
+  page always advances, even one with nothing visible in it. The one exception is a page that only fills the screen: with
+  the window at its caps and the user at the tail, it takes no more. For a page the user asked for, the caller never says
+  they are at the tail, so the newest lines go instead; `later` reads 256 KiB from the cursor of a detached window
   and makes it live when it reaches the end of the file. Both repeat until something new is visible, at most four
   commands a request, and keep the pages read before a failure. `seek` takes a prompt's id, reads one page at the line
   offset it encodes, and replaces the window only when that line still maps to that prompt. A page that no longer joins

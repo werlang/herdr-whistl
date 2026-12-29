@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +46,7 @@ const val AGENT_CHAT_SEEK_TAG: String = "agent-chat-seek"
 /** A page is asked for this many viewports before the edge of the loaded window. */
 internal const val CHAT_PAGE_AHEAD_VIEWPORTS: Float = 1.5f
 
-/** The most pages one scroll of the user loads in a row, in one direction. */
+/** The most pages one scroll of the user loads in a row, in the direction it goes. */
 internal const val CHAT_PAGES_PER_GESTURE: Int = 8
 
 /** The most pages loaded with no scroll at all: enough to fill the screen when a conversation opens. */
@@ -54,34 +55,79 @@ internal const val CHAT_PAGES_UNASKED: Int = 3
 /** How far a `LazyColumn` surely follows a row by its key: it looks about a hundred rows around the old index. */
 private const val LAZY_KEY_REACH: Int = 100
 
+/** Which way the user moves through the conversation. */
+internal enum class ChatPageWay { Earlier, Later }
+
 /**
- * How many pages may still load without the user doing anything. Every scroll of theirs renews it, so holding the top of
- * the list never walks a long session by itself, and a jump to a prompt loads nothing until they move.
+ * How many pages may still load without the user doing anything, and which way. Every scroll of theirs renews it, so
+ * holding the top of the list never walks a long session by itself, and a jump to a prompt loads nothing until they move.
+ *
+ * Pages load only the way of the last scroll. A window at its caps may fit the screen, so both of its edges are near at
+ * once; loading at both would make each page drop what the other one brought.
  */
 internal class ChatPageBudget {
+    /** The way of the last scroll, or `null` before the first one: then only earlier pages fill the screen. */
+    var way: ChatPageWay? by mutableStateOf(null)
+        private set
+
+    /** Whether the current gesture moved already, and how far it went against [way]. */
+    private var moved: Boolean = false
+    private var turned: Float = 0f
+
     /** Changes at every gesture, so an effect that spent its pages looks again. */
     var gestures by mutableIntStateOf(0)
         private set
     private var earlier: Int = CHAT_PAGES_UNASKED
     private var later: Int = 0
 
-    /** The user scrolled. */
-    fun renew() {
+    /** The list rests, or a new drag took over: the next movement is another gesture. */
+    fun rest() {
+        moved = false
+    }
+
+    /**
+     * The user asked the list to move, whether or not it could. The first movement of a gesture renews the pages, so none
+     * loads before its way is known. A gesture that turns back counts the new way once it went further than a finger slips
+     * while it rests.
+     *
+     * @param delta the movement in pixels; positive goes to earlier messages.
+     * @param slop how far a finger may slip.
+     */
+    fun move(delta: Float, slop: Float) {
+        if (delta == 0f) return
+        val next = if (delta > 0f) ChatPageWay.Earlier else ChatPageWay.Later
+        turned = if (next == way) 0f else turned + abs(delta)
+        if (!moved) renew(next) else if (turned > slop) turn(next)
+        moved = true
+    }
+
+    /** The user tapped Retry on the page that failed that way. */
+    fun retry(failed: ChatPageWay) = renew(failed)
+
+    private fun renew(next: ChatPageWay) {
         earlier = CHAT_PAGES_PER_GESTURE
         later = CHAT_PAGES_PER_GESTURE
+        turn(next)
         gestures++
+    }
+
+    private fun turn(next: ChatPageWay) {
+        way = next
+        turned = 0f
     }
 
     /** Another conversation, or its live tail, is showing. */
     fun reset() {
         earlier = CHAT_PAGES_UNASKED
         later = 0
+        way = null
     }
 
     /** The window was placed at a prompt. */
     fun hold() {
         earlier = 0
         later = 0
+        way = null
     }
 
     /** @return whether one more earlier page may load, counting it. */

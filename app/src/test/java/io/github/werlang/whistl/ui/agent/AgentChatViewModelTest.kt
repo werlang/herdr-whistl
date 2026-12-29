@@ -10,10 +10,15 @@ import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
+import io.github.werlang.whistl.core.chat.ClaudeSession
+import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
+import io.github.werlang.whistl.core.chat.ClaudeTranscriptReader
 import io.github.werlang.whistl.domain.Terminal
 import io.github.werlang.whistl.support.FakeMachineConnector
 import io.github.werlang.whistl.support.FakePins
+import io.github.werlang.whistl.support.Fixtures
 import io.github.werlang.whistl.support.InMemorySettingsStore
+import io.github.werlang.whistl.support.LocalTranscriptExec
 import io.github.werlang.whistl.support.MainDispatcherRule
 import io.github.werlang.whistl.support.RecordingLog
 import io.github.werlang.whistl.support.RepoStack
@@ -41,9 +46,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.rules.Timeout
+import java.io.File
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -60,6 +68,9 @@ class AgentChatViewModelTest {
 
     @get:Rule
     val log = RecordingLog()
+
+    @get:Rule
+    val temp = TemporaryFolder()
 
     /** A chat loop left running must fail this class in bounded wall time, never spin the gate for half an hour (G1). */
     @get:Rule
@@ -200,7 +211,7 @@ class AgentChatViewModelTest {
     }
 
     private suspend fun TestScope.openAgent(
-        chat: FakeChat,
+        chat: ChatTranscriptService,
         terminal: JsonObject = terminalJson("t1", status = "working", app = "claude-code"),
         others: List<JsonObject> = emptyList(),
         chatWork: CoroutineDispatcher = main.dispatcher,
@@ -269,7 +280,7 @@ class AgentChatViewModelTest {
         val (_, vm) = openAgent(fake, chatWork = work)
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         vm.onLoadLaterChat()
         runCurrent()
@@ -296,7 +307,7 @@ class AgentChatViewModelTest {
         vm.startChat()
         runCurrent()
         assertEquals(ChatAvailability.Finished, vm.state.value.chat.availability)
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         assertEquals(1, fake.earlierCount)
         assertEquals(ChatAvailability.Finished, vm.state.value.chat.availability)
@@ -723,7 +734,7 @@ class AgentChatViewModelTest {
         val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         assertTrue(vm.state.value.chat.loadingEarlier)
         h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OpenCode"))))
@@ -756,7 +767,7 @@ class AgentChatViewModelTest {
         val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         fake.gate = CompletableDeferred()
         h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OC | Second"))))
@@ -790,7 +801,7 @@ class AgentChatViewModelTest {
         runCurrent()
         h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OC | Second"))))
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         vm.onJumpToLatestChat()
         runCurrent()
         assertEquals(0, fake.earlierCount)
@@ -810,14 +821,14 @@ class AgentChatViewModelTest {
         val (_, vm) = openAgent(fake)
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         vm.onMode(AgentViewMode.Terminal)
         assertFalse(vm.state.value.chat.loadingEarlier)
         fake.earlierGate = newGate
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         assertTrue(vm.state.value.chat.loadingEarlier)
         oldGate.complete(Unit)
@@ -839,7 +850,7 @@ class AgentChatViewModelTest {
         val (h, vm) = openAgent(fake, terminal = terminalJson("t1", status = "working", app = "opencode", title = "OC | First"))
         vm.startChat()
         runCurrent()
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         assertTrue(vm.state.value.chat.earlierFailed)
         h.pushEvent(eventLine("title", "t1", 2, dataOf("title" to JsonPrimitive("OpenCode"))))
@@ -867,7 +878,7 @@ class AgentChatViewModelTest {
         runCurrent()
         assertTrue(vm.state.value.chat.hasEarlier)
 
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
 
         assertEquals(1, fake.earlierCount)
@@ -995,6 +1006,82 @@ class AgentChatViewModelTest {
         val chat = vm.state.value.chat
         assertEquals(2, chat.items.size)
         assertFalse(chat.detached || chat.laterFailed || chat.loadingLater)
+    }
+
+    /** The production Claude reader over a synthetic transcript, behind the service the view model asks. */
+    private fun claudeOver(vararg lines: String): ChatTranscriptService {
+        val home = temp.newFolder()
+        File(home, ".claude/sessions").mkdirs()
+        File(home, ".claude/sessions/$READER_PID.json").writeText("""{"pid":$READER_PID,"sessionId":"sid1","cwd":"/home/u/project"}""")
+        val file = File(home, ".claude/projects/${ClaudeSession.projectDir("/home/u/project")}/sid1.jsonl")
+        file.parentFile!!.mkdirs()
+        file.writeText(lines.joinToString("") { it + "\n" })
+        val script = File(Fixtures.repoRoot(), "app/src/main/assets/${ClaudeTranscriptCommand.ASSET_PATH}").readText()
+        return object : ChatTranscriptService {
+            override fun identify(terminal: Terminal) = ChatHarnessIdentity.Supported("claude-code", "Claude Code")
+
+            override fun open(machineId: String, terminal: Terminal): ChatTranscriptReader =
+                ClaudeTranscriptReader(terminal, script, LocalTranscriptExec(home))
+        }
+    }
+
+    /**
+     * The last turn is over the caps and draws as one closed group, so its last row never leaves the screen and the person
+     * still reads the tail. Their gestures must reach its prompt and the turns before it all the same.
+     */
+    @Test
+    fun askedPagesReachThePromptOfATurnOverTheCapsWhileItsLastRowIsVisible() = chatTest {
+        assumeTrue(LocalTranscriptExec.available())
+        fun user(text: String) = """{"type":"user","message":{"content":"$text"}}"""
+        fun reply(text: String) = """{"type":"assistant","message":{"content":[{"type":"text","text":"$text"}]}}"""
+        val command = "x".repeat(15_000)
+        val calls = Array(400) {
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t$it","name":"Bash","input":{"command":"$command"}}]}}"""
+        }
+        val service = claudeOver(user("old"), reply("old reply"), user("big"), *calls, reply("done"))
+        val terminal = terminalJson(
+            "t1", status = "working", app = "claude-code",
+            foreground = foregroundJson(READER_PID, "claude", cwd = "/home/u/project"),
+        )
+        val (_, vm) = openAgent(service, terminal = terminal)
+        vm.startChat()
+        runCurrent()
+        fun chat() = vm.state.value.chat
+        fun shows(text: String) = chat().items.any { (it as? ChatItem.User)?.text == text || (it as? ChatItem.Assistant)?.text == text }
+        assertTrue(shows("done") && chat().hasEarlier)
+
+        repeat(40) {
+            vm.onLoadEarlierChat(asked = false)
+            runCurrent()
+        }
+        assertTrue("pages nobody asked for leave the tail live", !chat().detached && shows("done"))
+        assertFalse(shows("big"))
+
+        var asked = 0
+        while (chat().hasEarlier && asked++ < 60) {
+            vm.onLoadEarlierChat(asked = true)
+            runCurrent()
+        }
+        assertTrue("the prompt of the turn was not reached after $asked pages", shows("big"))
+        assertTrue(shows("old") && chat().detached)
+
+        // Down again, page by page, to the live end.
+        var later = 0
+        while (chat().detached && later++ < 60) {
+            vm.onLoadLaterChat()
+            runCurrent()
+        }
+        assertTrue("not live after $later pages", !chat().detached && shows("done"))
+
+        // The button goes there at once.
+        while (!chat().detached && chat().hasEarlier) {
+            vm.onLoadEarlierChat(asked = true)
+            runCurrent()
+        }
+        assertTrue(chat().detached)
+        vm.onJumpToLatestChat()
+        runCurrent()
+        assertTrue(!chat().detached && shows("done"))
     }
 
     @Test
@@ -1148,7 +1235,7 @@ class AgentChatViewModelTest {
         runCurrent()
         assertTrue(vm.state.value.chat.hasEarlier)
 
-        vm.onLoadEarlierChat()
+        vm.onLoadEarlierChat(asked = true)
         runCurrent()
         assertEquals(1, fake.earlierCount)
 
@@ -1948,5 +2035,10 @@ class AgentChatViewModelTest {
         assertEquals(2, fake.refreshCount)
         assertNull("returning from background must publish whole without paced reveal", vm.state.value.chat.reveal)
         assertEquals(longReply, (vm.state.value.chat.items.last() as ChatItem.Assistant).text)
+    }
+
+    private companion object {
+        /** A PID no process of this host has. */
+        const val READER_PID: Long = 999_999_999L
     }
 }

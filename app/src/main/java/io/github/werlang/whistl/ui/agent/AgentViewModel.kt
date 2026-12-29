@@ -863,8 +863,14 @@ class AgentViewModel(
         refreshChatActivity()
     }
 
-    /** Loads what comes before the oldest loaded entry, keeping the visible anchor. */
-    fun onLoadEarlierChat() {
+    /**
+     * Loads what comes before the oldest loaded entry, keeping the visible anchor.
+     *
+     * @param asked whether the user asked for it, with a gesture or Retry. Such a page always advances: over the caps the
+     *   newest messages give way and the window is detached, even while the tail is on screen. A page that only fills the
+     *   screen never leaves the tail.
+     */
+    fun onLoadEarlierChat(asked: Boolean) {
         val current = chatState.value
         if (!canPageChat() || !current.hasEarlier || current.loadingEarlier) return
         clearSessionNotice()
@@ -873,6 +879,7 @@ class AgentViewModel(
             timeoutMs = CHAT_PAGE_TIMEOUT_MS,
             settle = { it.copy(loadingEarlier = false) },
             fail = { state, _ -> state.copy(earlierFailed = true) },
+            leavesTail = asked,
             read = { it.earlier() },
         )
     }
@@ -995,12 +1002,14 @@ class AgentViewModel(
      * @param settle clears the request's own in-flight mark.
      * @param fail what a failed read shows, after [settle]; the read is `null` when it timed out.
      * @param done what a published window shows besides its own content.
+     * @param leavesTail whether the read may drop the newest messages although the user is at the tail.
      */
     private fun launchChatRead(
         timeoutMs: Long,
         settle: (ChatUiState) -> ChatUiState,
         fail: (ChatUiState, ChatRead?) -> ChatUiState,
         done: (ChatUiState) -> ChatUiState = { it },
+        leavesTail: Boolean = false,
         read: suspend (ChatTranscriptReader) -> ChatRead,
     ): Job? {
         val reader = chatReader ?: return null
@@ -1019,7 +1028,7 @@ class AgentViewModel(
                     chatState.update(settle)
                     return@withLock
                 }
-                val window = readWindow(reader, timeoutMs, read = read)
+                val window = readWindow(reader, timeoutMs, leavesTail = leavesTail, read = read)
                 val result = window?.read
                 if (stale()) return@withLock
                 if (retargeted()) {
@@ -2875,15 +2884,17 @@ class AgentViewModel(
      * of the whole conversation at every poll.
      *
      * @param target the terminal as listed now, for a read that follows it.
+     * @param leavesTail whether a window over its caps drops its newest entries wherever the user reads.
      * @return the read, or `null` when it timed out.
      */
     private suspend fun readWindow(
         reader: ChatTranscriptReader,
         timeoutMs: Long,
         target: io.github.werlang.whistl.domain.Terminal? = null,
+        leavesTail: Boolean = false,
         read: suspend (ChatTranscriptReader) -> ChatRead,
     ): ChatWindow? {
-        val atTail = chatReadingTail
+        val atTail = chatReadingTail && !leavesTail
         val shown = chatState.value.blocks
         return withTimeoutOrNull(timeoutMs) {
             withContext(chatWork) {

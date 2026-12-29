@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -83,7 +84,11 @@ class AgentChatHistoryTest : ScreenHarness() {
         val outline = mutableListOf<Boolean>()
         var cancels = 0
 
-        fun loadEarlier() {
+        /** For each earlier page, whether the user asked for it. */
+        val askedByUser = mutableListOf<Boolean>()
+
+        fun loadEarlier(byUser: Boolean) {
+            askedByUser += byUser
             if (state.loadingEarlier) overlapped = true
             state = state.copy(loadingEarlier = true, earlierFailed = false)
             asked++
@@ -189,6 +194,67 @@ class AgentChatHistoryTest : ScreenHarness() {
             swipeToOlder()
             assertEquals("gesture ${round + 1}", 3 + 8 * (round + 1), history.asked)
         }
+        assertEquals("only a gesture may leave the tail", List(3) { false } + List(16) { true }, history.askedByUser)
+    }
+
+    /** A detached window that fits the screen: the list cannot move, and the drag still says which way to load. */
+    private fun fittingHistoryWindow(): History =
+        History(ready(replies(9000, 3), hasEarlier = true).copy(detached = true), ArrayDeque(List(200) { emptyList() }))
+
+    @Test
+    fun aGestureLoadsOnlyTheWayItGoesEvenWhenTheListCannotScroll() {
+        val history = fittingHistoryWindow()
+        val list = show(history)
+        settle()
+        settle()
+        assertEquals("opening", 3 to 0, history.asked to history.later)
+        assertFalse(composeRule.runOnIdle { list.canScrollBackward || list.canScrollForward })
+
+        swipeToOlder()
+        assertEquals("a drag to older messages", 11 to 0, history.asked to history.later)
+        composeRule.onNodeWithTag(AGENT_CHAT_TAG).performTouchInput { swipeUp() }
+        settle()
+        assertEquals("a drag to newer messages", 11 to 1, history.asked to history.later)
+    }
+
+    @Test
+    fun aGestureThatTurnsBackLoadsTheNewWay() {
+        val history = fittingHistoryWindow()
+        show(history)
+        settle()
+        val chat = composeRule.onNodeWithTag(AGENT_CHAT_TAG)
+        chat.performTouchInput {
+            down(center)
+            repeat(10) { moveBy(Offset(0f, 30f)) }
+        }
+        settle()
+        assertEquals("the finger went down", 11 to 0, history.asked to history.later)
+        // A finger never rests perfectly still: a slip shorter than the touch slop is not a turn.
+        chat.performTouchInput { moveBy(Offset(0f, -4f)) }
+        settle()
+        assertEquals("the finger slipped", 11 to 0, history.asked to history.later)
+        chat.performTouchInput { repeat(10) { moveBy(Offset(0f, -30f)) } }
+        settle()
+        assertEquals("the finger turned back", 11 to 1, history.asked to history.later)
+        chat.performTouchInput { up() }
+        settle()
+        assertEquals("the finger left", 11 to 1, history.asked to history.later)
+    }
+
+    @Test
+    fun anAccessibilityScrollLoadsOnlyTheWayItGoes() {
+        val history = History(ready(replies(9000, 14), hasEarlier = true).copy(detached = true), ArrayDeque(List(200) { emptyList() }))
+        show(history)
+        settle()
+        val opening = history.asked
+        fun scrollBy(y: Float) {
+            composeRule.onNodeWithTag(AGENT_CHAT_TAG).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, y) }
+            settle()
+        }
+        scrollBy(200f)
+        assertEquals("down", opening to 1, history.asked to history.later)
+        scrollBy(-200f)
+        assertEquals("up", opening + 8 to 1, history.asked to history.later)
     }
 
     @Test
@@ -203,6 +269,7 @@ class AgentChatHistoryTest : ScreenHarness() {
         retry.performClick()
         settle()
         assertEquals("one tap clears the failure and loads", 1, history.asked)
+        assertEquals("Retry is asked for", listOf(true), history.askedByUser)
         composeRule.onNodeWithTag(AGENT_CHAT_EARLIER_TAG).assertDoesNotExist()
 
         for (blocked in listOf(

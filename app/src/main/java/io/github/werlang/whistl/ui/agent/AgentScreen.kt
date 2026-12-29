@@ -95,6 +95,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -107,6 +110,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -303,7 +307,7 @@ fun AgentContent(
     onScreenVisible: (Boolean) -> Unit = {},
     onLifecycleStarted: (Boolean) -> Unit = {},
     onRetryChat: () -> Unit = {},
-    onLoadEarlierChat: () -> Unit = {},
+    onLoadEarlierChat: (Boolean) -> Unit = {},
     onLoadLaterChat: () -> Unit = {},
     onSeekPrompt: (Long) -> Unit = {},
     onCancelSeek: () -> Unit = {},
@@ -1425,7 +1429,8 @@ internal fun resolvePinnedUser(
  * and restores following.
  *
  * @param state the chat window and its availability.
- * @param onLoadEarlier loads one bounded page before the oldest loaded message, forgetting a previous failure.
+ * @param onLoadEarlier loads one bounded page before the oldest loaded message, forgetting a previous failure. It is told
+ *   whether the user asked for the page, with a scroll or Retry, or it only fills the screen.
  * @param onLoadLater loads one bounded page after the newest message of a detached window.
  * @param onSeekPrompt opens the window at a prompt that is not loaded.
  * @param onCancelSeek gives up that jump, or dismisses its failure.
@@ -1438,7 +1443,7 @@ internal fun resolvePinnedUser(
 @Composable
 internal fun ChatTranscript(
     state: ChatUiState,
-    onLoadEarlier: () -> Unit,
+    onLoadEarlier: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onJumpToLatest: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1560,7 +1565,18 @@ internal fun ChatTranscript(
             if (interaction is DragInteraction.Start) {
                 dragged = true
                 onUserScroll()
-                pages.renew()
+                pages.rest()
+            }
+        }
+    }
+    // The movement asked for, not what the list could do with it: a window that fits the screen cannot move, and the drag
+    // still says which way to load. The screen's own scrolls do not pass here.
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    val pageWay = remember(pages, touchSlop) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                pages.move(available.y, touchSlop)
+                return Offset.Zero
             }
         }
     }
@@ -1585,10 +1601,7 @@ internal fun ChatTranscript(
     LaunchedEffect(listState) {
         var wasScrolling = false
         val onViewport: (ChatViewportSample) -> Unit = sample@{ viewport ->
-            if (viewport.scrolling && !wasScrolling) {
-                onUserScroll()
-                if (!dragged) pages.renew()
-            }
+            if (viewport.scrolling && !wasScrolling) onUserScroll()
             wasScrolling = viewport.scrolling
             // Jump to latest is explicit: skip viewport tracking while followForced is active so a detached layout
             // pass (or removing the pin's room) does not clear it before the live window scrolls to the tail.
@@ -1624,9 +1637,10 @@ internal fun ChatTranscript(
             )
         }.collectLatest { viewport ->
             onViewport(viewport)
-            if (!viewport.scrolling && dragged) {
-                delay(GESTURE_GAP_MS)
+            if (!viewport.scrolling) {
+                if (dragged) delay(GESTURE_GAP_MS)
                 dragged = false
+                pages.rest()
             }
         }
     }
@@ -1695,8 +1709,9 @@ internal fun ChatTranscript(
         }
     }
 
-    // Pages load by themselves near an edge, one at a time. Each published page changes the items and looks again, after
-    // the layout that placed it, so a short page chains into the next until the edge is far or the budget ends.
+    // Pages load by themselves near the edge the user moves to, one at a time. Each published page changes the items and
+    // looks again, after the layout that placed it, so a short page chains into the next until the edge is far or the
+    // budget ends.
     val canPage = (state.availability == ChatAvailability.Ready || state.availability == ChatAvailability.Finished) &&
         !state.sessionNotice && state.seekingPrompt == null && !state.loadingEarlier && !state.loadingLater
     val nearTop by remember(listState) {
@@ -1705,13 +1720,15 @@ internal fun ChatTranscript(
     val nearEnd by remember(listState) {
         derivedStateOf { listState.layoutInfo.viewportsAfter() <= CHAT_PAGE_AHEAD_VIEWPORTS }
     }
-    val wantsEarlier = canPage && nearTop && state.hasEarlier && !state.earlierFailed
+    val wantsEarlier = canPage && nearTop && state.hasEarlier && !state.earlierFailed && pages.way != ChatPageWay.Later
     LaunchedEffect(wantsEarlier, pages.gestures, state.items) {
         if (!wantsEarlier) return@LaunchedEffect
         withFrameNanos { }
-        if (listState.layoutInfo.viewportsBefore() <= CHAT_PAGE_AHEAD_VIEWPORTS && pages.takeEarlier()) currentOnLoadEarlier()
+        if (listState.layoutInfo.viewportsBefore() <= CHAT_PAGE_AHEAD_VIEWPORTS && pages.takeEarlier()) {
+            currentOnLoadEarlier(pages.way != null)
+        }
     }
-    val wantsLater = canPage && nearEnd && state.detached && !state.laterFailed
+    val wantsLater = canPage && nearEnd && state.detached && !state.laterFailed && pages.way == ChatPageWay.Later
     LaunchedEffect(wantsLater, pages.gestures, state.items) {
         if (!wantsLater) return@LaunchedEffect
         withFrameNanos { }
@@ -1805,6 +1822,7 @@ internal fun ChatTranscript(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(pageWay)
                         .testTag(AGENT_CHAT_TAG),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(CHAT_GAP),
@@ -1879,8 +1897,8 @@ internal fun ChatTranscript(
                         text = stringResource(R.string.agent_chat_loading_earlier),
                         retryDescription = stringResource(R.string.agent_chat_retry_earlier),
                         onRetry = {
-                            pages.renew()
-                            onLoadEarlier()
+                            pages.retry(ChatPageWay.Earlier)
+                            onLoadEarlier(true)
                         },
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).testTag(AGENT_CHAT_EARLIER_TAG),
                     )
@@ -1891,7 +1909,7 @@ internal fun ChatTranscript(
                         text = stringResource(R.string.agent_chat_loading_later),
                         retryDescription = stringResource(R.string.agent_chat_retry_later),
                         onRetry = {
-                            pages.renew()
+                            pages.retry(ChatPageWay.Later)
                             onLoadLater()
                         },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag(AGENT_CHAT_LATER_TAG),

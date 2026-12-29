@@ -826,6 +826,59 @@ class OpenCodeTranscriptReaderTest {
         assertTrue("the next page joins the cut", cut + 1 in seqs(subject.later()))
     }
 
+    /** The turn over the caps of the JSONL readers, in rows: a prompt at seq 3, 400 calls of 15 KB and the reply. */
+    @Test
+    fun askedPagesCrossATurnOverTheCapsAndUnaskedOnesKeepTheTailLive() = runBlocking {
+        clearMessages()
+        val code = """
+            import json, sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            def add(seq, kind, data):
+                c.execute("insert into session_message values (?,?,?,?,?,?,?)", ('x%d' % seq, 'ses_main', kind, seq, 1, 1000 + seq, json.dumps(data)))
+            def reply(text): return {'content': [{'type': 'text', 'text': text}]}
+            add(1, 'user', {'text': 'old', 'files': []})
+            add(2, 'assistant', reply('old reply'))
+            add(3, 'user', {'text': 'big', 'files': []})
+            for seq in range(4, 404):
+                state = {'status': 'completed', 'input': {'command': 'c%d' % seq}, 'content': [{'type': 'text', 'text': 'x' * 15000}]}
+                add(seq, 'assistant', {'content': [{'type': 'tool', 'id': 't%d' % seq, 'name': 'bash', 'state': state}]})
+            add(404, 'assistant', reply('done'))
+            c.commit()
+            c.close()
+        """.trimIndent()
+        val (exit, output) = store.python(code, store.database.absolutePath)
+        assertEquals(output, 0, exit)
+        val subject = reader()
+        subject.updateReading(atTail = true)
+        var read = subject.refresh()
+        repeat(60) { read = subject.earlier() }
+        assertFalse("filling the screen leaves the window live", read.detached)
+        assertEquals(404L, seqs(read).last())
+        assertTrue("the caps were not reached", read.hasEarlier && seqs(read).first() > 4L)
+
+        subject.updateReading(atTail = false)
+        var pages = 0
+        while (read.hasEarlier && pages++ < 100) {
+            val before = seqs(read).first()
+            read = subject.earlier()
+            assertTrue("page $pages did not advance", seqs(read).first() < before)
+        }
+        assertEquals("the start after $pages pages", 1L, seqs(read).first())
+        assertTrue(read.detached)
+
+        read = subject.seek(3L * 4096L)
+        val seen = LinkedHashSet(seqs(read))
+        pages = 0
+        while (read.detached && pages++ < 100) {
+            val before = seqs(read).last()
+            read = subject.later()
+            assertTrue("page $pages did not advance", seqs(read).last() > before)
+            seen += seqs(read)
+        }
+        assertFalse("still detached after $pages pages", read.detached)
+        assertEquals((3L..404L).toList(), seen.toList())
+    }
+
     @Test
     fun theIndexListsThePromptsPagingShowsOnBothSchemas() = runBlocking {
         longTranscript(120)

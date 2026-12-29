@@ -388,6 +388,58 @@ class ChatHistoryNavigationTest {
     @Test
     fun antigravityAJumpOpensAtThePromptAndReadsOnToTheEnd() = aJumpOpensAtThePromptAndReadsOnToTheEnd(antigravity(block = 256L * 1024))
 
+    /** One turn over the caps between small ones: a prompt, 400 calls of 15 KB and the reply (SPEC §2.5). */
+    private fun turnOverTheCaps(): Harness = claude().also { h ->
+        val command = "x".repeat(15_000)
+        val calls = Array(400) {
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t$it","name":"Bash","input":{"command":"$command"}}]}}"""
+        }
+        h.write(h.user("old"), h.reply("old reply"), h.user("big"), *calls, h.reply("done"))
+    }
+
+    @Test
+    fun askedPagesCrossATurnOverTheCapsAndUnaskedOnesKeepTheTailLive() = runBlocking {
+        val h = turnOverTheCaps()
+        h.reader.updateReading(atTail = true)
+        var read = h.reader.refresh()
+        repeat(40) { read = h.reader.earlier() }
+        assertFalse("filling the screen leaves the window live", read.detached)
+        assertEquals("done", texts(read).last())
+        assertTrue(read.hasEarlier && "big" !in texts(read))
+
+        h.reader.updateReading(atTail = false)
+        var pages = 0
+        while (read.hasEarlier && pages++ < 60) {
+            val before = read.items.first().id
+            read = h.reader.earlier()
+            assertTrue("page $pages did not advance", read.items.first().id < before)
+        }
+        assertFalse("still paging after $pages pages", read.hasEarlier)
+        assertEquals(listOf("old", "old reply", "big"), texts(read))
+        assertTrue(read.detached)
+    }
+
+    @Test
+    fun readingOnFromThePromptOfATurnOverTheCapsReachesItsReplyAndTheLiveEnd() = runBlocking {
+        val h = turnOverTheCaps()
+        h.reader.refresh()
+        var read = h.reader.seek(h.indexAll().prompts.single { it.text == "big" }.id)
+        val seen = LinkedHashSet(read.items.map { it.id })
+        var pages = 0
+        while (read.detached && pages++ < 60) {
+            val before = read.items.last().id
+            read = h.reader.later()
+            assertTrue("page $pages did not advance", read.items.last().id > before)
+            seen += read.items.map { it.id }
+        }
+        assertFalse("still detached after $pages pages", read.detached)
+        assertEquals("done", texts(read).last())
+        assertEquals("the prompt, every call and the reply", 402, seen.size)
+        h.append(h.user("fresh"))
+        h.reader.updateReading(atTail = true)
+        assertEquals("fresh", texts(h.reader.refresh()).last())
+    }
+
     /** The index lists the prompts paging shows, then only scans what was added, and starts over on a shorter file. */
     private fun theIndexListsThePromptsPagingShows(h: Harness) = runBlocking {
         val long = "é漢😀".repeat(600)
