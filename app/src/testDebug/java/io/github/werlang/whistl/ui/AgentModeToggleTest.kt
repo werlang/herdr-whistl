@@ -47,6 +47,11 @@ class AgentModeToggleTest : ScreenHarness() {
             hasTestTag(AGENT_CHAT_TAG),
             timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
         )
+        // The transcript is read off the main thread, which waitForIdle does not wait for.
+        composeRule.waitUntilAtLeastOneExists(
+            hasText("The fix is to accept", substring = true),
+            timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
+        )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_TAG).assertExists()
         composeRule.onNodeWithTag(AGENT_OUTPUT_TAG).assertDoesNotExist()
@@ -102,6 +107,11 @@ class AgentModeToggleTest : ScreenHarness() {
         composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
         composeRule.waitUntilAtLeastOneExists(
             hasTestTag(AGENT_CHAT_TAG),
+            timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
+        )
+        // The transcript is read off the main thread, which waitForIdle does not wait for.
+        composeRule.waitUntilAtLeastOneExists(
+            hasText("The fix is to accept", substring = true),
             timeoutMillis = ScreenHarness.SHEET_TIMEOUT_MS,
         )
         composeRule.waitForIdle()

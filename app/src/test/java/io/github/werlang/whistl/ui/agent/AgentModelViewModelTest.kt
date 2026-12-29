@@ -216,6 +216,7 @@ class AgentModelViewModelTest {
             "t1",
             FakePins(),
             chat = chat,
+            chatWork = main.dispatcher,
             modelCatalogs = catalogs,
         )
         runCurrent()

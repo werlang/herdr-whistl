@@ -111,17 +111,28 @@
     <string name="agent_chat_read_error">The transcript could not be read.</string>
     <string name="agent_chat_finished">The agent finished. Showing the last conversation.</string>
     <string name="agent_chat_retry">Retry</string>
-    <string name="agent_chat_load_earlier">Load earlier messages</string>
-    <string name="agent_chat_loading_earlier">Loading earlier messages…</string>
+    <string name="agent_chat_loading_earlier">Loading…</string>
     <string name="agent_chat_retry_earlier">Retry earlier messages</string>
     <plurals name="agent_chat_images">
         <item quantity="one">%1$d image</item>
         <item quantity="other">%1$d images</item>
     </plurals>
-    <string name="agent_chat_action_read_done">Read 1 file</string>
-    <string name="agent_chat_action_read_live">Reading 1 file</string>
-    <string name="agent_chat_action_list_done">Listed 1 directory</string>
-    <string name="agent_chat_action_list_live">Listing 1 directory</string>
+    <plurals name="agent_chat_action_read_done">
+        <item quantity="one">Read %1$d file</item>
+        <item quantity="other">Read %1$d files</item>
+    </plurals>
+    <plurals name="agent_chat_action_read_live">
+        <item quantity="one">Reading %1$d file</item>
+        <item quantity="other">Reading %1$d files</item>
+    </plurals>
+    <plurals name="agent_chat_action_list_done">
+        <item quantity="one">Listed %1$d directory</item>
+        <item quantity="other">Listed %1$d directories</item>
+    </plurals>
+    <plurals name="agent_chat_action_list_live">
+        <item quantity="one">Listing %1$d directory</item>
+        <item quantity="other">Listing %1$d directories</item>
+    </plurals>
     <plurals name="agent_chat_action_edit_done">
         <item quantity="one">Changed %1$d file</item>
         <item quantity="other">Changed %1$d files</item>
@@ -130,18 +141,78 @@
         <item quantity="one">Changing %1$d file</item>
         <item quantity="other">Changing %1$d files</item>
     </plurals>
-    <string name="agent_chat_action_command_done">Ran 1 command</string>
-    <string name="agent_chat_action_command_live">Running 1 command</string>
-    <string name="agent_chat_action_code_search_done">Searched code 1 time</string>
-    <string name="agent_chat_action_code_search_live">Searching code</string>
-    <string name="agent_chat_action_search_done">Searched the web 1 time</string>
-    <string name="agent_chat_action_search_live">Searching the web</string>
-    <string name="agent_chat_action_agent_done">Ran 1 agent</string>
-    <string name="agent_chat_action_agent_live">Running 1 agent</string>
-    <string name="agent_chat_action_plan_done">Updated the plan</string>
-    <string name="agent_chat_action_plan_live">Updating the plan</string>
-    <string name="agent_chat_action_other_done">Used 1 tool</string>
-    <string name="agent_chat_action_other_live">Using 1 tool</string>
+    <plurals name="agent_chat_action_command_done">
+        <item quantity="one">Ran %1$d command</item>
+        <item quantity="other">Ran %1$d commands</item>
+    </plurals>
+    <plurals name="agent_chat_action_command_live">
+        <item quantity="one">Running %1$d command</item>
+        <item quantity="other">Running %1$d commands</item>
+    </plurals>
+    <plurals name="agent_chat_action_code_search_done">
+        <item quantity="one">Searched code %1$d time</item>
+        <item quantity="other">Searched code %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_code_search_live">
+        <item quantity="one">Searching code %1$d time</item>
+        <item quantity="other">Searching code %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_search_done">
+        <item quantity="one">Searched the web %1$d time</item>
+        <item quantity="other">Searched the web %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_search_live">
+        <item quantity="one">Searching the web %1$d time</item>
+        <item quantity="other">Searching the web %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_agent_done">
+        <item quantity="one">Ran %1$d agent</item>
+        <item quantity="other">Ran %1$d agents</item>
+    </plurals>
+    <plurals name="agent_chat_action_agent_live">
+        <item quantity="one">Running %1$d agent</item>
+        <item quantity="other">Running %1$d agents</item>
+    </plurals>
+    <plurals name="agent_chat_action_plan_done">
+        <item quantity="one">Updated the plan %1$d time</item>
+        <item quantity="other">Updated the plan %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_plan_live">
+        <item quantity="one">Updating the plan %1$d time</item>
+        <item quantity="other">Updating the plan %1$d times</item>
+    </plurals>
+    <plurals name="agent_chat_action_other_done">
+        <item quantity="one">Used %1$d tool</item>
+        <item quantity="other">Used %1$d tools</item>
+    </plurals>
+    <plurals name="agent_chat_action_other_live">
+        <item quantity="one">Using %1$d tool</item>
+        <item quantity="other">Using %1$d tools</item>
+    </plurals>
+    <plurals name="agent_chat_group_more">
+        <item quantity="one">%2$s and %1$d more action</item>
+        <item quantity="other">%2$s and %1$d more actions</item>
+    </plurals>
+    <plurals name="agent_chat_group_two_more">
+        <item quantity="one">%2$s, %3$s and %1$d more action</item>
+        <item quantity="other">%2$s, %3$s and %1$d more actions</item>
+    </plurals>
+    <string name="agent_chat_group_two">%1$s and %2$s</string>
+    <string name="agent_chat_group_activity">%1$s · %2$s</string>
+    <plurals name="agent_chat_group_thoughts">
+        <item quantity="one">%1$d thought</item>
+        <item quantity="other">%1$d thoughts</item>
+    </plurals>
+    <plurals name="agent_chat_group_tools">
+        <item quantity="one">%1$d tool</item>
+        <item quantity="other">%1$d tools</item>
+    </plurals>
+    <plurals name="agent_chat_group_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <string name="agent_chat_group_open">Expanded</string>
+    <string name="agent_chat_group_closed">Collapsed</string>
     <plurals name="agent_chat_edited_files">
         <item quantity="one">Edited %1$d file</item>
         <item quantity="other">Edited %1$d files</item>
@@ -160,6 +231,21 @@
     <string name="agent_chat_outline_title">Your prompts</string>
     <string name="agent_chat_outline_row">%1$d. %2$s</string>
     <string name="agent_chat_outline_current">Current prompt</string>
+    <string name="agent_chat_outline_all">Show all your prompts</string>
+    <string name="agent_chat_outline_search">Search your prompts</string>
+    <string name="agent_chat_outline_indexing">Finding every prompt…</string>
+    <string name="agent_chat_outline_failed">The full list could not be read.</string>
+    <string name="agent_chat_outline_no_match">No prompt matches.</string>
+    <string name="agent_chat_outline_opening">Opening the prompt…</string>
+    <string name="agent_chat_outline_open_failed">The prompt could not be opened.</string>
+    <string name="agent_chat_outline_cancel">Cancel</string>
+    <string name="agent_chat_outline_dismiss">Dismiss</string>
+    <string name="agent_chat_loading_later">Loading newer messages…</string>
+    <string name="agent_chat_retry_later">Retry newer messages</string>
+    <plurals name="agent_chat_outline_count">
+        <item quantity="one">%1$d prompt</item>
+        <item quantity="other">%1$d prompts</item>
+    </plurals>
     <string name="agent_chat_image_attachment">Image</string>
 
     <!-- Model switcher (SPEC §2.5). Model and harness names are product names and are not translated. -->

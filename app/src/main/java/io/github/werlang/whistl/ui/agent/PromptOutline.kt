@@ -1,11 +1,12 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 
 /** Longest label kept for one prompt; the row truncates further to fit. */
 const val PROMPT_OUTLINE_LABEL_CHARS: Int = 160
 
-/** The outline is offered once the window holds this many prompts: with one, the pinned strip already is the outline. */
+/** The outline is offered once this many prompts are known: with one, the pinned strip already is the outline. */
 const val PROMPT_OUTLINE_MIN_PROMPTS: Int = 2
 
 /**
@@ -30,33 +31,56 @@ private fun oneLine(text: String): String {
 /**
  * One prompt in the conversation's outline.
  *
- * @property id the [ChatItem.User] to scroll to.
+ * @property id the [ChatItem.User] to scroll to, loaded or not.
  * @property label the prompt on one line, at most [PROMPT_OUTLINE_LABEL_CHARS] characters.
- * @property number its position among the loaded prompts, counting from the first one (1-based).
+ * @property number its position in the whole session, counting from the first prompt (1-based), or `null` while the
+ *   session has not been scanned that far.
  * @property current whether it is the prompt the pinned strip names: the one being answered at this scroll position.
+ * @property text the whole prompt on one line, for the search.
  */
-data class PromptOutlineEntry(val id: Long, val label: String, val number: Int, val current: Boolean)
+data class PromptOutlineEntry(
+    val id: Long,
+    val label: String,
+    val number: Int?,
+    val current: Boolean,
+    val text: String = label,
+)
 
 /**
- * Every prompt the person sent in the loaded window, newest first, so a long session can be navigated by question instead
- * of by scrolling (the agent-chat mod's prompt-outline.js). The numbers count in reading order, so the newest prompt has
- * the highest one.
+ * Every known prompt of the session, newest first, so a long session can be navigated by question instead of by scrolling
+ * (the agent-chat mod's prompt-outline.js). It joins the index, which starts at the session's first prompt, with the
+ * prompts of the loaded window it has not reached. Those have no number, except where the window itself proves it: a window
+ * that starts at the session's start, or the prompts typed after a finished scan.
  *
  * @param items the window.
  * @param currentId the prompt the pinned strip names, if any.
+ * @param index the prompts found by scanning the session, if it was scanned.
+ * @param fromStart whether the window starts at the session's first entry.
  */
-fun promptOutline(items: List<ChatItem>, currentId: Long?): List<PromptOutlineEntry> {
-    val prompts = mutableListOf<PromptOutlineEntry>()
-    for (item in items) {
-        if (item !is ChatItem.User) continue
-        val text = oneLine(item.text)
-        if (text.isEmpty()) continue
+fun promptOutline(
+    items: List<ChatItem>,
+    currentId: Long?,
+    index: ChatPromptIndex? = null,
+    fromStart: Boolean = false,
+): List<PromptOutlineEntry> {
+    val scanned = index?.prompts.orEmpty().map { it.id to oneLine(it.text) }.filter { it.second.isNotEmpty() }
+    val numbers = HashMap<Long, Int>()
+    scanned.forEachIndexed { position, (id, _) -> numbers[id] = position + 1 }
+    val loaded = items.filterIsInstance<ChatItem.User>().map { it.id to oneLine(it.text) }.filter { it.second.isNotEmpty() }
+    // The window has no holes, so one prompt whose number is certain numbers the ones after it.
+    var next: Int? = if (fromStart) 1 else null
+    for ((id, _) in loaded) {
+        val number = numbers[id] ?: next ?: continue
+        numbers[id] = number
+        next = if (fromStart || (index?.complete == true && number >= scanned.size)) number + 1 else null
+    }
+    val known = scanned.mapTo(HashSet()) { it.first }
+    return (scanned + loaded.filter { it.first !in known }).map { (id, text) ->
         val label = if (text.length > PROMPT_OUTLINE_LABEL_CHARS) {
             text.take(PROMPT_OUTLINE_LABEL_CHARS - 1).trimEnd() + "…" // i18n-ok: an ellipsis glyph, not a word
         } else {
             text
         }
-        prompts += PromptOutlineEntry(item.id, label, prompts.size + 1, item.id == currentId)
-    }
-    return prompts.asReversed().toList()
+        PromptOutlineEntry(id, label, numbers[id], id == currentId, text)
+    }.asReversed()
 }

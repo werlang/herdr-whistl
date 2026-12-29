@@ -326,6 +326,7 @@ class ChatHarnessMatrixTest {
             "t1",
             FakePins(),
             chat = matrix,
+            chatWork = main.dispatcher,
         )
         runCurrent()
         return vm

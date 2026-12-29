@@ -423,7 +423,7 @@ fun ShotScreen.expectedText(): String {
             app.getString(R.string.agent_chat_unsupported_harness, "Gemini CLI")
         ShotScreen.AgentChatWaiting -> app.getString(R.string.agent_chat_waiting_transcript)
         ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
-        ShotScreen.AgentChatEarlier -> app.getString(R.string.agent_chat_load_earlier)
+        ShotScreen.AgentChatEarlier -> "Start by reading the parser module."
         ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
         ShotScreen.AgentChatMarkdown -> "Rollout summary"
         ShotScreen.AgentChatLong -> LONG_CHAT_PROMPT
@@ -864,6 +864,14 @@ abstract class ScreenHarness {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
                 composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
                 composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
+                // The transcript is read off the main thread, which waitForIdle does not wait for. What two
+                // scenes are named after shows only after the tap or the scroll below.
+                val ready = when (screen) {
+                    ShotScreen.AgentChatThought -> app.getString(R.string.agent_chat_thought)
+                    ShotScreen.AgentChatScrolled -> "Later request at the tail"
+                    else -> screen.expectedText()
+                }
+                composeRule.waitUntilAtLeastOneExists(hasText(ready, substring = true), timeoutMillis = SHEET_TIMEOUT_MS)
                 if (screen == ShotScreen.AgentChatThought) {
                     clickByText(app.getString(R.string.agent_chat_thought), scroll = true)
                 }

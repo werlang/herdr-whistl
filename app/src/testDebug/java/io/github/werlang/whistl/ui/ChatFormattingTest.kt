@@ -193,8 +193,9 @@ class ChatFormattingTest : ScreenHarness() {
     fun touchTargetsExposeButtonRoleAndNumberedMarkerDoesNotWrapAtLargeFont() {
         val items = listOf(
             ChatItem.Thought(1L, "Checking parser bounds."),
-            ChatItem.Tool(2L, "t1", "Bash", "echo ok", "ok", ChatToolStatus.Done),
+            // The reply between them keeps each on its own row instead of in a group.
             ChatItem.Assistant(3L, "10. Large font item stays readable"),
+            ChatItem.Tool(2L, "t1", "Bash", "echo ok", "ok", ChatToolStatus.Done),
         )
         composeRule.setContent {
             WhistlTheme(darkTheme = true) {

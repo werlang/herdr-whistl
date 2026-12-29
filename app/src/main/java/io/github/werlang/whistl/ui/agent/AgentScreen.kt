@@ -55,15 +55,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,6 +72,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -116,7 +114,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -182,6 +179,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /** The test tag of the Agent screen, so a navigation test can see that it opened. */
@@ -249,6 +247,10 @@ fun AgentScreen(
         onLifecycleStarted = viewModel::onLifecycleStarted,
         onRetryChat = viewModel::onRetryChat,
         onLoadEarlierChat = viewModel::onLoadEarlierChat,
+        onLoadLaterChat = viewModel::onLoadLaterChat,
+        onSeekPrompt = viewModel::onSeekPrompt,
+        onCancelSeek = viewModel::onCancelSeek,
+        onOutlineOpen = viewModel::onOutlineOpen,
         onJumpToLatestChat = viewModel::onJumpToLatestChat,
         onChatReadingTail = viewModel::onChatReadingTail,
         onAnswerQuestion = viewModel::onAnswerQuestion,
@@ -302,6 +304,10 @@ fun AgentContent(
     onLifecycleStarted: (Boolean) -> Unit = {},
     onRetryChat: () -> Unit = {},
     onLoadEarlierChat: () -> Unit = {},
+    onLoadLaterChat: () -> Unit = {},
+    onSeekPrompt: (Long) -> Unit = {},
+    onCancelSeek: () -> Unit = {},
+    onOutlineOpen: (Boolean) -> Unit = {},
     onJumpToLatestChat: () -> Unit = {},
     onChatReadingTail: (Boolean) -> Unit = {},
     onAnswerQuestion: (Long, Int) -> Unit = { _, _ -> },
@@ -395,6 +401,10 @@ fun AgentContent(
                     ChatTranscript(
                         state = state.chat,
                         onLoadEarlier = onLoadEarlierChat,
+                        onLoadLater = onLoadLaterChat,
+                        onSeekPrompt = onSeekPrompt,
+                        onCancelSeek = onCancelSeek,
+                        onOutlineOpen = onOutlineOpen,
                         onRetry = onRetryChat,
                         onJumpToLatest = onJumpToLatestChat,
                         onReadingTail = onChatReadingTail,
@@ -1358,12 +1368,6 @@ const val AGENT_CHAT_TO_BOTTOM_TAG: String = "agent-chat-to-bottom"
 /** The test tag of the fixed strip that pins a user prompt above the chat list. */
 const val AGENT_CHAT_PINNED_TAG: String = "agent-chat-pinned"
 
-/** The test tag of the button that opens the prompt outline. */
-const val AGENT_CHAT_OUTLINE_TAG: String = "agent-chat-outline"
-
-/** The test tag prefix of one prompt in the outline; the prompt's item id follows it. */
-const val AGENT_CHAT_OUTLINE_ROW_TAG: String = "agent-chat-outline-row-"
-
 /** The test tag of a turn's change summary. */
 const val AGENT_CHAT_CHANGES_TAG: String = "agent-chat-changes"
 
@@ -1382,6 +1386,9 @@ private val CHAT_TO_BOTTOM_SIZE: Dp = 38.dp
 /** Maximum number of items animated smoothly at the tail when jumping to the bottom. */
 private const val FAST_SCROLL_NEAR_TAIL_ITEMS: Int = 6
 
+/** How long the list rests, in milliseconds, before the next scroll counts as a new gesture and not as the same fling. */
+private const val GESTURE_GAP_MS: Long = 100L
+
 /** Duration in milliseconds for the final pixel-tail animation into the bottom edge. */
 private const val FAST_SCROLL_TAIL_MS: Int = 150
 
@@ -1389,30 +1396,27 @@ private const val FAST_SCROLL_TAIL_MS: Int = 150
  * Resolves which user turn to pin in the fixed strip above the chat list (SPEC §2.5).
  *
  * When the list is at the bottom (or has no layout yet), the last user turn in the window is shown.
- * When scrolled up, the highest-index user turn at or above [firstVisibleIndex] (adjusted for [leading])
- * is shown, falling back to the first user turn if the viewport top is above every user turn.
+ * When scrolled up, the highest-index user turn at or above [firstVisibleIndex] is shown, falling back to the first user turn if the viewport top is above every user turn.
  *
- * @param userTurns `(itemIndex, ChatItem.User)` pairs in ascending `itemIndex` order.
- * @param leading number of synthetic rows before `state.items` (1 when the `Earlier` row is present, 0 otherwise).
+ * @param userTurns `(rowIndex, ChatItem.User)` pairs in ascending `rowIndex` order.
  * @param firstVisibleIndex `LazyListState.firstVisibleItemIndex` when layout has items, or `null`.
  * @param atBottom whether the list is currently at the tail (`followForced || (!canScrollForward && !pinnedFocus)`).
  */
 internal fun resolvePinnedUser(
     userTurns: List<Pair<Int, ChatItem.User>>,
-    leading: Int,
     firstVisibleIndex: Int?,
     atBottom: Boolean,
 ): ChatItem.User? {
     if (userTurns.isEmpty()) return null
     if (atBottom || firstVisibleIndex == null) return userTurns.last().second
-    val itemIndex = firstVisibleIndex - leading
-    return (userTurns.lastOrNull { it.first <= itemIndex } ?: userTurns.first()).second
+    return (userTurns.lastOrNull { it.first <= firstVisibleIndex } ?: userTurns.first()).second
 }
 
 /**
  * The chat surface (SPEC §2.5): the normalized transcript, newest at the bottom. It follows new messages only while the
- * user is at the bottom; scrolling up keeps the reading position while messages append, and loading an earlier page keeps
- * the first visible message in place. The status banner sits above the list, not in it, so a user at the bottom still sees
+ * user is at the bottom; scrolling up keeps the reading position while messages append. Earlier pages load by themselves as
+ * the top gets near, and what is being read stays in place; a history window loads newer pages the same way. Consecutive
+ * tool calls and thoughts share one row that opens on a tap. The status banner sits above the list, not in it, so a user at the bottom still sees
  * a failure and its Retry (V9). A fixed strip above the list pins the most recent user prompt at or above the top of the
  * viewport (showing the last prompt while at the tail and falling back to the first prompt when scrolled above it):
  * tapping it scrolls that prompt to the top and stops following new messages until the user scrolls back to the bottom,
@@ -1421,7 +1425,11 @@ internal fun resolvePinnedUser(
  * and restores following.
  *
  * @param state the chat window and its availability.
- * @param onLoadEarlier loads one bounded page before the oldest loaded message.
+ * @param onLoadEarlier loads one bounded page before the oldest loaded message, forgetting a previous failure.
+ * @param onLoadLater loads one bounded page after the newest message of a detached window.
+ * @param onSeekPrompt opens the window at a prompt that is not loaded.
+ * @param onCancelSeek gives up that jump, or dismisses its failure.
+ * @param onOutlineOpen reports whether the list of prompts is showing, so the session is scanned only then.
  * @param onRetry retries a failed read.
  * @param onJumpToLatest drops the history window and follows the tail again.
  * @param modifier the modifier for the surface.
@@ -1439,16 +1447,28 @@ internal fun ChatTranscript(
     onCancelQuestion: (Long) -> Unit = {},
     onReadingTail: (Boolean) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
+    onLoadLater: () -> Unit = {},
+    onSeekPrompt: (Long) -> Unit = {},
+    onCancelSeek: () -> Unit = {},
+    onOutlineOpen: (Boolean) -> Unit = {},
 ) {
     var followsBottom by remember { mutableStateOf(true) }
     var outlineOpen by remember { mutableStateOf(false) }
     val currentOnReadingTail by rememberUpdatedState(onReadingTail)
+    val currentOnLoadEarlier by rememberUpdatedState(onLoadEarlier)
+    val currentOnLoadLater by rememberUpdatedState(onLoadLater)
+    val currentOnOutlineOpen by rememberUpdatedState(onOutlineOpen)
+    val currentState by rememberUpdatedState(state)
     // A pin jump parks the viewport at the prompt, which may still show the tail of a short conversation. Following is
-    // suspended until a real drag of the list settles at the true end; otherwise the next reply would silently restore it.
+    // suspended until a real scroll by the user settles at the true end; otherwise the next reply would silently restore it.
     var followSuspended by remember { mutableStateOf(false) }
     var userScrolled by remember { mutableStateOf(false) }
-    var autoScrolling by remember { mutableStateOf(false) }
+    // How many of the screen's own scrolls are running. Any other scroll is the user's: a drag, a fling, a key or an
+    // accessibility action.
+    var ownScrolls by remember { mutableIntStateOf(0) }
     var pinnedTargetId by remember { mutableStateOf<Long?>(null) }
+    // The prompt a jump outside the window asked for, until the window that holds it arrives.
+    var requestedPrompt by remember { mutableStateOf<Long?>(null) }
     // Jump to latest is explicit: keep following until the list really reaches the tail, even if the click's own layout
     // pass (removing the pin's room) would otherwise report that the viewport is no longer at the bottom.
     var followForced by remember { mutableStateOf(false) }
@@ -1456,22 +1476,24 @@ internal fun ChatTranscript(
     // of the viewport. The room exists only after the tap, never in the arrival layout.
     var pinnedFocus by remember { mutableStateOf(false) }
     var listViewportHeight by remember { mutableStateOf(0) }
-    var anchor by remember { mutableStateOf<ChatAnchor?>(null) }
     var localAnswering by remember { mutableStateOf(emptySet<Long>()) }
     val scope = rememberCoroutineScope()
     var toBottomJob by remember { mutableStateOf<Job?>(null) }
-    val activeQuestion = activeQuestionId(state.items)
-    val pagination = state.hasEarlier || state.loadingEarlier || state.earlierFailed
+    val pages = remember { ChatPageBudget() }
+    val openGroups = remember { ChatExpansion() }
+    val openItems = remember { ChatExpansion() }
+    val activeQuestion = remember(state.items) { activeQuestionId(state.items) }
     val statusRow = state.availability != ChatAvailability.Ready
-    val leading = if (pagination) 1 else 0
-    val total = leading + state.items.size
-    val currentTotal by rememberUpdatedState(total)
-    val userTurns = remember(state.items) {
-        state.items.mapIndexedNotNull { index, item ->
-            (item as? ChatItem.User)?.let { index to it }
-        }
+    // The view model groups the window it publishes; a list from anywhere else is grouped here.
+    val blocks = remember(state.items, state.blocks) {
+        state.blocks?.takeIf { it.items === state.items } ?: chatBlocks(state.items)
     }
-    val pinnedUser by remember(userTurns, leading, listState) {
+    val rows = remember(blocks, openGroups.open) { chatRows(blocks, openGroups.open) }
+    val currentRows by rememberUpdatedState(rows)
+    val userTurns = remember(rows) {
+        rows.mapIndexedNotNull { index, row -> ((row as? ChatRow.Item)?.item as? ChatItem.User)?.let { index to it } }
+    }
+    val pinnedUser by remember(userTurns, listState) {
         derivedStateOf {
             val firstVisible = if (listState.layoutInfo.totalItemsCount > 0) {
                 listState.firstVisibleItemIndex
@@ -1479,16 +1501,39 @@ internal fun ChatTranscript(
                 null
             }
             val atBottom = followForced || (!listState.canScrollForward && !pinnedFocus)
-            resolvePinnedUser(
-                userTurns = userTurns,
-                leading = leading,
-                firstVisibleIndex = firstVisible,
-                atBottom = atBottom,
-            )
+            resolvePinnedUser(userTurns = userTurns, firstVisibleIndex = firstVisible, atBottom = atBottom)
         }
     }
     val showToBottom by remember(state.items.isNotEmpty(), state.detached, listState) {
         derivedStateOf { state.detached || (state.items.isNotEmpty() && listState.canScrollForward) }
+    }
+    val ownScroll: suspend (suspend () -> Unit) -> Unit = { scroll ->
+        ownScrolls++
+        try {
+            scroll()
+        } finally {
+            ownScrolls--
+        }
+    }
+
+    // Before the layout that shows changed rows, so what is being read never appears elsewhere, not even for a frame.
+    val laidOut = remember { ChatRowsHolder() }
+    SideEffect {
+        val before = laidOut.rows
+        laidOut.rows = rows
+        if (before === rows || before.isEmpty()) return@SideEffect
+        val arrived = requestedPrompt?.let { rows.indexOfItem(it) } ?: -1
+        when {
+            arrived >= 0 -> listState.requestScrollToItem(arrived)
+            followForced || pinnedTargetId != null -> Unit
+            else -> chatAnchor(
+                before = before,
+                after = rows,
+                first = listState.firstVisibleItemIndex,
+                offset = listState.firstVisibleItemScrollOffset,
+                visible = listState.layoutInfo.visibleItemsInfo.map { it.index to it.offset },
+            )?.let { listState.requestScrollToItem(it.index, it.scrollOffset) }
+        }
     }
 
     LaunchedEffect(listState) {
@@ -1497,16 +1542,25 @@ internal fun ChatTranscript(
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { listViewportHeight = it }
     }
 
+    // Only the user's own scroll arms following again; a programmatic jump never counts as one. It also ends the pin's
+    // extra room, so the list returns to its normal content length as soon as the user takes over.
+    val onUserScroll = {
+        toBottomJob?.cancel()
+        toBottomJob = null
+        userScrolled = true
+        pinnedFocus = false
+        followForced = false
+        // A request nothing is working on must not catch a page that happens to hold its prompt.
+        if (currentState.seekingPrompt != requestedPrompt) requestedPrompt = null
+    }
+    // A drag and the fling it ends in are one gesture, though the list reports a stop between them.
+    var dragged by remember { mutableStateOf(false) }
     LaunchedEffect(listState) {
-        // Only the user's own drag arms following again; a programmatic jump never counts as one. The drag also ends the
-        // pin's extra room, so the list returns to its normal content length as soon as the user takes over.
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
-                toBottomJob?.cancel()
-                toBottomJob = null
-                userScrolled = true
-                pinnedFocus = false
-                followForced = false
+                dragged = true
+                onUserScroll()
+                pages.renew()
             }
         }
     }
@@ -1520,37 +1574,40 @@ internal fun ChatTranscript(
             followSuspended = false
             userScrolled = false
             pinnedTargetId = null
+            requestedPrompt = null
             pinnedFocus = false
             followForced = false
-            anchor = null
+            pages.reset()
+            openGroups.clear()
+            openItems.clear()
         }
     }
     LaunchedEffect(listState) {
-        snapshotFlow {
-            ChatViewportSample(
-                lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
-                totalItems = listState.layoutInfo.totalItemsCount,
-                scrolling = listState.isScrollInProgress,
-                canScrollForward = listState.canScrollForward,
-            )
-        }.collect { viewport ->
+        var wasScrolling = false
+        val onViewport: (ChatViewportSample) -> Unit = sample@{ viewport ->
+            if (viewport.scrolling && !wasScrolling) {
+                onUserScroll()
+                if (!dragged) pages.renew()
+            }
+            wasScrolling = viewport.scrolling
             // Jump to latest is explicit: skip viewport tracking while followForced is active so a detached layout
             // pass (or removing the pin's room) does not clear it before the live window scrolls to the tail.
-            if (followForced) return@collect
-            val last = viewport.lastVisibleIndex ?: return@collect
-            val atBottom = last >= viewport.totalItems - 1
+            if (followForced) return@sample
+            val last = viewport.lastVisibleIndex ?: return@sample
+            // The end of a history window is not the tail: following from it would skip the page that arrives next.
+            val atBottom = last >= viewport.totalItems - 1 && !currentState.detached
             if (followSuspended) {
-                // The pin's own layout must not re-arm follow. Only the drag that just ended authorizes a resume, and
+                // The pin's own layout must not re-arm follow. Only the scroll that just ended authorizes a resume, and
                 // only when the list is truly at the end -- a long reply half below the footer is not the end.
                 if (!viewport.scrolling && userScrolled) {
                     userScrolled = false
-                    if (!viewport.canScrollForward) {
+                    if (!viewport.canScrollForward && !currentState.detached) {
                         followSuspended = false
                         followsBottom = true
                         pinnedFocus = false
                     }
                 }
-            } else if (userScrolled || (viewport.scrolling && !autoScrolling)) {
+            } else if (userScrolled || viewport.scrolling) {
                 // Only a real user scroll (drag or accessibility scroll) may disengage tail following; a layout pass
                 // that grows totalItemsCount (e.g. a batch arriving after returning from background) must keep
                 // followsBottom intact so the auto-scroll effect lands on the new tail.
@@ -1558,46 +1615,56 @@ internal fun ChatTranscript(
                 if (!viewport.scrolling) userScrolled = false
             }
         }
+        snapshotFlow {
+            ChatViewportSample(
+                lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
+                totalItems = listState.layoutInfo.totalItemsCount,
+                scrolling = listState.isScrollInProgress && ownScrolls == 0,
+                canScrollForward = listState.canScrollForward,
+            )
+        }.collectLatest { viewport ->
+            onViewport(viewport)
+            if (!viewport.scrolling && dragged) {
+                delay(GESTURE_GAP_MS)
+                dragged = false
+            }
+        }
+    }
+    // A history window that reached the end of the transcript is live again. Its reader follows only from the very end.
+    LaunchedEffect(state.detached) {
+        if (state.detached) {
+            if (!followForced) followsBottom = false
+        } else if (!followsBottom) {
+            withFrameNanos { }
+            if (!listState.canScrollForward && !pinnedFocus) {
+                followSuspended = false
+                followsBottom = true
+            }
+        }
     }
     // Follow new messages only while the user is at the bottom. `Int.MAX_VALUE` lands on the end of the last item, so a
     // reply that grows or a tool output that arrives keeps its newest line visible, not only the item's top (V11).
-    // A paced reveal grows the newest reply without changing the items, so each step is followed as well.
-    LaunchedEffect(total, state.items, state.detached, state.reveal?.shown) {
-        if (state.items.isNotEmpty() && (followsBottom || followForced) && !state.detached) {
+    // A paced reveal grows the newest reply without changing the items, so each step is followed as well. Opening a group
+    // changes only the rows, and must not scroll its header away.
+    LaunchedEffect(state.items, state.detached, state.reveal?.shown) {
+        val jumping = requestedPrompt?.let { rows.indexOfItem(it) >= 0 } == true
+        if (rows.isNotEmpty() && (followsBottom || followForced) && !state.detached && !jumping) {
             toBottomJob?.cancel()
             toBottomJob = null
-            autoScrolling = true
-            try {
-                listState.scrollToItem(total - 1, Int.MAX_VALUE)
-            } finally {
-                autoScrolling = false
-            }
+            ownScroll { listState.scrollToItem(rows.lastIndex, Int.MAX_VALUE) }
             if (followForced) {
                 followForced = false
                 followsBottom = true
             }
         }
     }
-    LaunchedEffect(state.items.size) {
-        val pending = anchor ?: return@LaunchedEffect
-        val index = state.items.indexOfFirst { it.id == pending.id }
-        if (index >= 0) {
-            autoScrolling = true
-            try {
-                listState.scrollToItem(leading + index, pending.offset)
-            } finally {
-                autoScrolling = false
-            }
-            anchor = null
-        }
-    }
     // The tap records the prompt's id rather than an index, so a page that lands between the tap and this effect cannot
     // scroll to the wrong row.
-    LaunchedEffect(state.items, leading, pinnedTargetId) {
+    LaunchedEffect(rows, pinnedTargetId) {
         val targetId = pinnedTargetId ?: return@LaunchedEffect
-        val index = state.items.indexOfFirst { it.id == targetId }
+        val index = rows.indexOfItem(targetId)
         if (index >= 0) {
-            listState.scrollToItem(leading + index, 0)
+            ownScroll { listState.scrollToItem(index, 0) }
             pinnedTargetId = null
         }
     }
@@ -1607,7 +1674,7 @@ internal fun ChatTranscript(
     LaunchedEffect(readingTail) { currentOnReadingTail(readingTail) }
 
     // The one way to jump to a prompt: the pinned strip and the prompt outline both park the viewport at that turn and
-    // suspend following until the user drags back to the tail.
+    // suspend following until the user scrolls back to the tail.
     val jumpToPrompt: (Long) -> Unit = { id ->
         toBottomJob?.cancel()
         toBottomJob = null
@@ -1616,8 +1683,60 @@ internal fun ChatTranscript(
         userScrolled = false
         pinnedFocus = true
         followForced = false
-        anchor = null
+        requestedPrompt = null
+        pages.hold()
         pinnedTargetId = id
+    }
+    LaunchedEffect(rows, requestedPrompt) {
+        val id = requestedPrompt ?: return@LaunchedEffect
+        if (rows.indexOfItem(id) >= 0) {
+            outlineOpen = false
+            jumpToPrompt(id)
+        }
+    }
+
+    // Pages load by themselves near an edge, one at a time. Each published page changes the items and looks again, after
+    // the layout that placed it, so a short page chains into the next until the edge is far or the budget ends.
+    val canPage = (state.availability == ChatAvailability.Ready || state.availability == ChatAvailability.Finished) &&
+        !state.sessionNotice && state.seekingPrompt == null && !state.loadingEarlier && !state.loadingLater
+    val nearTop by remember(listState) {
+        derivedStateOf { listState.layoutInfo.viewportsBefore() <= CHAT_PAGE_AHEAD_VIEWPORTS }
+    }
+    val nearEnd by remember(listState) {
+        derivedStateOf { listState.layoutInfo.viewportsAfter() <= CHAT_PAGE_AHEAD_VIEWPORTS }
+    }
+    val wantsEarlier = canPage && nearTop && state.hasEarlier && !state.earlierFailed
+    LaunchedEffect(wantsEarlier, pages.gestures, state.items) {
+        if (!wantsEarlier) return@LaunchedEffect
+        withFrameNanos { }
+        if (listState.layoutInfo.viewportsBefore() <= CHAT_PAGE_AHEAD_VIEWPORTS && pages.takeEarlier()) currentOnLoadEarlier()
+    }
+    val wantsLater = canPage && nearEnd && state.detached && !state.laterFailed
+    LaunchedEffect(wantsLater, pages.gestures, state.items) {
+        if (!wantsLater) return@LaunchedEffect
+        withFrameNanos { }
+        if (listState.layoutInfo.viewportsAfter() <= CHAT_PAGE_AHEAD_VIEWPORTS && pages.takeLater()) currentOnLoadLater()
+    }
+
+    val currentPinned = pinnedUser
+    val fromStart = !state.hasEarlier
+    val loadedPrompts = userTurns.size
+    val outlineShown = state.hasEarlier || state.detached ||
+        maxOf(loadedPrompts, state.promptIndex?.prompts?.size ?: 0) >= PROMPT_OUTLINE_MIN_PROMPTS
+    LaunchedEffect(outlineShown) { if (!outlineShown) outlineOpen = false }
+    DisposableEffect(outlineOpen) {
+        val open = outlineOpen
+        if (open) currentOnOutlineOpen(true)
+        onDispose { if (open) currentOnOutlineOpen(false) }
+    }
+    val seek: (Long) -> Unit = { id ->
+        requestedPrompt = id
+        onSeekPrompt(id)
+    }
+    val retrySeek: (() -> Unit)? = requestedPrompt?.let { id -> { seek(id) } }
+    val cancelSeek = {
+        requestedPrompt = null
+        onCancelSeek()
     }
 
     Box(
@@ -1627,27 +1746,32 @@ internal fun ChatTranscript(
             .testTag(AGENT_CHAT_SURFACE_TAG),
     ) {
         Column(Modifier.fillMaxSize()) {
-            val currentPinned = pinnedUser
-            val outline = remember(state.items, currentPinned?.id) { promptOutline(state.items, currentPinned?.id) }
-            val outlineShown = currentPinned != null && outline.size >= PROMPT_OUTLINE_MIN_PROMPTS
-            LaunchedEffect(outlineShown) { if (!outlineShown) outlineOpen = false }
-            if (currentPinned != null) {
+            val topRow = currentPinned != null || outlineShown
+            if (topRow) {
                 Row(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PinnedUserMessage(
-                        text = currentPinned.text,
-                        onClick = { jumpToPrompt(currentPinned.id) },
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (currentPinned != null) {
+                        PinnedUserMessage(
+                            text = currentPinned.text,
+                            onClick = { jumpToPrompt(currentPinned.id) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                     if (outlineShown) {
                         PromptOutlineButton(
-                            outline = outline,
+                            // Only a window with the whole session knows how many prompts there are.
+                            description = if (fromStart && !state.detached) {
+                                pluralStringResource(R.plurals.agent_chat_outline_open, loadedPrompts, loadedPrompts)
+                            } else {
+                                stringResource(R.string.agent_chat_outline_all)
+                            },
                             open = outlineOpen,
-                            onOpen = { outlineOpen = it },
-                            onPick = jumpToPrompt,
+                            onOpen = { outlineOpen = true },
                         )
                     }
                 }
@@ -1659,7 +1783,7 @@ internal fun ChatTranscript(
                     modifier = Modifier.padding(
                         start = 16.dp,
                         end = 16.dp,
-                        top = if (currentPinned != null) 6.dp else 12.dp,
+                        top = if (topRow) 6.dp else 12.dp,
                     ),
                 )
             }
@@ -1670,145 +1794,163 @@ internal fun ChatTranscript(
                         end = 16.dp,
                         top = when {
                             statusRow -> 6.dp
-                            currentPinned != null -> 6.dp
+                            topRow -> 6.dp
                             else -> 12.dp
                         },
                     ),
                 )
             }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag(AGENT_CHAT_TAG),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(CHAT_GAP),
-            ) {
-                if (pagination) {
-                    item(key = "chat-earlier") {
-                        EarlierRow(
-                            state = state,
-                            onClick = {
-                                toBottomJob?.cancel()
-                                toBottomJob = null
-                                followsBottom = false
-                                pinnedFocus = false
-                                followForced = false
-                                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                    (info.key as? String)?.startsWith("chat-item-") == true
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(AGENT_CHAT_TAG),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(CHAT_GAP),
+                ) {
+                    items(rows, key = { it.key }) { row ->
+                        when (row) {
+                            is ChatRow.Group -> ToolGroupRow(row.group, row.open, onToggle = { openGroups.toggle(row.group) })
+                            is ChatRow.Item -> when (val item = row.item) {
+                                is ChatItem.Question -> {
+                                    val answering = item.id in state.answeringQuestionIds || item.id in localAnswering
+                                    val interactive = canAnswerQuestions && item.id == activeQuestion && !answering
+                                    QuestionRow(
+                                        item = item,
+                                        interactive = interactive,
+                                        answering = answering,
+                                        onSelectOption = { index ->
+                                            if (interactive && item.id !in localAnswering) {
+                                                localAnswering = localAnswering + item.id
+                                                onAnswerQuestion(item.id, index)
+                                            }
+                                        },
+                                        onCancel = {
+                                            if (interactive && item.id !in localAnswering) {
+                                                localAnswering = localAnswering + item.id
+                                                onCancelQuestion(item.id)
+                                            }
+                                        },
+                                    )
                                 }
-                                val id = (first?.key as? String)?.removePrefix("chat-item-")?.toLongOrNull()
-                                if (first != null && id != null) anchor = ChatAnchor(id, first.offset)
-                                onLoadEarlier()
-                            },
-                        )
-                    }
-                }
-                items(state.items, key = { "chat-item-${it.id}" }) { item -> // i18n-ok: a lazy-list key, not user-visible
-                    if (item is ChatItem.Question) {
-                        val answering = item.id in state.answeringQuestionIds || item.id in localAnswering
-                        val interactive = canAnswerQuestions && item.id == activeQuestion && !answering
-                        QuestionRow(
-                            item = item,
-                            interactive = interactive,
-                            answering = answering,
-                            onSelectOption = { index ->
-                                if (interactive && item.id !in localAnswering) {
-                                    localAnswering = localAnswering + item.id
-                                    onAnswerQuestion(item.id, index)
+
+                                else -> Box(if (row.member) Modifier.groupMember(CHAT_GAP) else Modifier) {
+                                    ChatItemRow(
+                                        item = item,
+                                        revealed = state.reveal?.takeIf { it.itemId == item.id }?.visible,
+                                        expansion = openItems,
+                                    )
                                 }
-                            },
-                            onCancel = {
-                                if (interactive && item.id !in localAnswering) {
-                                    localAnswering = localAnswering + item.id
-                                    onCancelQuestion(item.id)
-                                }
-                            },
-                        )
-                    } else {
-                        ChatItemRow(item, revealed = state.reveal?.takeIf { it.itemId == item.id }?.visible)
-                    }
-                }
-                if (state.availability == ChatAvailability.Ready && state.items.isEmpty()) {
-                    item(key = "chat-empty") {
-                        Text(
-                            text = stringResource(R.string.agent_chat_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalWhistlTokens.current.muted,
-                        )
-                    }
-                }
-                if (pinnedFocus) {
-                    // Pin navigation only: the viewport-sized room lets scrollToItem place the last prompt at the top
-                    // even when little content follows it. It disappears as soon as the user drags or jumps away.
-                    item(key = "chat-pin-room") {
-                        val room = with(LocalDensity.current) {
-                            if (listViewportHeight > 0) listViewportHeight.toDp() else 480.dp
+                            }
                         }
-                        Spacer(Modifier.height(room))
                     }
+                    if (state.availability == ChatAvailability.Ready && state.items.isEmpty() && !state.hasEarlier) {
+                        item(key = "chat-empty") {
+                            Text(
+                                text = stringResource(R.string.agent_chat_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LocalWhistlTokens.current.muted,
+                            )
+                        }
+                    }
+                    if (pinnedFocus) {
+                        // Pin navigation only: the viewport-sized room lets scrollToItem place the last prompt at the top
+                        // even when little content follows it. It disappears as soon as the user drags or jumps away.
+                        item(key = "chat-pin-room") {
+                            val room = with(LocalDensity.current) {
+                                if (listViewportHeight > 0) listViewportHeight.toDp() else 480.dp
+                            }
+                            Spacer(Modifier.height(room))
+                        }
+                    }
+                }
+                val seeking = state.seekingPrompt != null || state.seekFailed
+                if (seeking && !outlineOpen) {
+                    ChatSeekNotice(
+                        failed = state.seekFailed,
+                        onRetry = retrySeek,
+                        onCancel = cancelSeek,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else if (state.loadingEarlier || state.earlierFailed) {
+                    ChatPageNotice(
+                        loading = state.loadingEarlier,
+                        text = stringResource(R.string.agent_chat_loading_earlier),
+                        retryDescription = stringResource(R.string.agent_chat_retry_earlier),
+                        onRetry = {
+                            pages.renew()
+                            onLoadEarlier()
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).testTag(AGENT_CHAT_EARLIER_TAG),
+                    )
+                }
+                if (state.loadingLater || state.laterFailed) {
+                    ChatPageNotice(
+                        loading = state.loadingLater,
+                        text = stringResource(R.string.agent_chat_loading_later),
+                        retryDescription = stringResource(R.string.agent_chat_retry_later),
+                        onRetry = {
+                            pages.renew()
+                            onLoadLater()
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag(AGENT_CHAT_LATER_TAG),
+                    )
                 }
             }
         }
         if (showToBottom) {
             ChatToBottomButton(
                 onClick = {
+                    toBottomJob?.cancel()
+                    toBottomJob = null
+                    followSuspended = false
+                    userScrolled = false
+                    pinnedFocus = false
+                    followForced = true
+                    pinnedTargetId = null
+                    if (requestedPrompt != null) cancelSeek()
+                    pages.reset()
                     if (state.detached) {
-                        toBottomJob?.cancel()
-                        toBottomJob = null
                         followsBottom = true
-                        followSuspended = false
-                        userScrolled = false
-                        pinnedFocus = false
-                        followForced = true
-                        pinnedTargetId = null
-                        anchor = null
                         onJumpToLatest()
                     } else {
-                        toBottomJob?.cancel()
-                        followSuspended = false
-                        userScrolled = false
-                        pinnedFocus = false
-                        followForced = true
-                        pinnedTargetId = null
-                        anchor = null
-                        val targetIndex = currentTotal - 1
+                        val targetIndex = currentRows.lastIndex
                         if (targetIndex >= 0) {
                             var launched: Job? = null
                             launched = scope.launch {
                                 try {
-                                    val nearTail = (targetIndex - FAST_SCROLL_NEAR_TAIL_ITEMS).coerceAtLeast(0)
-                                    if (listState.firstVisibleItemIndex < nearTail) {
-                                        listState.scrollToItem(nearTail, 0)
-                                    }
-                                    listState.animateScrollToItem(targetIndex)
-                                    if (listState.canScrollForward) {
-                                        val info = listState.layoutInfo
-                                        val lastInfo = info.visibleItemsInfo.lastOrNull { it.index == targetIndex }
-                                        val viewportBottom = info.viewportEndOffset - info.afterContentPadding
-                                        val remaining = if (lastInfo != null) {
-                                            (lastInfo.offset + lastInfo.size) - viewportBottom
-                                        } else {
-                                            0
+                                    ownScroll {
+                                        val nearTail = (targetIndex - FAST_SCROLL_NEAR_TAIL_ITEMS).coerceAtLeast(0)
+                                        if (listState.firstVisibleItemIndex < nearTail) {
+                                            listState.scrollToItem(nearTail, 0)
                                         }
-                                        if (remaining > 0) {
-                                            listState.animateScrollBy(
-                                                value = remaining.toFloat(),
-                                                animationSpec = tween(
-                                                    durationMillis = FAST_SCROLL_TAIL_MS,
-                                                    easing = FastOutSlowInEasing,
-                                                ),
-                                            )
+                                        listState.animateScrollToItem(targetIndex)
+                                        if (listState.canScrollForward) {
+                                            val info = listState.layoutInfo
+                                            val lastInfo = info.visibleItemsInfo.lastOrNull { it.index == targetIndex }
+                                            val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+                                            val remaining = if (lastInfo != null) {
+                                                (lastInfo.offset + lastInfo.size) - viewportBottom
+                                            } else {
+                                                0
+                                            }
+                                            if (remaining > 0) {
+                                                listState.animateScrollBy(
+                                                    value = remaining.toFloat(),
+                                                    animationSpec = tween(
+                                                        durationMillis = FAST_SCROLL_TAIL_MS,
+                                                        easing = FastOutSlowInEasing,
+                                                    ),
+                                                )
+                                            }
                                         }
-                                    }
-                                    if (listState.canScrollForward) {
-                                        listState.scrollToItem(targetIndex, Int.MAX_VALUE)
+                                        if (listState.canScrollForward) {
+                                            listState.scrollToItem(targetIndex, Int.MAX_VALUE)
+                                        }
                                     }
                                     followForced = false
                                     followsBottom = true
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
                                 } finally {
                                     if (toBottomJob === launched) {
                                         toBottomJob = null
@@ -1827,10 +1969,38 @@ internal fun ChatTranscript(
             )
         }
     }
+    if (outlineOpen) {
+        val entries = remember(state.items, state.promptIndex, currentPinned?.id, fromStart) {
+            promptOutline(state.items, currentPinned?.id, state.promptIndex, fromStart)
+        }
+        PromptOutlineSheet(
+            entries = entries,
+            state = state,
+            onPick = { id ->
+                if (rows.indexOfItem(id) >= 0) {
+                    if (requestedPrompt != null) cancelSeek()
+                    outlineOpen = false
+                    jumpToPrompt(id)
+                } else {
+                    seek(id)
+                }
+            },
+            onRetryIndex = {
+                // Closing and opening the list is what starts a scan again.
+                onOutlineOpen(false)
+                onOutlineOpen(true)
+            },
+            onRetrySeek = retrySeek,
+            onCancelSeek = cancelSeek,
+            onDismiss = { outlineOpen = false },
+        )
+    }
 }
 
-/** A message to keep in place when an earlier page is prepended. */
-private data class ChatAnchor(val id: Long, val offset: Int)
+/** The rows of the last composition; plain memory, because changing it must not compose again. */
+private class ChatRowsHolder {
+    var rows: List<ChatRow> = emptyList()
+}
 
 /** One layout sample of the list: what the follow rule and the pin suspension read together. */
 private data class ChatViewportSample(
@@ -1972,30 +2142,14 @@ private fun SessionNotice(modifier: Modifier = Modifier) {
     }
 }
 
-/** The top pagination row: load earlier, loading, or retry a failed earlier page. */
-@Composable
-private fun EarlierRow(state: ChatUiState, onClick: () -> Unit) {
-    val label = when {
-        state.loadingEarlier -> stringResource(R.string.agent_chat_loading_earlier)
-        state.earlierFailed -> stringResource(R.string.agent_chat_retry_earlier)
-        else -> stringResource(R.string.agent_chat_load_earlier)
-    }
-    TextButton(
-        onClick = onClick,
-        enabled = !state.loadingEarlier,
-        modifier = Modifier.heightIn(min = MinTouchTarget),
-    ) {
-        Text(label)
-    }
-}
-
 /**
  * One normalized conversation item, in plain text and with a light markdown subset for the assistant (V13).
  *
  * @param revealed the part of an assistant reply the paced reveal shows now, or `null` to show it whole.
+ * @param expansion which tool outputs and thoughts are open; the list shares one, so they survive scrolling away.
  */
 @Composable
-internal fun ChatItemRow(item: ChatItem, revealed: String? = null) {
+internal fun ChatItemRow(item: ChatItem, revealed: String? = null, expansion: ChatExpansion = remember { ChatExpansion() }) {
     when (item) {
         is ChatItem.User -> ChatBubble(
             label = stringResource(R.string.agent_chat_user),
@@ -2024,8 +2178,8 @@ internal fun ChatItemRow(item: ChatItem, revealed: String? = null) {
             }
         }
 
-        is ChatItem.Thought -> ThoughtRow(item)
-        is ChatItem.Tool -> ToolRow(item)
+        is ChatItem.Thought -> ThoughtRow(item, expanded = item.id in expansion.open, onToggle = { expansion.toggle(item.id) })
+        is ChatItem.Tool -> ToolRow(item, expanded = item.id in expansion.open, onToggle = { expansion.toggle(item.id) })
         is ChatItem.Question -> QuestionRow(
             item = item,
             interactive = false,
@@ -2223,8 +2377,7 @@ private fun ChatBubble(
 
 /** Thinking is in the public transcript, collapsed and visually secondary by default; expanding shows selectable text. */
 @Composable
-private fun ThoughtRow(item: ChatItem.Thought) {
-    var expanded by remember(item.id) { mutableStateOf(false) }
+private fun ThoughtRow(item: ChatItem.Thought, expanded: Boolean, onToggle: () -> Unit) {
     val tokens = LocalWhistlTokens.current
     val outline = MaterialTheme.colorScheme.outlineVariant
     val label = stringResource(R.string.agent_chat_thought)
@@ -2237,7 +2390,7 @@ private fun ThoughtRow(item: ChatItem.Thought) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .clickable(role = Role.Button, onClick = onToggle)
                 .heightIn(min = MinTouchTarget)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2288,13 +2441,12 @@ private fun ThoughtRow(item: ChatItem.Thought) {
 
 /** One compact tool call and, when it has arrived, its horizontally scrollable result associated by call id. */
 @Composable
-private fun ToolRow(item: ChatItem.Tool) {
-    var expanded by remember(item.id) { mutableStateOf(false) }
+private fun ToolRow(item: ChatItem.Tool, expanded: Boolean, onToggle: () -> Unit) {
     val tokens = LocalWhistlTokens.current
     val shape = RoundedCornerShape(CHAT_CODE_RADIUS)
     // The action in its tense says whether the call still runs ("Running 1 command"); only a failure needs a word more.
     val action = toolActionLabel(item)
-    val label = action.count?.let { pluralStringResource(action.res, it, it) } ?: stringResource(action.res)
+    val label = pluralStringResource(action.res, action.count, action.count)
     val labelColour = if (item.status == ChatToolStatus.Running) tokens.working else MaterialTheme.colorScheme.onSurface
     // A known action already says what the call is; an unknown tool keeps its own name beside its subject.
     // A call whose subject is its own name (an MCP tool with no string argument) says it once.
@@ -2313,7 +2465,7 @@ private fun ToolRow(item: ChatItem.Tool) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = item.output.isNotEmpty(), role = Role.Button) { expanded = !expanded }
+                .clickable(enabled = item.output.isNotEmpty(), role = Role.Button, onClick = onToggle)
                 .heightIn(min = MinTouchTarget)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2483,86 +2635,6 @@ private fun ChangeCounts(added: Int, removed: Int) {
                 fontFamily = WhistlMono,
                 color = MaterialTheme.colorScheme.error,
             )
-        }
-    }
-}
-
-/**
- * The button beside the pinned strip that lists every loaded prompt, newest first, numbered in reading order, the one the
- * strip names marked as current. Picking one jumps to it the way the strip does, so the two share one scroll path.
- */
-@Composable
-private fun PromptOutlineButton(
-    outline: List<PromptOutlineEntry>,
-    open: Boolean,
-    onOpen: (Boolean) -> Unit,
-    onPick: (Long) -> Unit,
-) {
-    val tokens = LocalWhistlTokens.current
-    val accent = MaterialTheme.colorScheme.primary
-    val description = pluralStringResource(R.plurals.agent_chat_outline_open, outline.size, outline.size)
-    val currentLabel = stringResource(R.string.agent_chat_outline_current)
-    Box {
-        Box(
-            modifier = Modifier
-                .size(MinTouchTarget)
-                .clickable(role = Role.Button) { onOpen(!open) }
-                .semantics { contentDescription = description }
-                .testTag(AGENT_CHAT_OUTLINE_TAG),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                modifier = Modifier.size(CHAT_TO_BOTTOM_SIZE),
-                shape = CircleShape,
-                color = tokens.field,
-                border = BorderStroke(1.dp, if (open) accent else MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.List,
-                        contentDescription = null,
-                        tint = if (open) accent else tokens.muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { onOpen(false) },
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.agent_chat_outline_title),
-                style = MaterialTheme.typography.labelSmall,
-                color = tokens.muted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-            outline.forEach { entry ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(R.string.agent_chat_outline_row, entry.number, entry.label),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (entry.current) accent else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (entry.current) FontWeight.SemiBold else null,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    onClick = {
-                        onOpen(false)
-                        onPick(entry.id)
-                    },
-                    modifier = Modifier
-                        .then(if (entry.current) Modifier.background(tokens.field) else Modifier)
-                        .semantics {
-                            selected = entry.current
-                            if (entry.current) stateDescription = currentLabel
-                        }
-                        .testTag(AGENT_CHAT_OUTLINE_ROW_TAG + entry.id),
-                )
-            }
         }
     }
 }

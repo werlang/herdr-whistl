@@ -53,6 +53,8 @@ import io.github.werlang.whistl.domain.TerminalState
 import io.github.werlang.whistl.domain.action
 import io.github.werlang.whistl.domain.ctrlCombination
 import io.github.werlang.whistl.domain.letterCombination
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -77,6 +79,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
@@ -406,6 +409,8 @@ private data class Interaction(
  * @param machineId the machine the agent runs on.
  * @param address the terminal address.
  * @param pins the pinned agents of this device, the same set the Agents list uses.
+ * @param chatWork runs every call to the transcript reader: decoding and mapping a page is too long for the main thread.
+ *   It must run one block at a time, because the prompt index and the window share a reader that is not thread-safe.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentViewModel(
@@ -420,6 +425,7 @@ class AgentViewModel(
     private val limits: LimitsRepository? = null,
     private val chat: ChatTranscriptService? = null,
     private val modelCatalogs: ModelCatalogRepository? = null,
+    private val chatWork: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) : ViewModel() {
     private val handle = MutableStateFlow<TerminalHandle?>(null)
     private val interaction = MutableStateFlow(
@@ -954,7 +960,7 @@ class AgentViewModel(
         chatIndexJob = viewModelScope.launch {
             var scanning = true
             while (scanning) {
-                val index = withTimeoutOrNull(CHAT_PAGE_TIMEOUT_MS) { reader.indexPrompts() }
+                val index = withTimeoutOrNull(CHAT_PAGE_TIMEOUT_MS) { withContext(chatWork) { reader.indexPrompts() } }
                     ?: (chatState.value.promptIndex ?: ChatPromptIndex()).copy(complete = false, failed = true)
                 ensureActive()
                 scanning = !index.complete && !index.failed
@@ -1013,8 +1019,8 @@ class AgentViewModel(
                     chatState.update(settle)
                     return@withLock
                 }
-                reader.updateReading(chatReadingTail)
-                val result = withTimeoutOrNull(timeoutMs) { read(reader) }
+                val window = readWindow(reader, timeoutMs, read = read)
+                val result = window?.read
                 if (stale()) return@withLock
                 if (retargeted()) {
                     chatState.update(settle)
@@ -1024,7 +1030,7 @@ class AgentViewModel(
                     chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
                     return@withLock
                 }
-                if (result == null || result.status == ChatReadStatus.ReadError) {
+                if (window == null || result == null || result.status == ChatReadStatus.ReadError) {
                     chatState.update { fail(settle(it), result) }
                     return@withLock
                 }
@@ -1037,8 +1043,12 @@ class AgentViewModel(
                 finishReveal()
                 chatState.update {
                     val next = settle(it).copy(
-                        availability = availabilityOf(result),
-                        items = withTurnChanges(result.items),
+                        // A page of a finished agent's history does not bring the agent back.
+                        availability = availabilityOf(result).let { read ->
+                            if (finishedFinalReadDone && read == ChatAvailability.Ready) ChatAvailability.Finished else read
+                        },
+                        items = window.blocks.items,
+                        blocks = window.blocks,
                         hasEarlier = result.hasEarlier,
                         earlierFailed = false,
                         laterFailed = false,
@@ -2814,9 +2824,8 @@ class AgentViewModel(
             }
             if (signal != null) openCodeTitleSignal = signal
         }
-        reader.updateTarget(terminal)
-        reader.updateReading(chatReadingTail)
-        val read = readWithTimeout(reader)
+        val window = readWindow(reader, CHAT_READ_TIMEOUT_MS, target = terminal) { it.refresh() }
+        val read = window?.read ?: ChatRead(status = ChatReadStatus.ReadError, hasEarlier = chatState.value.hasEarlier)
         if (reader !== chatReader || !chatActive) return null
         val after = currentTerminal()
         if (after == null || signatureOf(after) != signature) return null
@@ -2826,14 +2835,14 @@ class AgentViewModel(
         if (!liveTerminal) {
             finishedFinalReadDone = true
             val current = chatState.value
-            val items = withTurnChanges(read.items)
             return current.copy(
                 availability = ChatAvailability.Finished,
                 unsupportedReason = null,
                 unsupportedHarness = null,
-                items = items,
+                items = window?.blocks?.items ?: current.items,
+                blocks = if (window == null) current.blocks else window.blocks,
                 hasEarlier = read.hasEarlier,
-                detached = read.detached,
+                detached = if (window == null) current.detached else read.detached,
                 reveal = null,
             )
         }
@@ -2843,26 +2852,49 @@ class AgentViewModel(
             resumeIndexing(sessionChanged = true)
         }
         val current = chatState.value
-        val items = withTurnChanges(read.items)
+        val items = window?.blocks?.items ?: current.items
         val live = read.status == ChatReadStatus.Ready && !read.detached && !read.sessionChanged
         return current.copy(
             availability = availabilityOf(read),
             unsupportedReason = null,
             unsupportedHarness = null,
             items = items,
+            blocks = if (window == null) current.blocks else window.blocks,
             hasEarlier = read.hasEarlier,
-            detached = read.detached,
+            detached = if (window == null) current.detached else read.detached,
             reveal = nextReveal(current, items, live),
         )
     }
 
-    private suspend fun readWithTimeout(reader: ChatTranscriptReader): ChatRead =
-        withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.refresh() }
-            ?: ChatRead(
-                status = ChatReadStatus.ReadError,
-                items = chatState.value.items,
-                hasEarlier = reader.hasEarlier,
-            )
+    /** One read with the window it produced, grouped for the screen. */
+    private class ChatWindow(val read: ChatRead, val blocks: ChatBlocks)
+
+    /**
+     * Runs one read of the window on [chatWork], from the reader's own work to the grouping of its items, so the main
+     * thread only publishes. An unchanged window keeps the lists already on screen, which spares the screen a comparison
+     * of the whole conversation at every poll.
+     *
+     * @param target the terminal as listed now, for a read that follows it.
+     * @return the read, or `null` when it timed out.
+     */
+    private suspend fun readWindow(
+        reader: ChatTranscriptReader,
+        timeoutMs: Long,
+        target: io.github.werlang.whistl.domain.Terminal? = null,
+        read: suspend (ChatTranscriptReader) -> ChatRead,
+    ): ChatWindow? {
+        val atTail = chatReadingTail
+        val shown = chatState.value.blocks
+        return withTimeoutOrNull(timeoutMs) {
+            withContext(chatWork) {
+                if (target != null) reader.updateTarget(target)
+                reader.updateReading(atTail)
+                val result = read(reader)
+                val items = withTurnChanges(result.items)
+                ChatWindow(result, if (shown != null && shown.items == items) shown else chatBlocks(items))
+            }
+        }
+    }
 
     /** Shows the "the conversation started over" notice until the next interaction or [SESSION_NOTICE_MS] (V6). */
     private fun showSessionNotice() {

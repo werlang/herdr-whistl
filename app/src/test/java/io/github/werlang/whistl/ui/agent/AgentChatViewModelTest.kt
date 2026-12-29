@@ -24,7 +24,10 @@ import io.github.werlang.whistl.support.foregroundJson
 import io.github.werlang.whistl.support.snapshotPipe
 import io.github.werlang.whistl.support.terminalJson
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -41,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
+import kotlin.coroutines.CoroutineContext
 
 /**
  * The Agent screen's chat polling (SPEC §2.5): immediate on selection, about every three seconds while Chat is selected,
@@ -71,6 +75,9 @@ class AgentChatViewModelTest {
         var earlierCount = 0
         var latestCount = 0
         var openPids = mutableListOf<Long?>()
+
+        /** Told the name of each reader method as it is called. */
+        var onCall: (String) -> Unit = {}
         var nextRead: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
         var nextEarlier: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
         var nextLatest: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
@@ -121,41 +128,50 @@ class AgentChatViewModelTest {
             return object : ChatTranscriptReader {
                 override val hasEarlier: Boolean = true
 
+                override fun updateTarget(terminal: Terminal) = onCall("updateTarget")
+
                 override fun updateReading(atTail: Boolean) {
+                    onCall("updateReading")
                     tails += atTail
                 }
 
                 override suspend fun refresh(): ChatRead = reading {
+                    onCall("refresh")
                     refreshCount++
                     gate?.await()
                     nextRead()
                 }
 
                 override suspend fun earlier(): ChatRead = reading {
+                    onCall("earlier")
                     earlierCount++
                     earlierGate?.await()
                     nextEarlier()
                 }
 
                 override suspend fun later(): ChatRead = reading {
+                    onCall("later")
                     laterCount++
                     laterGate?.await()
                     nextLater()
                 }
 
                 override suspend fun seek(promptId: Long): ChatRead = reading {
+                    onCall("seek")
                     seeks += promptId
                     seekGate?.await()
                     nextSeek(promptId)
                 }
 
                 override suspend fun indexPrompts(): ChatPromptIndex {
+                    onCall("indexPrompts")
                     indexCount++
                     indexGate?.await()
                     return nextIndex()
                 }
 
                 override suspend fun latest(): ChatRead = reading {
+                    onCall("latest")
                     latestCount++
                     latestGate?.await()
                     nextLatest()
@@ -187,6 +203,7 @@ class AgentChatViewModelTest {
         chat: FakeChat,
         terminal: JsonObject = terminalJson("t1", status = "working", app = "claude-code"),
         others: List<JsonObject> = emptyList(),
+        chatWork: CoroutineDispatcher = main.dispatcher,
     ): Pair<RepoStack, AgentViewModel> {
         val h = RepoStack(this)
         h.core.terminals += terminal
@@ -205,6 +222,7 @@ class AgentChatViewModelTest {
             "t1",
             FakePins(),
             chat = chat,
+            chatWork = chatWork,
         )
         runCurrent()
         agents += vm
@@ -216,6 +234,72 @@ class AgentChatViewModelTest {
         onScreenVisible(true)
         onLifecycleStarted(true)
         onMode(AgentViewMode.Chat)
+    }
+
+    /** Every call to the reader, the index included, runs on the injected dispatcher, one at a time, and never on Main. */
+    @Test
+    fun everyReaderCallRunsOnTheInjectedDispatcher() = chatTest {
+        val work = object : CoroutineDispatcher() {
+            private val target = StandardTestDispatcher(testScheduler)
+            var inside = false
+            override fun dispatch(context: CoroutineContext, block: Runnable) = target.dispatch(context) {
+                inside = true
+                try {
+                    block.run()
+                } finally {
+                    inside = false
+                }
+            }
+        }
+        val outside = mutableListOf<String>()
+        val calls = mutableListOf<String>()
+        fun call(name: String) {
+            calls += name
+            if (!work.inside) outside += name
+        }
+        val old = ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "one"), ChatItem.Assistant(2, "two")), hasEarlier = true, detached = true)
+        val fake = FakeChat().apply {
+            onCall = ::call
+            nextRead = { old }
+            nextEarlier = { old }
+            nextLater = { old }
+            nextSeek = { old }
+            nextLatest = { old }
+        }
+        val (_, vm) = openAgent(fake, chatWork = work)
+        vm.startChat()
+        runCurrent()
+        vm.onLoadEarlierChat()
+        runCurrent()
+        vm.onLoadLaterChat()
+        runCurrent()
+        vm.onSeekPrompt(99)
+        runCurrent()
+        vm.onOutlineOpen(true)
+        runCurrent()
+        vm.onJumpToLatestChat()
+        runCurrent()
+
+        assertEquals(setOf("updateTarget", "updateReading", "refresh", "earlier", "later", "seek", "indexPrompts", "latest"), calls.toSet())
+        assertEquals("reader calls outside the dispatcher", emptyList<String>(), outside)
+        // The grouping comes with the window, so the main thread never does it.
+        val chat = vm.state.value.chat
+        assertTrue(chat.blocks!!.items === chat.items)
+    }
+
+    @Test
+    fun aPageOfAFinishedAgentKeepsSayingItFinished() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(2, "new")), hasEarlier = true) }
+        }
+        val (_, vm) = openAgent(fake, terminal = terminalJson("t1", status = "idle", app = "claude-code", state = "finished"))
+        vm.startChat()
+        runCurrent()
+        assertEquals(ChatAvailability.Finished, vm.state.value.chat.availability)
+        vm.onLoadEarlierChat()
+        runCurrent()
+        assertEquals(1, fake.earlierCount)
+        assertEquals(ChatAvailability.Finished, vm.state.value.chat.availability)
     }
 
     @Test
@@ -1500,6 +1584,7 @@ class AgentChatViewModelTest {
                 address,
                 FakePins(),
                 chat = fake,
+                chatWork = main.dispatcher,
             )
             agents += vm
             return vm
@@ -1544,8 +1629,8 @@ class AgentChatViewModelTest {
         // Switching mode on one agent does not retroactively change an already-open agent's active surface.
         val sharedSettings = io.github.werlang.whistl.data.DefaultSettingsRepository(store)
         sharedSettings.setAgentViewMode(AgentViewMode.Terminal)
-        val openA = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-a", FakePins(), chat = fake)
-        val openB = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-b", FakePins(), chat = fake)
+        val openA = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-a", FakePins(), chat = fake, chatWork = main.dispatcher)
+        val openB = AgentViewModel(h.terminals, h.agents, h.machines, sharedSettings, "m1", "t-b", FakePins(), chat = fake, chatWork = main.dispatcher)
         agents += listOf(openA, openB)
         runCurrent()
         assertEquals(AgentViewMode.Terminal, openA.state.value.mode)

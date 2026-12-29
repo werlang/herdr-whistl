@@ -61,9 +61,10 @@ enum class ChatUnsupportedReason {
  *
  * @property availability how far the reader got.
  * @property items the normalized conversation window.
+ * @property blocks [items] already grouped, when the view model produced them; the screen groups any other list itself.
  * @property hasEarlier whether a backward page can be loaded.
  * @property loadingEarlier whether a backward page is in flight.
- * @property earlierFailed whether the last backward page failed; the pagination row offers Retry.
+ * @property earlierFailed whether the last backward page failed; the list offers Retry over its top.
  * @property loadingLater whether a forward page of a detached window is in flight.
  * @property laterFailed whether the last forward page failed; it is not retried until asked again.
  * @property seekingPrompt the prompt the window is being opened at, while that read runs.
@@ -83,6 +84,7 @@ data class ChatUiState(
     val unsupportedReason: ChatUnsupportedReason? = null,
     val unsupportedHarness: String? = null,
     val items: List<ChatItem> = emptyList(),
+    val blocks: ChatBlocks? = null,
     val hasEarlier: Boolean = false,
     val loadingEarlier: Boolean = false,
     val earlierFailed: Boolean = false,
@@ -103,6 +105,7 @@ data class ChatUiState(
     /** The state with the conversation dropped, for a window that belongs to another program or session. */
     internal fun withoutWindow(): ChatUiState = withoutPaging().copy(
         items = emptyList(),
+        blocks = null,
         hasEarlier = false,
         earlierFailed = false,
         laterFailed = false,

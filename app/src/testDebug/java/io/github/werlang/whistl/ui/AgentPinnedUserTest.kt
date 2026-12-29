@@ -106,8 +106,8 @@ class AgentPinnedUserTest : ScreenHarness() {
         repeat(replies) { index -> add(ChatItem.Assistant(5L + baseId + index, "reply ${index + 1}")) }
     }
 
-    /** The index of the last prompt in [conversation] plus the pagination row when one is shown. */
-    private fun targetIndex(leading: Int = 0): Int = leading + 3
+    /** The index of the last prompt in [conversation]. */
+    private fun targetIndex(): Int = 3
 
     private fun pinHeightDp(): Float =
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG, useUnmergedTree = true)
@@ -467,12 +467,12 @@ class AgentPinnedUserTest : ScreenHarness() {
     }
 
     /**
-     * The earlier row adds a leading index. Tapping the pin must account for it, and a page that arrives after the tap
-     * must not re-anchor the view away from the prompt the user asked to see.
+     * History before the window takes no row, so the pin's index is the prompt's own, and a page that arrives after the
+     * tap must not move the view away from the prompt the user asked to see.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
-    fun thePinAccountsForTheEarlierRowAndAPrependedPageKeepsItsTurnInPlace() {
+    fun historyBeforeTheWindowTakesNoRowAndAPrependedPageKeepsThePinnedTurnInPlace() {
         val prompt = "current prompt"
         val host = ChatHost(
             ChatUiState(availability = ChatAvailability.Ready, items = conversation(prompt), hasEarlier = true),
@@ -481,21 +481,18 @@ class AgentPinnedUserTest : ScreenHarness() {
         showChat(host, listState)
 
         assertPinShows(prompt)
-        // Scroll to the Earlier row (index 0): the scroll-following pin falls back to the first user turn ("first prompt").
+        // Scroll to the first row: the scroll-following pin falls back to the first user turn ("first prompt").
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         assertPinShows("first prompt")
-        val loadEarlier = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_load_earlier)
-        composeRule.onNode(hasText(loadEarlier) and hasClickAction()).performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithTag(AGENT_CHAT_PINNED_TAG).performClick()
         composeRule.waitForIdle()
         composeRule.runOnIdle {
-            assertEquals("the earlier row was not accounted for", 1, listState.firstVisibleItemIndex)
+            assertEquals("a row was added before the first prompt", 0, listState.firstVisibleItemIndex)
             assertEquals(0, listState.firstVisibleItemScrollOffset)
         }
 
-        // A backward page lands: the window grows above the prompt and the pagination row goes away.
+        // A backward page lands: the window grows above the prompt.
         composeRule.runOnIdle {
             host.state = host.state.copy(
                 hasEarlier = false,
@@ -583,26 +580,23 @@ class AgentPinnedUserTest : ScreenHarness() {
 
     @Test
     fun resolvePinnedUserTracksScrollPositionAndEdgeCases() {
-        assertNull(resolvePinnedUser(emptyList(), leading = 0, firstVisibleIndex = 0, atBottom = true))
+        assertNull(resolvePinnedUser(emptyList(), firstVisibleIndex = 0, atBottom = true))
 
         val first = ChatItem.User(1L, "first")
         val second = ChatItem.User(2L, "second")
         val turns = listOf(2 to first, 6 to second)
 
         // At bottom or before first layout: always returns the last user turn.
-        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 0, atBottom = true))
-        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = null, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, firstVisibleIndex = 0, atBottom = true))
+        assertEquals(second, resolvePinnedUser(turns, firstVisibleIndex = null, atBottom = false))
 
-        // Scrolled up: picks highest-index user turn <= (firstVisibleIndex - leading).
-        assertEquals(first, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 5, atBottom = false))
-        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 6, atBottom = false))
-        assertEquals(second, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 8, atBottom = false))
+        // Scrolled up: picks highest-index user turn <= firstVisibleIndex.
+        assertEquals(first, resolvePinnedUser(turns, firstVisibleIndex = 5, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, firstVisibleIndex = 6, atBottom = false))
+        assertEquals(second, resolvePinnedUser(turns, firstVisibleIndex = 8, atBottom = false))
 
-        // Viewport top above first user turn (including Earlier row with leading = 1): falls back to first turn.
-        assertEquals(first, resolvePinnedUser(turns, leading = 0, firstVisibleIndex = 0, atBottom = false))
-        assertEquals(first, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 0, atBottom = false))
-        assertEquals(first, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 6, atBottom = false))
-        assertEquals(second, resolvePinnedUser(turns, leading = 1, firstVisibleIndex = 7, atBottom = false))
+        // Viewport top above first user turn: falls back to first turn.
+        assertEquals(first, resolvePinnedUser(turns, firstVisibleIndex = 0, atBottom = false))
     }
 
     @Test
@@ -622,7 +616,7 @@ class AgentPinnedUserTest : ScreenHarness() {
         // At tail: shows last user turn.
         assertPinShows("second prompt")
 
-        // Scroll above second prompt (index 14 + leading 1 = 15) into first turn's replies.
+        // Scroll above second prompt (index 14) into first turn's replies.
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
         composeRule.waitForIdle()
         assertPinShows("first prompt")
@@ -633,7 +627,7 @@ class AgentPinnedUserTest : ScreenHarness() {
         composeRule.waitForIdle()
         assertPinShows("second prompt")
 
-        // Scroll all the way to the Earlier row (above first user turn): strip keeps first user turn.
+        // Scroll all the way to the first row (above first user turn): strip keeps first user turn.
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         assertPinShows("first prompt")
