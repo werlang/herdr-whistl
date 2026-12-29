@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
 ### Added
 
 - **Every prompt of the session, one tap away.** The list beside the pinned prompt is now a sheet with all your prompts,
