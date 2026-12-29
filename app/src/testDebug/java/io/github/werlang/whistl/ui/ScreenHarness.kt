@@ -8,6 +8,7 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalCursorBlinkEnabled
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsOn
@@ -297,7 +298,8 @@ data class ShotVariant(val dark: Boolean, val fontScale: Float = 1f) {
 
 /**
  * The app as a screenshot shows it: the container, the theme, and the device density with the variant's font scale. Press
- * ripples are off (`LocalRippleConfiguration` is null) so no ripple tail is captured; the app's own code is unchanged.
+ * ripples are off (`LocalRippleConfiguration` is null) so no ripple tail is captured, and the text cursor is steady; the
+ * app's own code is unchanged.
  *
  * @param container the app's object graph, over the debug demo data.
  * @param route the route to show first.
@@ -313,7 +315,8 @@ fun ShotContent(container: AppContainer, route: String, dark: Boolean, fontScale
         WhistlTheme(darkTheme = dark) {
             // Screenshots carry no press ripples: a ripple's exit tail is a timing-dependent 1/255 tint, so a frame
             // would differ from run to run. The app itself keeps its ripples; this is for the captured frames only.
-            CompositionLocalProvider(LocalRippleConfiguration provides null) {
+            // The text cursor does not blink either: waiting for a scene advances the clock by an amount that varies.
+            CompositionLocalProvider(LocalRippleConfiguration provides null, LocalCursorBlinkEnabled provides false) {
                 WhistlApp(startRoute = route, showSplash = false)
             }
         }
@@ -910,6 +913,13 @@ abstract class ScreenHarness {
                     ShotScreen.AgentChatToolsOpen -> ShotScreen.AgentChatTools.expectedText()
                     ShotScreen.AgentChatIndex -> DEMO_SESSION_PROMPTS.last()
                     else -> screen.expectedText()
+                }
+                // The page before the one held in flight shows the same notice while it loads, so wait for its text first.
+                if (screen == ShotScreen.AgentChatLoading) {
+                    composeRule.waitUntilAtLeastOneExists(
+                        hasText(ShotScreen.AgentChatEarlier.expectedText(), substring = true),
+                        timeoutMillis = SHEET_TIMEOUT_MS,
+                    )
                 }
                 composeRule.waitUntilAtLeastOneExists(hasText(ready, substring = true), timeoutMillis = SHEET_TIMEOUT_MS)
                 if (screen == ShotScreen.AgentChatThought) {
