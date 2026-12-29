@@ -140,4 +140,28 @@ class EnglishStatesScreenshotTest : ScreenHarness() {
     fun agentChatMarkdown() {
         checkTwoThemes(ShotScreen.AgentChatMarkdown)
     }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatTools() {
+        checkTwoThemes(ShotScreen.AgentChatTools)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatToolsOpen() {
+        checkTwoThemes(ShotScreen.AgentChatToolsOpen)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatIndex() {
+        checkTwoThemes(ShotScreen.AgentChatIndex)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
+    fun agentChatLoading() {
+        checkTwoThemes(ShotScreen.AgentChatLoading)
+    }
 }

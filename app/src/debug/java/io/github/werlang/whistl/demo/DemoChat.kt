@@ -14,18 +14,28 @@ import io.github.werlang.whistl.core.chat.ChatTranscriptReader
 import io.github.werlang.whistl.core.chat.ChatTranscriptService
 import io.github.werlang.whistl.core.chat.TerminalHarness
 import io.github.werlang.whistl.domain.Terminal
+import kotlinx.coroutines.awaitCancellation
 
 /** A valid `ses_…` id so demo OpenCode model switches keep the session seam happy. */
 private const val DEMO_SESSION_ID: String = "ses_demo"
 
-/** The conversation a demo agent shows, and the state a screenshot can put it in. */
+/**
+ * The conversation a demo agent shows, and the state a screenshot can put it in.
+ *
+ * @property items the window a first read returns.
+ * @property earlier the page before [items].
+ * @property older the pages before [earlier], the nearest first.
+ * @property servedPages how many pages arrive; the next one stays in flight for ever, so a screenshot can hold it.
+ */
 data class DemoConversation(
     val status: ChatReadStatus = ChatReadStatus.Ready,
     val items: List<ChatItem> = demoConversation(),
     val earlier: List<ChatItem> = demoEarlier(),
+    val older: List<List<ChatItem>> = emptyList(),
+    val servedPages: Int = Int.MAX_VALUE,
 ) {
-    /** Whether the demo has a page before [items] that was not loaded yet. */
-    val hasEarlier: Boolean get() = earlier.isNotEmpty()
+    /** The pages before [items], the nearest first. */
+    val pages: List<List<ChatItem>> get() = (listOf(earlier) + older).filter { it.isNotEmpty() }
 }
 
 /**
@@ -63,49 +73,50 @@ class DemoChatTranscriptService : ChatTranscriptService {
         val DEMO_CLAUDE_PROGRAMS: Set<String> = setOf("claude", "claude-code")
     }
 
-    /** A reader that returns the seeded conversation, optionally with one earlier page. */
-    private class DemoReader(private var conversation: DemoConversation) : ChatTranscriptReader {
-        private var earlierLoaded = false
+    /** A reader that returns the seeded conversation and its earlier pages, one per call. */
+    private class DemoReader(private val conversation: DemoConversation) : ChatTranscriptReader {
+        private val pages = conversation.pages
+        private var loaded = 0
+
+        /** The loaded window, oldest first. */
+        private val window: List<ChatItem>
+            get() = pages.take(loaded).asReversed().flatten() + conversation.items
 
         override val hasEarlier: Boolean
-            get() = !earlierLoaded && conversation.hasEarlier
+            get() = loaded < pages.size
 
         override suspend fun refresh(): ChatRead = ChatRead(
             status = conversation.status,
-            items = conversation.items,
+            items = window,
             hasEarlier = hasEarlier,
             sessionId = DEMO_SESSION_ID,
         )
 
         override suspend fun earlier(): ChatRead {
-            if (earlierLoaded || conversation.earlier.isEmpty()) return refresh()
-            earlierLoaded = true
-            val combined = conversation.earlier + conversation.items
-            conversation = conversation.copy(items = combined, earlier = emptyList())
-            return ChatRead(
-                status = ChatReadStatus.Ready,
-                items = combined,
-                hasEarlier = false,
-                sessionId = DEMO_SESSION_ID,
-            )
+            if (!hasEarlier) return refresh()
+            if (loaded >= conversation.servedPages) awaitCancellation()
+            loaded++
+            return refresh().copy(status = ChatReadStatus.Ready)
         }
 
         /** The demo's window always reaches its newest message. */
         override suspend fun later(): ChatRead = refresh()
 
         override suspend fun seek(promptId: Long): ChatRead {
-            if (conversation.items.none { it.id == promptId }) earlier()
+            while (hasEarlier && window.none { it.id == promptId }) loaded++
             val read = refresh()
             return if (read.items.any { it.id == promptId }) read else read.copy(status = ChatReadStatus.ReadError)
         }
 
         override suspend fun indexPrompts(): ChatPromptIndex = ChatPromptIndex(
-            prompts = (conversation.earlier + conversation.items).filterIsInstance<ChatItem.User>().map { ChatPrompt(it.id, it.text) },
+            prompts = (pages.asReversed().flatten() + conversation.items)
+                .filterIsInstance<ChatItem.User>()
+                .map { ChatPrompt(it.id, it.text) },
             complete = true,
         )
 
         override suspend fun latest(): ChatRead {
-            earlierLoaded = false
+            loaded = 0
             return refresh()
         }
     }
@@ -136,3 +147,60 @@ fun demoEarlier(): List<ChatItem> = listOf(
     ChatItem.User(6, "Start by reading the parser module."),
     ChatItem.Assistant(7, "I will read `src/parser.rs` and its tests, then run the failing case."),
 )
+
+/**
+ * Two runs of tool calls and thoughts: a finished one with a failure, and one whose last command still runs. The first
+ * item of the finished run has the id [DEMO_TOOL_RUN_ID].
+ */
+fun demoToolRuns(): List<ChatItem> = listOf(
+    ChatItem.User(0, "Make the lexer accept an empty line."),
+    ChatItem.Thought(DEMO_TOOL_RUN_ID, "The lexer and its tests come first."),
+    demoTool(2, "Read", "src/lexer.rs"),
+    demoTool(3, "Read", "tests/lexer.rs"),
+    demoTool(4, "Bash", "cargo test lexer", ChatToolStatus.Failed),
+    ChatItem.Thought(5, "The empty line returns before the EOF token."),
+    demoTool(6, "Edit", "src/lexer.rs"),
+    ChatItem.Assistant(7, "The empty line now yields the EOF token. I will run the whole suite."),
+    ChatItem.Thought(8, "The parser depends on the lexer, so both must pass."),
+    demoTool(9, "Bash", "cargo build"),
+    demoTool(10, "Bash", "cargo test --workspace", ChatToolStatus.Running),
+)
+
+/** The first item of the finished run of [demoToolRuns]. */
+const val DEMO_TOOL_RUN_ID: Long = 1
+
+private fun demoTool(id: Long, name: String, title: String, status: ChatToolStatus = ChatToolStatus.Done): ChatItem.Tool =
+    ChatItem.Tool(id = id, toolId = "tool-$id", name = name, title = title, output = "", status = status)
+
+/** The prompts of [demoLongSession], oldest first. */
+val DEMO_SESSION_PROMPTS: List<String> = listOf(
+    "Start by reading the parser module.",
+    "List the grammar rules without a test.",
+    "Add a test for each of them.",
+    "Which rules allocate a new string?",
+    "Make the tokenizer borrow its input.",
+    "Measure the parser again.",
+    "Write the release notes.",
+)
+
+/**
+ * A session too long for its window: the last three prompts of [DEMO_SESSION_PROMPTS] are loaded, each followed by enough
+ * replies that the top of the window stays far from the tail, and the first four are in earlier pages.
+ */
+fun demoLongSession(): DemoConversation {
+    val turns = DEMO_SESSION_PROMPTS.mapIndexed { turn, prompt ->
+        val first = turn * 100L
+        listOf(ChatItem.User(first, prompt)) + List(12) { step ->
+            ChatItem.Assistant(
+                first + 1 + step,
+                "Step ${step + 1}: I read the next part of the module, compared it with its tests and wrote down what each " +
+                    "branch returns, so the following change stays small and easy to review.",
+            )
+        }
+    }
+    return DemoConversation(
+        items = turns.takeLast(3).flatten(),
+        earlier = turns[3],
+        older = listOf(turns[2], turns[1], turns[0]),
+    )
+}

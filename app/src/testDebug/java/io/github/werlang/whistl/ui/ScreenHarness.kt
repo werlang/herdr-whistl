@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.waitUntilDoesNotExist
 import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.werlang.whistl.AppContainer
@@ -36,6 +38,10 @@ import io.github.werlang.whistl.demo.FakeCore
 import io.github.werlang.whistl.demo.DemoConversation
 import io.github.werlang.whistl.demo.demoConversation
 import io.github.werlang.whistl.demo.demoEarlier
+import io.github.werlang.whistl.demo.DEMO_SESSION_PROMPTS
+import io.github.werlang.whistl.demo.DEMO_TOOL_RUN_ID
+import io.github.werlang.whistl.demo.demoLongSession
+import io.github.werlang.whistl.demo.demoToolRuns
 import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.domain.AgentStatus
@@ -63,6 +69,10 @@ import io.github.werlang.whistl.ui.space.NEW_AGENT_TAG
 import io.github.werlang.whistl.ui.space.PICKER_SHEET_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_MODE_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_GROUP_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_OUTLINE_LIST_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_OUTLINE_SHEET_TAG
+import io.github.werlang.whistl.ui.agent.AGENT_CHAT_OUTLINE_TAG
 import io.github.werlang.whistl.ui.spaces.CLOSE_SPACE_SHEET_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_CLOSE_TAG
 import io.github.werlang.whistl.ui.spaces.MENU_SPACE_RENAME_TAG
@@ -243,8 +253,20 @@ enum class ShotScreen(val slug: String) {
     /** The chat surface after a failed transcript read, with Retry. */
     AgentChatError("agent-chat-error"),
 
-    /** The chat surface with a backward page still available. */
+    /** The top of the chat after its earlier page loaded by itself: no row or button stands before the first message. */
     AgentChatEarlier("agent-chat-earlier"),
+
+    /** The chat surface with an earlier page in flight: the notice floats over the list. */
+    AgentChatLoading("agent-chat-loading"),
+
+    /** The chat surface with a finished run of tools, one of them failed, and a run still going, both closed. */
+    AgentChatTools("agent-chat-tools"),
+
+    /** The same conversation with the finished run open. */
+    AgentChatToolsOpen("agent-chat-tools-open"),
+
+    /** The list of every prompt, four of them older than the loaded window, with the one being read marked. */
+    AgentChatIndex("agent-chat-index"),
 
     /** The chat surface with a thought expanded. */
     AgentChatThought("agent-chat-thought"),
@@ -333,6 +355,7 @@ fun ShotScreen.route(): String = when (this) {
     -> Routes.SPACES
     ShotScreen.AgentChat, ShotScreen.AgentChatWaiting, ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier,
     ShotScreen.AgentChatThought, ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong, ShotScreen.AgentChatScrolled,
+    ShotScreen.AgentChatLoading, ShotScreen.AgentChatTools, ShotScreen.AgentChatToolsOpen, ShotScreen.AgentChatIndex,
     -> Routes.agent("mac", "t-working")
     ShotScreen.AgentChatUnsupported -> Routes.agent("mac", "t-plain")
     ShotScreen.AgentChatUnsupportedHarness -> Routes.agent("mac", "t-gemini")
@@ -360,6 +383,7 @@ fun ShotScreen.sheetTag(): String? = when (this) {
     ShotScreen.NewAgentPicker -> PICKER_SHEET_TAG
     ShotScreen.AgentMenu, ShotScreen.AgentActions -> AGENT_ACTIONS_SHEET_TAG
     ShotScreen.LicencesSheet -> LICENSES_SHEET_TAG
+    ShotScreen.AgentChatIndex -> AGENT_CHAT_OUTLINE_SHEET_TAG
     ShotScreen.MachineHostKeySheet -> HOST_KEY_SHEET_TAG
     else -> null
 }
@@ -424,6 +448,10 @@ fun ShotScreen.expectedText(): String {
         ShotScreen.AgentChatWaiting -> app.getString(R.string.agent_chat_waiting_transcript)
         ShotScreen.AgentChatError -> app.getString(R.string.agent_chat_read_error)
         ShotScreen.AgentChatEarlier -> "Start by reading the parser module."
+        ShotScreen.AgentChatLoading -> app.getString(R.string.agent_chat_loading_earlier)
+        ShotScreen.AgentChatTools -> "cargo test --workspace"
+        ShotScreen.AgentChatToolsOpen -> "tests/lexer.rs"
+        ShotScreen.AgentChatIndex -> app.getString(R.string.agent_chat_outline_row, 1, DEMO_SESSION_PROMPTS.first())
         ShotScreen.AgentChatThought -> "The failure is in the empty-input branch"
         ShotScreen.AgentChatMarkdown -> "Rollout summary"
         ShotScreen.AgentChatLong -> LONG_CHAT_PROMPT
@@ -503,6 +531,15 @@ private fun ShotScreen.seed(core: FakeCore, container: AppContainer) {
             "t-working",
             DemoConversation(items = demoConversation(), earlier = demoEarlier()),
         )
+        ShotScreen.AgentChatLoading -> core.setChat(
+            "t-working",
+            DemoConversation(older = listOf(listOf(ChatItem.User(8, "List the parser's open issues."))), servedPages = 1),
+        )
+        ShotScreen.AgentChatTools, ShotScreen.AgentChatToolsOpen -> core.setChat(
+            "t-working",
+            DemoConversation(items = demoToolRuns(), earlier = emptyList()),
+        )
+        ShotScreen.AgentChatIndex -> core.setChat("t-working", demoLongSession())
         ShotScreen.AgentChatThought -> core.setChat(
             "t-working",
             DemoConversation(items = demoConversation(), earlier = emptyList()),
@@ -860,15 +897,18 @@ abstract class ScreenHarness {
             ShotScreen.AgentChatError, ShotScreen.AgentChatEarlier, ShotScreen.AgentChatThought,
             ShotScreen.AgentChatMarkdown, ShotScreen.AgentChatLong, ShotScreen.AgentChatScrolled,
             ShotScreen.AgentChatUnsupported, ShotScreen.AgentChatUnsupportedHarness,
+            ShotScreen.AgentChatLoading, ShotScreen.AgentChatTools, ShotScreen.AgentChatToolsOpen, ShotScreen.AgentChatIndex,
             -> {
                 // The header icon is the only surface switch; the screenshots enter Chat through it, as a user does.
                 composeRule.onNodeWithTag(AGENT_MODE_TAG).performClick()
                 composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
-                // The transcript is read off the main thread, which waitForIdle does not wait for. What two
+                // The transcript is read off the main thread, which waitForIdle does not wait for. What some
                 // scenes are named after shows only after the tap or the scroll below.
                 val ready = when (screen) {
                     ShotScreen.AgentChatThought -> app.getString(R.string.agent_chat_thought)
                     ShotScreen.AgentChatScrolled -> "Later request at the tail"
+                    ShotScreen.AgentChatToolsOpen -> ShotScreen.AgentChatTools.expectedText()
+                    ShotScreen.AgentChatIndex -> DEMO_SESSION_PROMPTS.last()
                     else -> screen.expectedText()
                 }
                 composeRule.waitUntilAtLeastOneExists(hasText(ready, substring = true), timeoutMillis = SHEET_TIMEOUT_MS)
@@ -881,6 +921,10 @@ abstract class ScreenHarness {
                 if (screen == ShotScreen.AgentChatScrolled) {
                     composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
                 }
+                if (screen == ShotScreen.AgentChatToolsOpen) {
+                    composeRule.onNodeWithTag(AGENT_CHAT_GROUP_TAG + DEMO_TOOL_RUN_ID).performClick()
+                }
+                if (screen == ShotScreen.AgentChatIndex) openPromptIndex()
             }
             else -> Unit
         }
@@ -888,6 +932,28 @@ abstract class ScreenHarness {
             composeRule.waitUntilAtLeastOneExists(hasTestTag(tag), timeoutMillis = SHEET_TIMEOUT_MS)
         }
         composeRule.waitForIdle()
+    }
+
+    /**
+     * Opens the list of prompts while an older loaded prompt is being read. Picking it in the list first gets there without
+     * a scroll, which would load the earlier pages this scene keeps out of the window.
+     */
+    private fun openPromptIndex() {
+        // The button names a number of prompts only when the window holds the whole session.
+        val all = RuntimeEnvironment.getApplication().getString(R.string.agent_chat_outline_all)
+        val button = composeRule.onNode(hasTestTag(AGENT_CHAT_OUTLINE_TAG) and hasContentDescription(all))
+        val prompt = DEMO_SESSION_PROMPTS[DEMO_SESSION_PROMPTS.lastIndex - 1]
+        button.performClick()
+        composeRule.waitUntilAtLeastOneExists(hasTestTag(AGENT_CHAT_OUTLINE_SHEET_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
+        composeRule.onNode(hasText(prompt, substring = true) and hasAnyAncestor(hasTestTag(AGENT_CHAT_OUTLINE_LIST_TAG))).performClick()
+        composeRule.waitUntilDoesNotExist(hasTestTag(AGENT_CHAT_OUTLINE_SHEET_TAG), timeoutMillis = SHEET_TIMEOUT_MS)
+        button.performClick()
+        composeRule.waitUntilAtLeastOneExists(
+            hasText(ShotScreen.AgentChatIndex.expectedText(), substring = true),
+            timeoutMillis = SHEET_TIMEOUT_MS,
+        )
+        composeRule.onNode(hasText(prompt, substring = true) and hasAnyAncestor(hasTestTag(AGENT_CHAT_OUTLINE_LIST_TAG)))
+            .assertIsSelected()
     }
 
     /** Opens the New space sheet from the Spaces add button. */
