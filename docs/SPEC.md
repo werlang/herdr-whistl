@@ -288,14 +288,29 @@ and the label **New agent**.
    always switch, so the reason is reachable. The transcript is
    read-only: nothing is written, installed or left behind on the machine.
    On opening an agent, and after Jump to latest, the initial window starts at the most recent user prompt inside the
-   bounded tail, so Chat opens on the current turn instead of every entry the tail happened to contain; when earlier
-   turns exist, they are one `earlier()` page away and `hasEarlier` is true. That trim applies only to a fresh tail (the
+   bounded tail, so Chat opens on the current turn instead of every entry the tail happened to contain; earlier turns
+   then load by themselves as described below. That trim applies only to a fresh tail (the
    first read, a session change, a truncation or Jump to latest), never to a live append or a backward page, so reading
    history is not cut again. A tail with no user prompt (assistant-only or notice-only) is shown unchanged rather than
-   blanked; an empty tail simply stays empty.
-   A backward page keeps the first visible message in place, and the view follows new messages only while it is at
-   the bottom; when the last message grows, the bottom stays visible. A successful backward page puts the window in
-   a paged mode that keeps its pages (up to 3 MiB and 600 items, then appends pause). The
+   blanked; a tail that shows nothing at all, because one huge line or hidden entries filled it, is completed backwards
+   in the same refresh, and an empty transcript simply stays empty.
+   **History loads by itself.** When less than 1.5 viewports remain above what is visible, one earlier page is read, one
+   at a time, and each published page looks again, so short pages chain until the top is far. A drag, fling or
+   accessibility scroll allows at most 8 pages in a row in each direction; with no scroll at all, only 3 earlier pages
+   load, to fill the screen when a conversation opens. Nothing loads by itself after a failure, during a jump to a
+   prompt or under a session notice, nor unless the state is ready or finished. The page in flight ("Loading…") and
+   its Retry after a failure float over the top of the list: they take no row and move nothing, and Retry both clears
+   the failure and loads. The row being read keeps its exact place whatever the page's length, even when the page
+   extends the tool group it belongs to; if that row's height changed, the next surviving row is held instead.
+   While the tail is followed, pages that fill a short conversation neither move it nor stop following.
+   A window holds 200 items or 1 MiB until it is paged, then 600 items or 3 MiB. Which edge gives way depends on what
+   the user is reading: at the tail the oldest entries are dropped and the window stays live; above it the newest are
+   dropped by a page, or new ones are not appended by a poll, and the window is **detached**, showing history only. A
+   detached window grows forward the same way: near its end, after a scroll of the user, newer pages load ("Loading
+   newer messages…" or Retry over the bottom of the list) and the oldest entries give way. The end of a detached window
+   is not the tail, so following stays off there; once a page reaches the end of the transcript the window is live
+   again, and following resumes if the list rests at its very end. The view follows new messages only while it is at
+   the bottom; when the last message grows, the bottom stays visible. The
    status banner is fixed above the list, so a failure and its Retry stay visible at any scroll position. Above that
    banner, outside the list, a compact strip pins the most recent user prompt at or above the top of the viewport
    (showing the last user prompt while at the tail, and falling back to the first user prompt when scrolled above it)
@@ -328,34 +343,56 @@ and the label **New agent**.
    and a late result is discarded when the mode or target changes; a dynamic-title change during the read discards the
    result only for OpenCode (where the title identifies the session, so the old title's session is never published as
    the new conversation), never for Claude Code, Codex or Antigravity. When an in-flight read is discarded, the loop
-   preserves any wake that arrived meanwhile and retries promptly (~250 ms) instead of sleeping a full 3 s interval. OpenCode Earlier and Jump also wait for the reader
-   to bind the current signature before starting. Stopping Chat or replacing a reader clears the earlier-page loading
-   state; an old completion cannot clear a newer request. A turn change alone does not discard a read. A failed
+   preserves any wake that arrived meanwhile and retries promptly (~250 ms) instead of sleeping a full 3 s interval.
+   Pages in both directions, a jump to a prompt and Jump to latest run one at a time with the polls, each published
+   before the next starts, and have 20 seconds instead of 8 (Jump to latest keeps 8); the prompt scan runs beside them
+   because it does not touch the window. For OpenCode none of them starts until the reader is bound to the current
+   signature. Decoding, mapping and grouping run off the main thread. Stopping Chat or replacing a reader cancels the
+   pages asked for and clears their loading state; an old completion cannot clear a newer request. A page of a finished
+   agent's history leaves it finished. A turn change alone does not discard a read. A failed
    read backs off to 6,
    12 and 24 seconds and then every 30 seconds, and a successful read, Retry, or finishing a turn (`Working` → `Done`/`Idle`) resets it to 3 seconds. The states are
    distinct: unsupported harness, waiting for metadata, waiting for the transcript, waiting for a safe database read,
    offline, connecting, read error (with Retry), a machine without `base64` (its own message, no Retry), an OpenCode
    host without `python3` (Unsupported with its own reason, no Retry), and finished; a session change shows a transient
-   notice, and earlier pagination has its own loading and retry states. The session and its file or store are resolved
-   and read by the fixed `machine.exec` command described in §5.
+   notice, and each paging direction, the jump to a prompt and the prompt scan have their own loading and retry states.
+   The session and its file or store are resolved and read by the fixed `machine.exec` command described in §5.
    The Chat follows the agent-chat mod of the Herdr desktop (its 11 Dec 2026 changes) in how it words tools, sums a
    turn's changes, lists prompts and reveals replies. Each tool call has an **action** — read, list, edit, command,
    code search, web search, agent, plan or other — decided from its name with the mod's tables (`ls` lists, `task`
    starts an agent, `todowrite` writes the plan, `write_to_file` edits, `glob` searches code, `read_url_content`
    searches the web) and, for a name the tables do not know, from its title (`Listed…`, `Searched code…`). Its row says
    what it did in its tense: "Ran 1 command" once it ended, "Running 1 command" while it runs, "Changed 2 files" for
-   an edit that touched two; only a failure adds a word ("failed"). The Chat draws one row per call, not grouped
-   sections, so the mod's group headers ("Worked for 12s", two clauses joined by "and") have no place to go; the
-   per-call wording is their localized equivalent. Under the **last reply of a turn** (prompt to prompt), when the turn
-   edited files, a line says "Edited N files +A −R" with a pencil, then one chip per file (its basename and its own
+   an edit that touched two; only a failure adds a word ("failed"). Two or more **consecutive tool calls and
+   thoughts** share one 48 dp line, closed by default; a single one keeps its own row, and a reply, prompt, question or
+   notice always ends the run and is never folded. The line names at most two actions, joined by "and" and in transcript
+   order, choosing the running ones first, then commands, edits and agents, then reads and searches, and counts the
+   rest: "Ran 3 commands, changed 2 files and 4 more actions". Edits count distinct files. While a call runs, the line
+   is in the present tense for that action and adds the newest running call's subject, with a turning icon. Beside it
+   are how many calls failed and how many there are; a run of thoughts alone says "3 thoughts". A tap shows every member
+   under the line, each with its own row, and another closes it. What was opened stays open when a page or a new call
+   extends the group or its row scrolls away, until the conversation changes; opening one never scrolls its line away.
+   The mod's "Worked for 12s" header has no counterpart. Under the **last reply of a turn** (prompt to prompt), when the
+   turn edited files, a line says "Edited N files +A −R" with a pencil, then one chip per file (its basename and its own
    "+a −r"), the first five, then "+N more". The counts come from the edit tools' own inputs, the mod's `change-stats.js`: an
    old/new pair (or the chunks of a multi-edit) is a multiset difference of lines, a unified diff or an `apply_patch`
    envelope counts its `+`/`-` lines, and a whole-file write counts every line as added because what it replaced is not
    recorded; a failed edit counts nothing and its file is left out; a file an
    edit named without its text gets a chip with no numbers, never "+0 −0"; "+" uses the theme's success colour and
-   "−" its error colour. With two or more prompts loaded, a **prompt list** button sits beside the pinned strip; it
-   lists every loaded prompt, newest first, numbered from the first loaded one, on one line of at most 160 characters,
-   the prompt the strip names marked as current; picking one jumps to it exactly as tapping the strip does. When a
+   "−" its error colour. A **prompt list** button sits beside the pinned strip when the session has two
+   or more known prompts, or when the window does not hold all of it. It opens a sheet with **every prompt of the
+   session**, loaded or not, newest first, each on one line of at most 160 characters, with the count, a search field
+   that matches the prompt's text without regard to case, and the prompt the strip names marked and in view. While the
+   sheet is open the session is scanned from its start, block by block, and the list fills in ("Finding every prompt…");
+   closing it stops the scan and keeps what was found, and a later opening goes on from there. A finished scan is not
+   repeated by polls while the session is the same; prompts typed after it come from the window. A failed scan says so
+   with Retry, and the next successful poll tries again as well. Prompts are numbered from the first one of the session;
+   one that is loaded but not reached by the scan has no number until its position is certain. Picking a loaded prompt
+   jumps to it exactly as tapping the strip does. Picking any other opens the window at that prompt with one read,
+   without loading what lies between: its row shows the progress and Cancel, the sheet closes when it arrives, and the
+   window is detached unless it reaches the end. If the sheet is closed meanwhile, the same notice floats over the list.
+   A newer pick replaces the one in flight; a failure offers Retry and Dismiss, and neither a failure nor Cancel changes
+   the window. After either jump no page loads until the user scrolls. When a
    **new reply** arrives on the live tail, it types out: the read that brings it draws its first step at once and each
    later step lands 60 ms after the previous one, showing 1/20 of what is still hidden, at least
    6 and at most 120 characters, a cut finishing its word when the word ends within 24 characters, never splitting an
@@ -611,35 +648,62 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   (`sessionId`, `cwd`) and `~/.claude/projects/<dir>/<sessionId>.jsonl`, where `<dir>` is the cwd with every ASCII
   non-alphanumeric replaced by `-`. One fixed POSIX `sh` script, passed from the app's assets as the body of
   `sh -c`, does all the work:
-  `sh -c <asset> whistl-chat <pid> <relPath> <offset> <maxBytes> <scanSid> [<endOffset>]`. Every value is a
+  `sh -c <asset> whistl-chat <pid> <relPath> <offset> <maxBytes> <scanSid> [<endOffset>]`, or
+  `… <offset> <maxBytes> <scanSid> <blockBytes> index` for the prompt index below. Every value is a
   positional argument, never interpolated. Its stdout is ASCII sections: `@whistl-chat 1`; `@meta` (the session
   metadata, at most 64 KiB, base64) or `@nometa`; `@file missing`, `@file direct` or `@file found <dir>`; `@size <n>`
   and `@start <n>` when a file was used; `@data` (followed by its base64 bytes when the window is non-empty);
-  `@end`; or `@error nobase64` / `@error nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc` and
-  `base64`, and the transcript bytes are capped at 256 KiB per read. The app validates the session id and project
-  directory, tries the direct path whenever the metadata names a cwd, and scans `~/.claude/projects/*` only while
-  the direct path is not confirmed and a previous miss is older than 10 s. A refresh drains incremental deltas across
-  at most four `machine.exec` calls (up to ~1 MiB per refresh while not detached; one in the steady state, or two for
-  a metadata probe / session change / truncation plus its tail).
+  `@end`; or `@error nobase64` / `@error nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc`,
+  `base64` and, for the index, `dd` and `awk`, and the transcript bytes are capped at 256 KiB per read. The app
+  validates the session id and project directory, tries the direct path whenever the metadata names a cwd, and scans
+  `~/.claude/projects/*` only while the direct path is not confirmed and a previous miss is older than 10 s. A refresh
+  drains incremental deltas across at most four `machine.exec` calls (up to ~1 MiB per refresh while not detached; one
+  in the steady state, or two for a metadata probe / session change / truncation plus its tail).
   A result the core flags `truncated`, or one that timed out, is a read error, and the items already loaded stay in the
   feed. Nothing is written on the machine: no `hc get` subprocess, remote temporary file, daemon or extra polling is
   used. The reader keeps a partial line, resets on a new session id or a smaller
-  file, skips a line larger than one read, keeps about 200 normalized items and at most 1 MiB of loaded lines, and
-  derives every item id from its line's byte offset and the item's index inside the line, so a prepended page never
-  changes an id already on screen. A backward page is bounded at 256 KiB and may grow the loaded history to 3 MiB
-  and 600 items; beyond that the newest lines are dropped and appends pause (detached) until the user jumps to the
-  latest.
+  file, and derives every item id from its line's byte offset and the item's index inside the line, so a prepended page
+  never changes an id already on screen.
+- **Paging and seeking (Claude Code, Codex, Antigravity).** The three JSONL readers share one window: a contiguous byte
+  range of complete lines, from the oldest byte read to the cursor of the next forward read. A tail keeps 200 items or
+  1 MiB; once paged, 600 items or 3 MiB. The caller says before each read whether the user is at the tail: if so the
+  oldest lines go and the window stays live, otherwise the newest go (the cursor goes back with them, so no gap is
+  left) or appends pause, and the window is detached. `earlier` reads the 256 KiB that end at the oldest byte read, so a
+  page always advances, even one with nothing visible in it, except that a window already at its caps while the user is
+  at the tail takes no more; `later` reads 256 KiB from the cursor of a detached window
+  and makes it live when it reaches the end of the file. Both repeat until something new is visible, at most four
+  commands a request, and keep the pages read before a failure. `seek` takes a prompt's id, reads one page at the line
+  offset it encodes, and replaces the window only when that line still maps to that prompt. A page that no longer joins
+  the window, or a file that shrank, reads the tail again instead of joining two places.
+  A line larger than one read is not skipped: it is shown clipped, from its first 56 KiB and last 8 KiB. When both ends
+  fall inside string values they are joined, which keeps the fields written after one huge value; otherwise the start
+  alone is kept, cut after its last complete value or character and closed as valid JSON. Going back, the pages inside
+  such a line are remembered until its start appears; going forward, the cursor passes it when its newline arrives.
+- **Prompt index.** Each of the four assets has an `index` mode that returns only prompts, from the start of the
+  session. The three `sh` scripts scan a block of 32 MiB per call from a line start with `dd` and `awk`, and a line that
+  crosses the end of the block is read to its newline. They answer like a read, with the same identity checks, but
+  `@data` (base64) holds one `<line offset> <line start>` row per candidate and a last row `@next <offset> <0|1>`: where
+  the next call starts and whether the file goes on. The scan stops before an unfinished last line and before anything
+  written after the file's size was taken. The rows stay under 176 KiB (under 256 KiB in base64); when they are full,
+  `@next` names the first line that did not fit. The script checks the fields that separate a prompt from a tool result,
+  a sidechain or a harness entry on the whole line, then sends at most its first 2 KiB, with inline image data removed
+  (Codex and Antigravity also drop hidden context blocks); the app closes that JSON and maps it with the window's own
+  mapper, so an indexed prompt has the id it has in the window. OpenCode's mode returns up to 200 prompts per call with
+  at most 2,048 characters of text and continues by `seq`. A completed index scans only what was added when it is asked
+  again, and a shorter transcript or another session starts it over.
 - **Codex transcript (`machine.exec`, read-only).** Codex keeps one JSONL rollout per thread under
   `${CODEX_HOME:-$HOME/.codex}/sessions/YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl`. One fixed POSIX `sh` asset,
-  `chat/codex-transcript.sh`, has two modes and every value is a positional argument:
+  `chat/codex-transcript.sh`, has three modes and every value is a positional argument:
   `sh -c <asset> whistl-codex locate <cwd> <created_ms> <resume_id> <pid> <max_candidates> <meta_max>` returns up to
   16 rollout files (`@candidate`, `@open`, `@mtime` in epoch milliseconds, `@size`, `@meta` + base64 first line) plus
   `@more 1` when the candidate cap or the separate 256-path metadata scan budget can hide a plausible rollout;
   `sh -c <asset> whistl-codex read <relPath> <offset> <maxBytes> <endOffset> <metaMax>` returns `@file`, `@size`,
   `@start`, the first line on every read that touches the file (`@session` + base64), `@data` + base64 and `@end`,
-  capped at 256 KiB. Paths are relative to the sessions directory and validated as `YYYY/MM/DD/rollout-*.jsonl`. The
-  command writes nothing and needs only POSIX `sh` builtins plus `find`, `sort`, `head`, `tail`, `wc`, `grep`, `sed`,
-  `date`, `base64` and, on Linux, `readlink`; it does not use Python or `jq`. Locate collapses JSON whitespace before
+  capped at 256 KiB; `sh -c <asset> whistl-codex index <relPath> <offset> <maxBytes> <blockBytes> <metaMax>` answers the
+  same way with the prompt index above in `@data`. Paths are relative to the sessions directory and validated as
+  `YYYY/MM/DD/rollout-*.jsonl`. The command writes nothing and needs only POSIX `sh` builtins plus `find`, `sort`,
+  `head`, `tail`, `wc`, `grep`, `sed`, `date`, `base64`, `dd` and `awk` (index only) and, on Linux, `readlink`; it does
+  not use Python or `jq`. Locate collapses JSON whitespace before
   matching the JSON-escaped cwd, so compact and spaced `session_meta` lines are found alike, and skips rollouts whose
   first line carries `parent_thread_id` or an object `source` so spawned agents cannot fill the window and hide the
   parent. It skips non-interactive `codex exec` rollouts (`source` the string `"exec"`) the same way, so such runs never
@@ -667,9 +731,8 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   conversation; a changed first line with a new id is adopted only after that confirmation and the loaded window is
   discarded instead of merging two conversations. A missing file, a truncation or a first line that no longer
   confirms the terminal resets the session identity and loaded window. The steady state is one `machine.exec` per
-  poll, with the same 3 s polling, 200-item/1 MiB window, 256 KiB backward page,
-  600-item/3 MiB paged cap, stable byte-offset ids and partial-line drop as the Claude reader. The mapper reads
-  `event_msg.item_completed` (`UserMessage`, `AgentMessage`, `Reasoning`, `CommandExecution`, `FileChange`,
+  poll, with the same 3 s polling, byte-offset ids, partial-line rule, window and paging as the Claude reader. The
+  mapper reads `event_msg.item_completed` (`UserMessage`, `AgentMessage`, `Reasoning`, `CommandExecution`, `FileChange`,
   `McpToolCall`, `ImageView`, `CollabAgentToolCall`, `SubAgentActivity`) and the compaction/interruption/warning/error
   notices; the mirrored `response_item.message` and `reasoning` entries are never shown twice. `response_item` calls
   named `exec`/`exec_command` are the mirror of `CommandExecution` and are skipped; other `function_call`/
@@ -685,13 +748,14 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   `sh -c 'command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"' <label> <body> <db> …`. The spawned
   program is therefore `sh`, which exists even when the interpreter does not, so a missing `python3` is a real exit 127
   instead of hc's `spawn_failed` error before any `ExecResult` exists. Every value after the body is a separate positional
-  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> <untitled> <strictTitle>` or
-  `<db> earlier <sessionId> <beforeSeq> <limit>`. The script expands a leading `~` with the remote `HOME`, opens an
-  escaped `file:…?mode=ro` URI, sets `query_only` and `temp_store=MEMORY` (a read must not leave a temporary b-tree on
-  disk), and uses fixed statements with `?` bindings for the title, cwd, session id, cutoff, cursor and limit; a title
-  carrying quotes, `%`, `_` or SQL text is data, never SQL. It needs only the Python standard library plus its built-in
-  `sqlite3`; there is no `sqlite3` CLI, extra driver, export, temporary file or daemon, and nothing is written on the
-  machine.
+  argument: `<db> poll <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> <untitled>
+  <strictTitle>`, `<db> earlier <sessionId> <beforeSeq> <limit>`, `<db> from <sessionId> <firstSeq> <limit>` (rows from
+  `firstSeq` on, oldest first) or `<db> index <sessionId> <afterSeq> <limit>` (prompts only). The script expands a
+  leading `~` with the remote `HOME`, opens an escaped `file:…?mode=ro` URI, sets `query_only` and `temp_store=MEMORY`
+  (a read must not leave a temporary b-tree on disk), and uses fixed statements with `?` bindings for the title, cwd,
+  session id, cutoff, cursor and limit; a title carrying quotes, `%`, `_` or SQL text is data, never SQL. It needs only
+  the Python standard library plus its built-in `sqlite3`; there is no `sqlite3` CLI, extra driver, export, temporary
+  file or daemon, and nothing is written on the machine.
 
   The resolved session is the known session id unless one unique title match proves a switch. The `OpenCode` home/untitled
   placeholder is shared by home and every untitled session, so neither a NULL-title row nor a cached id identifies the
@@ -728,11 +792,14 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
 
   Backward pages advance from the lowest `seq` actually read, not from the first visible item: a page made entirely of
   corrupt rows still moves to the older valid messages instead of repeating itself, and `has_earlier` is the script's
-  answer about rows below that cursor. The steady state is one `machine.exec` per poll, with the same 3 s polling,
-  200-item/1 MiB window, 256 KiB backward page, 600-item/3 MiB paged cap and appends-pause rule as the Claude reader.
-  A SQLite database in WAL mode whose `-wal`/`-shm` sidecars are absent is not opened: `mode=ro` would create them, so
-  the command reports a recoverable waiting state and the 3 s poll retries after the writer recreates them. If the
-  writer closed and the sidecars stay absent, the state keeps waiting rather than creating them. The check is
+  answer about rows below that cursor. `later` and `seek` use the `from` mode: the rows after the newest `seq` read, or
+  the page that starts at the prompt's `seq`, which must still map to that prompt; `more` says whether the window stays
+  detached. The poll's continuation key does not move while detached, so the first poll after the window is live again
+  replays what changed meanwhile, and a changed row older than the window is left to a backward page. The steady state
+  is one `machine.exec` per poll, with the same 3 s polling, caps, trimming rule and four-command limit as the JSONL
+  readers. A SQLite database in WAL mode whose `-wal`/`-shm` sidecars are absent is not opened: `mode=ro` would create
+  them, so the command reports a recoverable waiting state and the 3 s poll retries after the writer recreates them. If
+  the writer closed and the sidecars stay absent, the state keeps waiting rather than creating them. The check is
   immediately before the open and is not atomic with a writer closing in that instant; if that race
   happens SQLite may still create the missing sidecars, which is the documented limitation of read-only WAL access
   (https://sqlite.org/wal.html#read_only_databases). `immutable=1` is deliberately not used because the database is live
@@ -743,10 +810,12 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   remains a Retryable read error. A timeout or cancellation is never turned into an empty conversation.
 - **Antigravity transcript (`machine.exec`, read-only).** Antigravity keeps one JSONL conversation per UUID under
   `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/`, as `transcript_full.jsonl` when the CLI wrote it,
-  otherwise `transcript.jsonl`. One fixed POSIX `sh` asset, `chat/antigravity-transcript.sh`, has two modes and every
+  otherwise `transcript.jsonl`. One fixed POSIX `sh` asset, `chat/antigravity-transcript.sh`, has three modes and every
   value is a positional argument:
   `sh -c <asset> whistl-antigravity locate <cwd> <created_ms> <session_hint> <pid> <max_candidates> <current_path>
-  <hint_priority>` and `sh -c <asset> whistl-antigravity read <relPath> <offset> <maxBytes> <endOffset>`. The cwd may
+  <hint_priority>`, `sh -c <asset> whistl-antigravity read <relPath> <offset> <maxBytes> <endOffset>` and
+  `sh -c <asset> whistl-antigravity index <relPath> <offset> <maxBytes> <blockBytes>`, which answers like `read` with
+  the prompt index above in `@data`. The cwd may
   be empty when the core omits it. `hint_priority` is `1` for a strong resume hint and `0` for a caller that knows only
   a weak initial-argv reading. Every resume flag is process-start information, because the kernel argv normally does not
   change after `/resume` in the TUI; the reader sends `1`, so a valid hint whose transcript is not written yet waits for
@@ -778,18 +847,18 @@ backs Compose previews, screenshot tests and a debug-only "demo mode".
   it appears, and a changed path or UUID discards the loaded window instead of merging two conversations.
 
   Every read carries the device and inode; a replaced file (even at the same size) or a shrink is read again from its
-  tail. A trailing partial line does not advance the cursor, a line larger than one read is skipped forward, and item ids
+  tail. A trailing partial line does not advance the cursor, and item ids
   are `line byte offset * 4096 + part index`, so a backward page keeps every id on screen. The steady state is one
-  `machine.exec` per poll, with the same 3 s polling, 200-item/1 MiB tail window, 256 KiB backward page,
-  600-item/3 MiB paged cap and appends-pause rule as the Claude reader. The mapper reads `USER_INPUT` (harness XML
-  removed and `/model`/`/effort` echoes filtered), `PLANNER_RESPONSE`/`EXECUTOR_RESPONSE`/`MODEL_RESPONSE` (thinking,
+  `machine.exec` per poll, with the same 3 s polling, window and paging as the Claude reader. The mapper reads
+  `USER_INPUT` (harness XML removed and `/model`/`/effort` echoes filtered),
+  `PLANNER_RESPONSE`/`EXECUTOR_RESPONSE`/`MODEL_RESPONSE` (thinking,
   tool calls and assistant text), `GENERIC` results, `ERROR_MESSAGE`, `WARNING_MESSAGE`/`SYSTEM_WARNING` and the
   `CHECKPOINT` compaction; `SYSTEM_MESSAGE` injected context is skipped. Installed transcripts carry no call ids: one
   `GENERIC` result follows each announced call in call order, and that order is the only id-less pairing the format
   proves. A result carrying a `tool_call_id` is paired only with the call of exactly that id; an unknown id is never
   paired with another call. A corrupt line is skipped and never fails the read. The command writes nothing, needs only
-  POSIX `sh` builtins plus `head`, `tail`, `wc`, `stat`, `base64`, `sleep` and, on Linux, `readlink`; `python3` is
-  optional and used only for the read-only metadata fallback.
+  POSIX `sh` builtins plus `head`, `tail`, `wc`, `stat`, `base64`, `sleep`, `dd` and `awk` (index only) and, on
+  Linux, `readlink`; `python3` is optional and used only for the read-only metadata fallback.
 
 - **The chat harness matrix (current control).** Only the four adapters above are read, and only they enter a reader
   poll. The Claude Code adapter recognises `claude-code`/`claude`, Codex recognises `codex`, OpenCode recognises

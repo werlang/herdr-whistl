@@ -94,29 +94,42 @@ miss is older than 10 s.
 The script prints ASCII sections: `@whistl-chat 1`; `@meta` (the metadata, at most 64 KiB) or `@nometa`; `@file
 missing|direct|found <dir>`; `@size` and `@start` when a file was used; `@data` (with its base64 bytes when the
 window is non-empty); `@end`; or
-`@error nobase64|nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc` and `base64`. The transcript
-bytes are capped at 256 KiB per read, and a refresh runs at most two `machine.exec` calls (a metadata probe plus the
-tail on a first round, a session change or a truncation; one in the steady state). The metadata and the raw transcript
+`@error nobase64|nohome`. It needs only POSIX `sh` builtins plus `head`, `tail`, `wc`, `base64` and, for the prompt
+index, `dd` and `awk`. The transcript
+bytes are capped at 256 KiB per read, and a refresh runs at most four `machine.exec` calls (a metadata probe,
+the tail and its deltas; one in the steady state). The metadata and the raw transcript
 bytes travel as base64, so a multi-byte character split by the byte cap is completed by the next window. A result the
 core flags `truncated`, or one that timed out, is a read error, and the items already loaded stay in the feed.
 
-The reader carries a partial line, notices a smaller file or a new session id, skips a line larger than one read
-(256 KiB), starts from a 256 KiB tail, pages backwards 256 KiB at a time, and keeps about 200 normalized items inside
-a 1 MiB byte window. A successful backward page puts the window in a paged state: later appends are trimmed against
-3 MiB and 600 items, and when those caps are exceeded the reader detaches instead of dropping the history being read,
-so the user's pages stay until `latest()`. While detached, a refresh asks for one byte at the cursor: enough for the
-size and session checks, not the 256 KiB it would discard. A page that lies wholly inside one line larger than a read
-(or contains no complete line older than the window start) moves the window start to the page's first line, or to the
-page offset when it has none, so the next tap makes progress instead of repeating the same command. Item ids derive
-from the absolute byte offset of their line and its index inside that line, so a prepended page keeps the ids already
-on screen. It never rescans the file from the start, writes nothing on the machine, and starts no daemon. The UI
+The reader carries a partial line, notices a smaller file or a new session id, and starts from a 256 KiB tail. The
+window itself is `core/chat/TranscriptWindow.kt`, shared with Codex and Antigravity: one contiguous byte range of
+complete lines. `windowStart` moves only when bytes enter or leave the old edge, so a poll cannot undo a page's
+progress, and dropping lines at the newest edge moves the cursor back with them.
+`ChatTranscriptReader.updateReading(atTail)` picks the edge that gives way over the caps (200 items/1 MiB live, 600
+items/3 MiB once paged). `TranscriptPager` runs `earlier`, `later` and `seek` over it, up to four reads until something
+new is visible. A line larger than a read is clipped by `TruncatedJson.kt` (first 56 KiB, last 8 KiB) at its real
+offset, never skipped. While detached, a refresh asks for one byte at the cursor: enough for the size and session
+checks, not the 256 KiB it would discard. Item ids derive from the absolute byte offset of their line and its index
+inside that line, so a prepended page keeps the ids already on screen. Only the prompt index reads the file from its
+start, in 32 MiB blocks scanned on the machine (`ChatPromptIndexer`, the scripts' `index` mode), and only while the
+prompt list is open. It writes nothing on the machine, and starts no daemon. The UI
 renders assistant replies and expanded thoughts with the pure-Kotlin O(n) GFM markdown parser in `ui/agent/ChatMarkdown.kt`
 and the Compose renderer in `ui/agent/ChatMarkdownView.kt` (headings, paragraphs with soft/hard breaks, bold, italic,
 strikethrough, inline code, links with nested spans, autolinks, escapes, HTML entities, GFM pipe tables via a custom
 two-pass `Layout`, blockquotes, horizontal rules, nested/multi-block/task lists, fenced code blocks with ` ``` `/`~~~`,
 and image attachment cards); user turns, tool output and notices remain plain text without markdown interpretation.
 
-`ChatTranscript` precomputes `(index, ChatItem.User)` pairs from `state.items` and derives the pinned prompt via
+The list draws **rows**, not items: `chatBlocks` (`ui/agent/ToolGroups.kt`) groups the window once per read, on the view
+model's `chatWork` dispatcher, and `chatRows` expands the open groups. Every scroll index counts rows, and
+`indexOfItem` finds the row, or the closed group, that shows an item. `ChatPageBudget` (`ui/agent/ChatPaging.kt`) caps
+the automatic pages: 8 per gesture and direction, 3 earlier ones unasked, none after a jump to a prompt. A `LazyColumn`
+follows its first row by key only when the key survives and moved about a hundred rows or fewer, so `chatAnchor`
+computes the position for the other cases and a `SideEffect` requests it before the layout that shows the new rows.
+
+`chatWork` runs one block at a time because the reader is not thread-safe. `chatReads` is a mutex held from each window
+read to its publication; the prompt index stays outside it because it never touches the window.
+
+`ChatTranscript` precomputes `(rowIndex, ChatItem.User)` pairs from the rows and derives the pinned prompt via
 `resolvePinnedUser` inside `derivedStateOf`, reading `listState.firstVisibleItemIndex` (rather than
 `visibleItemsInfo.firstOrNull()`, which can report a preceding item peeking into `contentPadding`) and
 `atBottom = followForced || (!listState.canScrollForward && !pinnedFocus)` so scrolling does not recompose item rows.
@@ -157,17 +170,18 @@ the mod's JavaScript on the same inputs.
   and puts them on the turn's last reply. A failure that arrives with the result is honoured because the summary is
   recomputed from the window on every read, not stored at call time. The summary moves to a newer reply of the same
   turn as it arrives, as the mod's `lastReply` does.
-- **No group cards.** The mod groups consecutive tools into a section with "Ran 3 commands and read 2 files" or
-  "Worked for 12s"/"Working". The Chat draws one `ToolRow` per call, and this round did not add grouping: the localized
-  action label (`agent_chat_action_*_done`/`_live`) goes on each row, and the turn summary is where the counts appear.
-  A row is one call, so only an edit's count varies (the files the call changed) and only it is a plural; every other
-  action is a plain string in the mod's singular form ("Ran 1 command", "Searching code"). Plurals for those would
-  need the number in Portuguese `one` (it also matches 0, and lint's `ImpliedQuantity` is an error) and then, by
-  `StringsParityTest`, in English too, where the mod has none.
-- **Prompt list.** `ui/agent/PromptOutline.kt` is the pure `promptOutline`. The button lives beside the pinned strip
-  (not floating over the list, as in the mod), so it never covers a message. Picking a prompt calls the same
-  `jumpToPrompt` lambda as the strip, which sets `pinnedTargetId` and the pin's focus state; there is no second scroll
-  path. The Chat reads oldest to newest, so the list's "newest first" is the mod's order and numbering.
+- **Tool groups.** `summarizeToolGroup` is the mod's: at most two clauses, running actions first, then commands, edits
+  and agents, shown in transcript order, and the rest counted. A group needs two members and may be thoughts alone; its
+  member rows are list rows, so a long open group composes only what shows. The mod's "Worked for 12s"/"Working" was not
+  ported. Row and group share the `agent_chat_action_*_done`/`_live` plurals, with the number in every form of both
+  languages (Portuguese `one` also matches 0, lint's `ImpliedQuantity` is an error and `StringsParityTest` compares the
+  two), so a single search says "Searched code 1 time" where the mod has no number.
+- **Prompt list.** `ui/agent/PromptOutline.kt` is the pure `promptOutline`, the union of the prompt index and the loaded
+  window; `PromptOutlineSheet.kt` draws it. The button lives beside the pinned strip
+  (not floating over the list, as in the mod), so it never covers a message. Picking a loaded prompt calls the same
+  `jumpToPrompt` lambda as the strip, which sets `pinnedTargetId` and the pin's focus state. Any other goes through
+  `onSeekPrompt`, and the same lambda runs when the window that holds it arrives. The Chat reads oldest to newest, so
+  the list's "newest first" is the mod's order and numbering.
 - **Paced reveal.** `ui/agent/PacedReveal.kt` is the pure part (`nextRevealLength`, `revealStart`); `\s` is matched
   with JavaScript's own whitespace set so a cut lands where the mod's would. The view model owns the state
   (`ChatUiState.reveal`: item id, whole text, shown length) and a clock in `viewModelScope` that steps every 60 ms and
@@ -185,7 +199,7 @@ the mod's JavaScript on the same inputs.
 
 ### Codex
 
-`app/src/main/assets/chat/codex-transcript.sh` is one fixed POSIX `sh` body with two positional modes. `locate` scans
+`app/src/main/assets/chat/codex-transcript.sh` is one fixed POSIX `sh` body with three positional modes. `locate` scans
 `${CODEX_HOME:-$HOME/.codex}/sessions` for `YYYY/MM/DD/rollout-*.jsonl` files and returns up to 16 candidates with an
 `@open` flag, mtime, size and base64 first line. It first checks `/proc/<pid>/fd` on Linux for a rollout held open by
 the terminal's foreground PID. The bounded scan collapses JSON whitespace before matching the JSON-escaped exact cwd,
@@ -193,9 +207,10 @@ so compact and spaced forms match alike; it skips first lines carrying `parent_t
 fan-out of children cannot fill the window and hide the parent, emits the exact-cwd rollouts first, keeps other
 `cwd`-bearing files as a fallback after them, and sets `@more 1` when the window ended before every exact-cwd rollout.
 `read` returns one byte window of a validated relative rollout path and always includes the first line (`@session`),
-not only on a tail read, so an increment or a backward page can prove the bytes still belong to the same conversation.
-The script uses `find`, `sort`, `head`, `tail`, `wc`, `grep`, `sed`, `date`, `base64` and Linux `readlink`; it does not
-need Python or `jq`.
+not only on a tail read, so an increment or a backward page can prove the bytes still belong to the same conversation;
+`index` answers the same way with prompt candidates.
+The script uses `find`, `sort`, `head`, `tail`, `wc`, `grep`, `sed`, `date`, `base64`, `dd`, `awk` and Linux `readlink`;
+it does not need Python or `jq`.
 
 Kotlin parses the first line's `session_meta.payload` (`id`, `cwd`, `timestamp`, `source`, `parent_thread_id`) and
 refuses children (`parent_thread_id` or an object `source`) and any cwd but the terminal's. An open descriptor wins
@@ -224,9 +239,9 @@ line splitter as Claude.
 ### OpenCode
 
 `app/src/main/assets/chat/opencode-transcript.py` is one fixed Python body started by the fixed `sh` trampoline
-`command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"`, with eight or five positional values
-(`poll`/`earlier`). The spawned program is `sh`, so a machine without `python3` yields a real exit 127 instead of hc's
-`spawn_failed` before an `ExecResult`; the body and all values stay in separate argv positions. It opens
+`command -v python3 >/dev/null 2>&1 || exit 127; exec python3 -I -c "$@"`, with one of four positional modes
+(`poll`/`earlier`/`from`/`index`). The spawned program is `sh`, so a machine without `python3` yields a real exit 127
+instead of hc's `spawn_failed` before an `ExecResult`; the body and all values stay in separate argv positions. It opens
 `~/.local/share/opencode/opencode.db` through an escaped `file:…?mode=ro` URI, sets `temp_store=MEMORY` and fixed `?`
 bindings; the title predicate mirrors the reference `titleClause`, a trailing `…`/`...` matching by prefix with `%`, `_`
 and `\` escaped. `session_v2` must have `parent_id is null`; a unique title match in the exact foreground cwd is the only
@@ -254,17 +269,17 @@ or list poll, and discards an in-flight read whose title changed before it compl
 
 ### Antigravity
 
-`app/src/main/assets/chat/antigravity-transcript.sh` is one fixed POSIX `sh` body with `locate` and `read` modes. The
-locator never searches transcript text. A descriptor the foreground PID holds wins first: descriptors count only inside
-`$HOME/.gemini/antigravity-cli`, ranked presence lock > conversation database > brain file, and two sessions in the same
-strongest group are ambiguous instead of chosen by glob order or mtime. The loaded conversation then stays, even after
-the descriptor that confirmed it disappears; a resume hint cannot revert it. Without a descriptor or loaded session it
-reads a resume UUID only from `--conversation`, `--resume` or `-r` on the real Antigravity program position (unwrapping
-`sh -c`, `env`, launchers and runtime scripts); a UUID in a prompt, other argument, `whistl.name`/`whistl.space` label,
-display name or title is data. A resume flag is process-start information, because the kernel argv normally does not
-change after `/resume` in the TUI, so a descriptor or loaded conversation always wins. The reader still sends
-`hint_priority` 1: a valid hint whose transcript is not written yet emits that UUID as a pending candidate, so the
-reader waits for it rather than adopting a cwd match.
+`app/src/main/assets/chat/antigravity-transcript.sh` is one fixed POSIX `sh` body with `locate`, `read` and `index`
+modes. The locator never searches transcript text. A descriptor the foreground PID holds wins first: descriptors count
+only inside `$HOME/.gemini/antigravity-cli`, ranked presence lock > conversation database > brain file, and two sessions
+in the same strongest group are ambiguous instead of chosen by glob order or mtime. The loaded conversation then stays,
+even after the descriptor that confirmed it disappears; a resume hint cannot revert it. Without a descriptor or loaded
+session it reads a resume UUID only from `--conversation`, `--resume` or `-r` on the real Antigravity program position
+(unwrapping `sh -c`, `env`, launchers and runtime scripts); a UUID in a prompt, other argument,
+`whistl.name`/`whistl.space` label, display name or title is data. A resume flag is process-start information, because
+the kernel argv normally does not change after `/resume` in the TUI, so a descriptor or loaded conversation always wins.
+The reader still sends `hint_priority` 1: a valid hint whose transcript is not written yet emits that UUID as a pending
+candidate, so the reader waits for it rather than adopting a cwd match.
 
 The cwd fallback opens `conversation_summaries.db` through optional `python3` with a `file:…?mode=ro&immutable=1` URI and
 `PRAGMA query_only=1`, keeps only rows whose `parent_conversation_id` is empty, parses `workspace_uris` as JSON, decodes
@@ -274,8 +289,8 @@ briefly for a checkpoint, and it compares the database device/inode/size/nanosec
 query before printing a row. It creates no WAL, journal or sidecar; if `python3` is absent the hint/descriptor/read
 paths still run and only this fallback is unavailable. The loaded conversation's path is still resolved to a newly
 appeared `transcript_full.jsonl` even when the terminal reports no cwd, hint or descriptor, and an empty cwd is passed
-through so PID/hint discovery is never blocked. `read` is unchanged: validated relative JSONL path, byte window, device/inode
-identity and base64 payload.
+through so PID/hint discovery is never blocked. `read` and `index` share the checks: validated relative JSONL path, byte
+window, device/inode identity and base64 payload.
 
 ## Tilde and relative folders in spaces
 

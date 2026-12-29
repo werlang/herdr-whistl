@@ -5,6 +5,30 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Every prompt of the session, one tap away.** The list beside the pinned prompt is now a sheet with all your prompts,
+  including those far above what is loaded, with a search field. Picking one opens the conversation right there, without
+  loading everything in between, and a jump in progress can be cancelled.
+- **Tool calls take one line.** Consecutive tool calls and thoughts are grouped: "Ran 3 commands, changed 2 files and 4
+  more actions", with how many failed and what is running now. Tap to see each one.
+
+### Changed
+
+- **Chat history loads as you scroll.** Earlier messages arrive before you reach the top, without a button, and what you
+  are reading stays in place. After a jump into the past, newer messages load the same way on the way down until the
+  conversation is live again.
+- Reading old messages in a long conversation no longer pauses new ones for good, and staying at the end keeps the
+  conversation live however much history was loaded.
+- Action labels always carry a number ("Searched code 1 time"), in English and Portuguese.
+
+### Fixed
+
+- Loading earlier messages could stop making progress and never reach the start of a session; it now always advances.
+- A very large entry, such as a pasted image or a huge tool output, is shown shortened instead of disappearing.
+- Reading a large transcript no longer holds up the interface.
+- Loading history of a finished agent no longer makes its "finished" notice flicker.
+
 ## [0.18.2] - 2026-12-24
 
 ### Fixed
