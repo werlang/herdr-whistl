@@ -9,6 +9,12 @@
 #
 #   poll:    <db> poll    <title> <cwd> <sinceTime> <sinceSeq> <limit> <knownSessionId> <minCreatedMs> [<untitled> [<strictTitle>]]
 #   earlier: <db> earlier <sessionId> <beforeSeq> <limit>
+#   from:    <db> from    <sessionId> <firstSeq> <limit>
+#   index:   <db> index   <sessionId> <afterSeq> <limit>
+#
+# `from` returns the rows from <firstSeq> on, oldest first; `more` says whether newer rows remain. `index` returns only
+# the prompts after <afterSeq>, with their text cut short, and continues at `since_seq`; a session that no longer reaches
+# <afterSeq> answers with `since_seq` 0, so the caller starts over.
 #
 # <untitled> is "1" when the terminal shows OpenCode's placeholder title (its home screen, or a session whose title is
 # still NULL). It cannot identify a session, so the poll waits. "0", or no value at all,
@@ -38,6 +44,13 @@ TAIL_RESERVE = 256
 TYPE_CAP = 64
 TITLE_CAP = 256
 DIRECTORY_CAP = 1024
+PROMPT_CAP = 2048
+# The context blocks the app hides; cutting the text inside one would leave it without the closing tag.
+HARNESS_BLOCK = re.compile(
+    r"<(system-reminder|local-command-[a-z]+|task-notification|user_info|context|"
+    r"ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EXTREMELY_IMPORTANT)\b[^>]*>[\s\S]*?</\1>",
+    re.I,
+)
 SESSION_COLUMNS = "id, title, directory, time_updated"
 MESSAGE_COLUMNS = "id, seq, type, time_updated, data"
 EFFECTIVE_UPDATED_EXPR = (
@@ -482,6 +495,63 @@ def earlier(connection, session_id, before_seq, limit):
     emit_bytes(payload)
 
 
+def from_seq(connection, session_id, first_seq, limit):
+    """Emit one forward page, hydrated exactly like the other pages."""
+    rows_limit = min(max(1, limit), MAX_LIMIT)
+    if has_session_part(connection):
+        rows = connection.execute(
+            "SELECT m.id, m.seq, m.type, " + EFFECTIVE_UPDATED_EXPR + " AS time_updated, m.data "
+            "FROM session_message m WHERE m.session_id = ? AND m.seq >= ? "
+            "ORDER BY m.seq ASC LIMIT ?",
+            (session_id, first_seq, rows_limit + 1),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            "SELECT " + MESSAGE_COLUMNS + " FROM session_message WHERE session_id = ? AND seq >= ? "
+            "ORDER BY seq ASC LIMIT ?",
+            (session_id, first_seq, rows_limit + 1),
+        ).fetchall()
+    has_earlier = connection.execute(
+        "SELECT 1 FROM session_message WHERE session_id = ? AND seq < ? LIMIT 1",
+        (session_id, first_seq),
+    ).fetchone() is not None
+    more = len(rows) > rows_limit
+    records = build_records(connection, session_id, rows[:rows_limit])
+    payload, _, _ = fit_document(None, records, has_earlier, more, False, 0, 0)
+    emit_bytes(payload)
+
+
+def index(connection, session_id, after_seq, limit):
+    """Emit one page of prompts. Prompts keep their text inline, so session_part is never needed here."""
+    rows_limit = min(max(1, limit), MAX_LIMIT)
+    newest = connection.execute(
+        "SELECT MAX(seq) FROM session_message WHERE session_id = ?", (session_id,),
+    ).fetchone()[0]
+    if (newest or 0) < after_seq:
+        payload, _, _ = fit_document(None, [], False, True, False, 0, 0)
+        emit_bytes(payload)
+    rows = connection.execute(
+        "SELECT seq, data FROM session_message WHERE session_id = ? AND type = 'user' AND seq > ? "
+        "ORDER BY seq ASC LIMIT ?",
+        (session_id, after_seq, rows_limit + 1),
+    ).fetchall()
+    records = []
+    for seq, raw in rows[:rows_limit]:
+        parsed = parse_json(raw)
+        prompt = None
+        if isinstance(parsed, dict):
+            files = parsed.get("files")
+            text = parsed.get("text")
+            prompt = {
+                "text": clip_text(HARNESS_BLOCK.sub("", text), PROMPT_CAP) if isinstance(text, str) else None,
+                "files": [None] * len(files) if isinstance(files, list) else [],
+            }
+        # One update time for all rows makes the frame's cursor the last seq it carries.
+        records.append(message_record(seq, "user", 0, None, prompt))
+    payload, _, _ = fit_document(None, records, False, len(rows) > rows_limit, False, 0, after_seq)
+    emit_bytes(payload)
+
+
 def parse_int(value, fallback=0):
     try:
         return int(value)
@@ -535,6 +605,11 @@ def main():
             if len(argv) < 5:
                 emit({"state": "badargs"}, 2)
             earlier(connection, argv[2], max(1, parse_int(argv[3], 1)), max(1, parse_int(argv[4], DEFAULT_LIMIT)))
+        elif mode in ("from", "index"):
+            if len(argv) < 5:
+                emit({"state": "badargs"}, 2)
+            page = from_seq if mode == "from" else index
+            page(connection, argv[2], max(0, parse_int(argv[3])), max(1, parse_int(argv[4], DEFAULT_LIMIT)))
         else:
             emit({"state": "badargs"}, 2)
     except sqlite3.Error:

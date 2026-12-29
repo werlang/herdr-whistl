@@ -1,9 +1,10 @@
 #!/bin/sh
 # Fixed, read-only Codex CLI transcript locator and reader for machine.exec.
 #
-# Every value arrives as a positional parameter; nothing is interpolated into this body. Two modes:
+# Every value arrives as a positional parameter; nothing is interpolated into this body. Three modes:
 #   locate <cwd> <created_ms> <resume_id> <pid> <max_candidates> <meta_max>
 #   read <relative rollout path> <offset> <max_bytes> <end_offset> <meta_max>
+#   index <relative rollout path> <offset> <max_bytes> <block_bytes> <meta_max>
 #
 # Codex keeps one JSONL rollout per conversation under ${CODEX_HOME:-$HOME/.codex}/sessions as
 # YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl. The locate mode returns the newest rollout files whose first
@@ -12,7 +13,8 @@
 # descriptor and resume branches still list an exec rollout. The Kotlin side parses the first line,
 # rejects children, and excludes exec rollouts from its time/cwd fallback and from ambiguous matches.
 # The read mode returns one byte window of one rollout, always with the first line so Kotlin can confirm that the bytes
-# still belong to the same conversation before applying them.
+# still belong to the same conversation before applying them. The index mode answers like read, but @data carries the
+# prompt candidates found in the next block_bytes (see index_block) instead of the bytes themselves.
 #
 # Output is ASCII sections:
 #   @whistl-codex 1
@@ -31,8 +33,8 @@
 #   @error nohome | @error nobase64 | @error badpath | @error badmode
 #
 # The command never writes on the machine and starts no daemon. It needs only sh builtins plus find, sort, head, tail,
-# wc, grep, sed, date, base64 and, for the optional descriptor hint, readlink on Linux (/proc) or lsof where /proc is
-# absent.
+# wc, grep, sed, date, base64, dd and awk for the index and, for the optional descriptor hint, readlink on Linux
+# (/proc) or lsof where /proc is absent.
 
 mode=$1
 
@@ -53,6 +55,55 @@ if ! command -v base64 >/dev/null 2>&1; then
 fi
 
 printf '@whistl-codex 1\n'
+
+# Scans $4 bytes of $1 from the line start $3 for prompts and prints the candidates: "<offset> <line start>" each, then
+# "@next <offset> <1 when the file goes on>". Only whole lines count: the scan stops before an unfinished last line and
+# before anything written after the file had $2 bytes, and a line that crosses the end of the block is read to its newline.
+# The output stays under $5 bytes. The fields a harness writes after the text are checked here, on the whole line, because
+# only its first 2 KiB are sent; a quote inside a JSON string is escaped, so a pattern with bare quotes matches keys only.
+# dd starts at a 64 KiB boundary and awk skips to $3, because the tail of macOS copies byte by byte.
+index_block() {
+    dd if="$1" bs=65536 skip=$(($3 / 65536)) 2>/dev/null |
+        LC_ALL=C awk -v pos=$(($3 / 65536 * 65536)) -v from="$3" -v size="$2" -v stop=$(($3 + $4)) -v cap="$5" '
+        function wanted() { return $0 ~ /"type" *: *"UserMessage"/ }
+        # Drops the context blocks the app hides, which could fill the kept start and leave the prompt out of it.
+        function visible(line,   kept, rest, end_tag, at) {
+            while (match(line, /<(system-reminder|local-command-[a-z]+|task-notification|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EXTREMELY_IMPORTANT|user_info|context)[ >]/)) {
+                rest = substr(line, RSTART)
+                end_tag = "</" substr(rest, 2, RLENGTH - 2) ">"
+                at = index(rest, end_tag)
+                if (at) {
+                    kept = kept substr(line, 1, RSTART - 1)
+                    line = substr(rest, at + length(end_tag))
+                } else {
+                    kept = kept substr(line, 1, RSTART + RLENGTH - 1)
+                    line = substr(rest, RLENGTH + 1)
+                }
+            }
+            return kept line
+        }
+        function emit(line) {
+            if (length(line) > 2048) {
+                # An image before the text would push it out of the kept start.
+                gsub(/"(data|image_url)":"[^"\\]*"/, "\"data\":\"\"", line)
+                line = substr(visible(line), 1, 2048)
+            }
+            line = sprintf("%.0f ", pos) line
+            if (used + length(line) + 1 > cap) return 0
+            used += length(line) + 1
+            print line
+            return 1
+        }
+        {
+            after = pos + length($0) + 1
+            if (pos < from) { pos = after; next }
+            if (after > size) { more = 0; exit }
+            if (wanted() && !emit($0)) { more = 1; exit }
+            pos = after
+            if (pos >= stop) { more = pos < size; exit }
+        }
+        END { printf "@next %.0f %d\n", pos, more }'
+}
 
 case $mode in
 locate)
@@ -286,7 +337,7 @@ EOF
     printf '@more %s\n' "$more"
     printf '@end\n'
     ;;
-read)
+read|index)
     rel=$2
     offset=$3
     max=$4
@@ -327,6 +378,15 @@ read)
         head -c "$meta_max" "$file" | head -n 1 | base64
     fi
 
+    if [ "$mode" = index ]; then
+        printf '@start %s\n' "$offset"
+        printf '@data\n'
+        if [ "$offset" -le "$size" ]; then
+            index_block "$file" "$size" "$offset" "$end" "$max" | base64
+        fi
+        printf '@end\n'
+        exit 0
+    fi
     if [ "$offset" = "-1" ]; then
         start=$((size - max))
         length=$max

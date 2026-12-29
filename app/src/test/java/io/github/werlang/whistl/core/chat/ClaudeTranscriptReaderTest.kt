@@ -378,7 +378,7 @@ class ClaudeTranscriptReaderTest {
     }
 
     @Test
-    fun aPageInsideOneGiantLineMovesTheWindowAndReachesTheStart() = runBlocking {
+    fun oneRequestCrossesAGiantLineAndReachesTheStart() = runBlocking {
         writeSession()
         directFile().writeText(userLine("x".repeat(600 * 1024)) + "\n" + userLine("after") + "\n")
         val subject = reader()
@@ -388,25 +388,14 @@ class ClaudeTranscriptReaderTest {
 
         machine.clearCalls()
         val page = subject.earlier()
+
         assertEquals(ChatReadStatus.Ready, page.status)
-        assertEquals(listOf("after"), userTexts(page.items))
-        assertEquals(1, machine.calls.size)
-        val firstOffset = machine.calls.single()[OFFSET_ARG].toLong()
-
-        machine.clearCalls()
-        subject.earlier()
-        val secondOffset = machine.calls.single()[OFFSET_ARG].toLong()
-        assertTrue(
-            "the next tap must move back ($secondOffset vs $firstOffset)",
-            secondOffset < firstOffset,
-        )
-
-        var taps = 0
-        while (subject.hasEarlier && taps < 10) {
-            subject.earlier()
-            taps++
-        }
-        assertFalse("the start of the file is reached", subject.hasEarlier)
+        val offsets = machine.calls.map { it[OFFSET_ARG].toLong() }
+        assertEquals("every read moves back", offsets.sortedDescending().distinct(), offsets)
+        assertEquals(3, offsets.size)
+        assertEquals(listOf(0L) + first.items.map { it.id }, page.items.map { it.id })
+        assertTrue("the giant prompt is clipped, not skipped", userTexts(page.items).first().startsWith("xxx"))
+        assertFalse(page.hasEarlier)
     }
 
     @Test

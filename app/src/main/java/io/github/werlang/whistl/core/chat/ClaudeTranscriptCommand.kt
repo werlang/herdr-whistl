@@ -14,6 +14,7 @@ import java.util.Base64
  * @property scanSid the session id to look for under `$HOME/.claude/projects/<dir>` when the direct file is missing, or
  *   `null`/empty to skip the scan.
  * @property endOffset the exclusive end of a backward page, or `null` to read to the end of the file.
+ * @property indexBlock how many bytes to scan for prompts from [offset] instead of returning a window, or `null`.
  */
 internal data class ClaudeTranscriptRequest(
     val pid: String,
@@ -22,6 +23,7 @@ internal data class ClaudeTranscriptRequest(
     val maxBytes: Int = ClaudeTranscriptCommand.MAX_BYTES,
     val scanSid: String? = null,
     val endOffset: Long? = null,
+    val indexBlock: Long? = null,
 )
 
 /** Where the command found the transcript, if it found one. */
@@ -114,6 +116,7 @@ internal object ClaudeTranscriptCommand {
     private const val START_PREFIX: String = "@start"
     private const val ERROR_PREFIX: String = "@error "
     private const val POSITIONAL_NAME: String = "whistl-chat"
+    private const val INDEX_MODE: String = "index"
 
     private val PID: Regex = Regex("^[1-9][0-9]{0,9}$")
     private val SESSION_ID: Regex = Regex("^[A-Za-z0-9-]{1,$MAX_SESSION_ID_LENGTH}$")
@@ -162,7 +165,13 @@ internal object ClaudeTranscriptCommand {
             maxBytes.toString(),
             scanSid,
         )
-        if (end != null) argv += end.toString()
+        val block = request.indexBlock
+        if (block != null) {
+            require(request.offset >= 0L && block > 0L) { "an index scan needs a position and a block" }
+            argv += listOf(block.toString(), INDEX_MODE)
+        } else if (end != null) {
+            argv += end.toString()
+        }
         return argv
     }
 

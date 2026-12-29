@@ -249,7 +249,9 @@ internal class AntigravityTranscriptMapper {
 
         fun stripHarnessXml(raw: String): String {
             var text = raw.replace(HARNESS_TAG, "")
-            USER_REQUEST.find(text)?.let { text = it.groupValues[1] }
+            text = USER_REQUEST.find(text)?.groupValues?.get(1)
+                // A clipped entry can end before the closing tag.
+                ?: text.trimStart().removePrefix("<USER_REQUEST>")
             return text.replace(Regex("\\n{3,}"), "\n\n").trim()
         }
 

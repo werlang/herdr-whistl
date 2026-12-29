@@ -57,21 +57,35 @@ internal class ClaudeTranscriptMapper {
      * @param lines the complete lines, in file order.
      * @return the items and the per-line item counts.
      */
-    fun mapDetailed(lines: List<ClaudeTranscriptLine>): MappedTranscript {
-        val fold = Fold(lines.size)
+    fun mapDetailed(lines: List<ClaudeTranscriptLine>): MappedTranscript = run(Fold(lines.size), lines)
+
+    /**
+     * Maps the candidate lines of the prompt index. The script already checked the fields Claude Code writes after the
+     * text, which the cut candidates no longer carry.
+     *
+     * @param lines the candidates, each cut short and closed again.
+     * @param queued the queued prompts not delivered yet, kept by the caller from one block to the next.
+     */
+    fun mapIndex(lines: List<ClaudeTranscriptLine>, queued: MutableSet<String>): List<ChatItem> =
+        run(Fold(lines.size, queued, indexing = true), lines).items
+
+    private fun run(fold: Fold, lines: List<ClaudeTranscriptLine>): MappedTranscript {
         lines.forEachIndexed { lineIndex, line -> fold.ingest(lineIndex, line) }
         return MappedTranscript(items = fold.items.toList(), perLine = fold.perLine)
     }
 
     /** One mapper run. All state lives here and is discarded when the run ends. */
-    private class Fold(private val lineCount: Int) {
+    private class Fold(
+        private val lineCount: Int,
+        private val queuedPrompts: MutableSet<String> = HashSet(),
+        private val indexing: Boolean = false,
+    ) {
         val items: MutableList<ChatItem> = ArrayList()
         val perLine: IntArray = IntArray(lineCount)
 
         private var lineIndex: Int = 0
         private val toolItems: HashMap<String, Int> = HashMap()
         private val assistantItems: HashMap<String, Int> = HashMap()
-        private val queuedPrompts: HashSet<String> = HashSet()
 
         /**
          * Ingests one line.
@@ -93,12 +107,13 @@ internal class ClaudeTranscriptMapper {
         private fun ingest(entry: JsonObject, offset: Long) {
             if (entry.boolean("isSidechain") == true) return
             val attachment = entry["attachment"] as? JsonObject
-            if (entry.string("type") == "attachment" && attachment != null) {
+            val type = entry.string("type") ?: if (!indexing) null else if (attachment != null) "attachment" else "user"
+            if (type == "attachment" && attachment != null) {
                 ingestAttachment(attachment, offset)
                 return
             }
             val content = (entry["message"] as? JsonObject)?.get("content")
-            when (entry.string("type")) {
+            when (type) {
                 "system" -> ingestSystem(entry, offset)
                 "user" -> ingestUser(entry, content, offset)
                 "assistant" -> ingestAssistant(entry, content, offset)
@@ -109,11 +124,11 @@ internal class ClaudeTranscriptMapper {
         private fun ingestAttachment(attachment: JsonObject, offset: Long) {
             if (attachment.string("type") != "queued_command") return
             val origin = (attachment["origin"] as? JsonObject)?.string("kind")
-            if (origin != "human") return
+            if (origin != "human" && !indexing) return
             val prompt = attachment["prompt"] ?: return
             val images = if (prompt is JsonArray) prompt.count { (it as? JsonObject)?.string("type") == "image" } else 0
             val text = claudeUserText(if (prompt is JsonPrimitive) prompt.contentOrNull else textOf(prompt)) ?: return
-            if (add(ChatItem.User(id(offset, 0), clip(text), images))) queuedPrompts += text
+            if (add(ChatItem.User(id(offset, 0), clip(text), images))) queuedPrompts += queueKey(text)
         }
 
         private fun ingestSystem(entry: JsonObject, offset: Long) {
@@ -173,7 +188,7 @@ internal class ClaudeTranscriptMapper {
             }
             if (content is JsonPrimitive) {
                 val text = claudeUserText(content.takeIf { it.isString }?.content) ?: return
-                if (!queuedPrompts.remove(text)) addUser(text, 0, offset, 0)
+                if (!queuedPrompts.remove(queueKey(text))) addUser(text, 0, offset, 0)
                 return
             }
             if (content !is JsonArray) return
@@ -195,7 +210,7 @@ internal class ClaudeTranscriptMapper {
                 }
             }
             if (text.isEmpty()) return
-            if (!queuedPrompts.remove(text)) addUser(text, images, offset, firstPart ?: 0)
+            if (!queuedPrompts.remove(queueKey(text))) addUser(text, images, offset, firstPart ?: 0)
         }
 
         private fun ingestAssistant(entry: JsonObject, content: JsonElement?, offset: Long) {
@@ -269,6 +284,9 @@ internal class ClaudeTranscriptMapper {
             }
         }
 
+        /** What matches a queued prompt to its delivery; index candidates are cut at different points of the same text. */
+        private fun queueKey(text: String): String = if (indexing) text.take(INDEX_KEY_CHARS) else text
+
         private fun addUser(text: String, images: Int, offset: Long, partIndex: Int) {
             add(ChatItem.User(id(offset, partIndex), clip(text), images))
         }
@@ -298,6 +316,9 @@ internal class ClaudeTranscriptMapper {
 
         /** A hard item bound, even if one line carries thousands of content blocks. */
         const val MAX_MAPPED_ITEMS: Int = 16_384
+
+        /** How much of a queued prompt the index compares; every candidate keeps at least this much. */
+        const val INDEX_KEY_CHARS: Int = 256
 
         /** One entry's text is clipped here. */
         const val MAX_TEXT_CHARS: Int = 8_000

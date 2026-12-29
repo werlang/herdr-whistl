@@ -22,8 +22,9 @@ import kotlinx.coroutines.CancellationException
  * so equal timestamps still progress and the cursor row is replayed idempotently rather than skipped. The earlier cursor
  * is the lowest `seq` read, including rows the mapper discarded as corrupt, so a page with no visible item still moves.
  * The item ids come from `seq` and the part index, so paging backwards keeps the anchors on screen. A backward page is
- * bound by the same 256 KiB command cap; the loaded window has the Claude reader's 200-item/1 MiB tail cap and
- * 600-item/3 MiB paged cap, after which appends pause instead of dropping the history being read.
+ * bound by the same 256 KiB command cap; the loaded window has the JSONL readers' caps and their rule on which edge gives
+ * way (see [TranscriptWindow]). [later] and [seek] read forward by `seq`. The continuation key does not move while the
+ * window is detached, so the first poll after it is live again replays every row that changed meanwhile.
  *
  * A fresh tail (the first poll, a session change or [latest]) starts at the row holding the most recent user prompt, so
  * the chat opens on the current turn rather than on the oldest rows that fit; [hasEarlier] then reports the turns one
@@ -38,11 +39,13 @@ import kotlinx.coroutines.CancellationException
  * @param terminal the terminal whose title and foreground directory name the session.
  * @param script the fixed Python body, read from the app's assets.
  * @param exec runs the fixed command on the machine.
+ * @param indexLimit how many prompts one index call asks for.
  */
 class OpenCodeTranscriptReader(
     private var terminal: Terminal,
     private val script: String,
     private val exec: ChatExec,
+    private val indexLimit: Int = OpenCodeTranscriptCommand.INDEX_LIMIT,
 ) : ChatTranscriptReader {
     private val mapper = OpenCodeTranscriptMapper()
 
@@ -61,6 +64,9 @@ class OpenCodeTranscriptReader(
     /** The lowest sequence read, including a corrupt row the mapper never turned into an item. */
     private var oldestSeq: Long? = null
 
+    /** The highest sequence read, corrupt rows included; a later page starts after it. */
+    private var newestSeq: Long = 0L
+
     /** The last mapped items, kept across failures and waiting reads except a no-session result. */
     private var items: List<ChatItem> = emptyList()
 
@@ -72,6 +78,11 @@ class OpenCodeTranscriptReader(
 
     /** Whether the paged window reached its cap and appends are paused. */
     private var detached: Boolean = false
+
+    /** Whether the person is reading the newest messages, so a window over its caps drops the oldest rows. */
+    private var atTail: Boolean = false
+
+    private val prompts = ChatPromptIndexer()
 
     /** Whether the interpreter probe already confirmed that `python3` is absent. */
     private var pythonMissing: Boolean = false
@@ -177,61 +188,150 @@ class OpenCodeTranscriptReader(
         return snapshot(ChatReadStatus.Ready, sessionChanged = changed)
     }
 
+    override fun updateReading(atTail: Boolean) {
+        this.atTail = atTail
+    }
+
     override suspend fun earlier(): ChatRead {
         if (OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)) return waitForPlaceholder()
+        return repeatUntilVisible(
+            more = { hasEarlierFlag && oldestSeq.let { it != null && it > 1L } },
+            // The cursor comes from every seq read, not from the visible items: a whole page of corrupt rows must still
+            // move past itself.
+            argv = { session ->
+                OpenCodeTranscriptCommand.earlierArgv(script, OpenCodeEarlierRequest(session, beforeSeq = oldestSeq ?: 1L))
+            },
+        ) { frame ->
+            val before = oldestSeq ?: Long.MAX_VALUE
+            val received = frame.messages.minOfOrNull { it.seq }
+            if (received != null) oldestSeq = minOf(before, received)
+            for (message in frame.messages) {
+                if (message.data != null && message.seq !in messages) messages[message.seq] = message
+            }
+            paged = true
+            // An empty page means the store has nothing older; otherwise the script's answer is authoritative even when
+            // every row in this page was corrupt and no item was added.
+            hasEarlierFlag = frame.hasEarlier && received != null
+            if (atTail) dropOldest(PAGED_WINDOW_BYTES, PAGED_ITEMS) else dropNewest()
+            // At the tail the caps drop the oldest rows, this page included: another read would repeat it.
+            (oldestSeq ?: 0L) < before
+        }
+    }
+
+    override suspend fun later(): ChatRead = repeatUntilVisible(
+        more = { detached },
+        argv = { session -> OpenCodeTranscriptCommand.fromArgv(script, session, newestSeq + 1L) },
+    ) { frame ->
+        appendForward(frame)
+        dropOldest(PAGED_WINDOW_BYTES, PAGED_ITEMS)
+        true
+    }
+
+    override suspend fun seek(promptId: Long): ChatRead {
+        if (OpenCodeTranscriptCommand.isPlaceholderTitle(terminal.title)) return waitForPlaceholder()
+        if (promptId < 0L) return snapshot(ChatReadStatus.ReadError)
+        val seq = promptId / ITEM_IDS_PER_LINE
+        return when (val page = readPage { session -> OpenCodeTranscriptCommand.fromArgv(script, session, seq) }) {
+            is Page.Stopped -> page.read
+            is Page.Rows -> {
+                val opened = mapper.map(page.frame.messages.take(1))
+                if (opened.none { it is ChatItem.User && it.id == promptId }) return snapshot(ChatReadStatus.ReadError)
+                messages.clear()
+                oldestSeq = seq
+                newestSeq = seq
+                hasEarlierFlag = page.frame.hasEarlier
+                paged = true
+                appendForward(page.frame)
+                dropNewest()
+                snapshot(ChatReadStatus.Ready)
+            }
+        }
+    }
+
+    override suspend fun indexPrompts(): ChatPromptIndex = prompts.next({ sessionId }) { from ->
+        val session = sessionId ?: return@next ChatIndexPage.Failed
+        val outcome = exchange { OpenCodeTranscriptCommand.indexArgv(script, session, from, indexLimit) }
+        val frame = (outcome as? Outcome.Frame)?.frame
+        when {
+            frame?.state != OpenCodeTranscriptState.Ready -> ChatIndexPage.Failed
+            frame.sinceSeq < from -> ChatIndexPage.Truncated
+            else -> ChatIndexPage.Rows(next = frame.sinceSeq, more = frame.more) {
+                mapper.map(frame.messages).mapNotNull { item -> (item as? ChatItem.User)?.let { ChatPrompt(it.id, it.text) } }
+            }
+        }
+    }
+
+    /** Adds a forward page and says whether the window reached the newest row. */
+    private fun appendForward(frame: OpenCodeTranscriptFrame) {
+        for (message in frame.messages) {
+            if (message.data != null) messages[message.seq] = message
+        }
+        newestSeq = maxOf(newestSeq, frame.messages.maxOfOrNull { it.seq } ?: 0L)
+        detached = frame.more
+    }
+
+    /** One checked page: its rows, or the read that ends the request. */
+    private sealed interface Page {
+        class Rows(val frame: OpenCodeTranscriptFrame) : Page
+        class Stopped(val read: ChatRead) : Page
+    }
+
+    /** Runs one page of the loaded session; a target or session that changed while it was in flight gets none of it. */
+    private suspend fun readPage(argv: (sessionId: String) -> List<String>): Page {
         val generation = targetGeneration
-        val current = sessionId ?: return snapshot(ChatReadStatus.WaitingMetadata)
-        // The cursor comes from every seq read, not from the visible items: a
-        // whole page of corrupt rows must still move past itself.
-        val first = oldestSeq ?: messages.firstKeyOrNull() ?: return snapshot(ChatReadStatus.Ready)
-        if (!hasEarlierFlag || first <= 1L) return snapshot(ChatReadStatus.Ready)
-        val outcome = exchangeEarlier(
-            OpenCodeEarlierRequest(
-                sessionId = current,
-                beforeSeq = first,
-                limit = OpenCodeTranscriptCommand.DEFAULT_LIMIT,
-            ),
-        )
-        if (generation != targetGeneration) return snapshot(ChatReadStatus.WaitingMetadata)
+        val current = sessionId ?: return Page.Stopped(snapshot(ChatReadStatus.WaitingMetadata))
+        val outcome = exchange { argv(current) }
+        if (generation != targetGeneration) return Page.Stopped(snapshot(ChatReadStatus.WaitingMetadata))
         // A same-title refresh can resolve another session without changing the target generation.
         if (current != sessionId) {
-            return snapshot(if (sessionId == null) ChatReadStatus.WaitingMetadata else ChatReadStatus.Ready)
+            return Page.Stopped(snapshot(if (sessionId == null) ChatReadStatus.WaitingMetadata else ChatReadStatus.Ready))
         }
         val frame = when (outcome) {
-            is Outcome.Failure -> return snapshot(ChatReadStatus.ReadError, reason = outcome.reason)
+            is Outcome.Failure -> return Page.Stopped(snapshot(ChatReadStatus.ReadError, reason = outcome.reason))
             is Outcome.Frame -> outcome.frame
         }
         return when (frame.state) {
-            OpenCodeTranscriptState.Wal -> snapshot(ChatReadStatus.WaitingDatabase)
-            OpenCodeTranscriptState.Missing, OpenCodeTranscriptState.NoSession -> {
-                hasEarlierFlag = false
-                snapshot(ChatReadStatus.Ready)
-            }
+            OpenCodeTranscriptState.Ready -> Page.Rows(frame)
+            OpenCodeTranscriptState.Wal -> Page.Stopped(snapshot(ChatReadStatus.WaitingDatabase))
+            OpenCodeTranscriptState.Missing, OpenCodeTranscriptState.NoSession ->
+                Page.Stopped(snapshot(ChatReadStatus.WaitingTranscript))
 
-            OpenCodeTranscriptState.NoHome -> snapshot(ChatReadStatus.ReadError, reason = ChatReadReason.NoHome)
+            OpenCodeTranscriptState.NoHome ->
+                Page.Stopped(snapshot(ChatReadStatus.ReadError, reason = ChatReadReason.NoHome))
+
             OpenCodeTranscriptState.Error, OpenCodeTranscriptState.Malformed ->
-                snapshot(ChatReadStatus.ReadError)
-
-            OpenCodeTranscriptState.Ready -> {
-                var changed = false
-                val received = frame.messages.minOfOrNull { it.seq }
-                if (received != null) {
-                    oldestSeq = minOf(oldestSeq ?: Long.MAX_VALUE, received)
-                }
-                for (message in frame.messages) {
-                    if (message.data == null || messages.containsKey(message.seq)) continue
-                    messages[message.seq] = message
-                    changed = true
-                }
-                paged = true
-                // An empty page means the store has nothing older; otherwise
-                // the script's answer is authoritative even when every row in
-                // this page was corrupt and no item was added.
-                hasEarlierFlag = frame.hasEarlier && received != null
-                if (changed) trimPagedWindow()
-                snapshot(ChatReadStatus.Ready)
-            }
+                Page.Stopped(snapshot(ChatReadStatus.ReadError))
         }
+    }
+
+    /**
+     * Runs pages while [more] holds, until something new is visible or [MAX_EXECS_PER_REFRESH] reads ran.
+     *
+     * @param apply joins one page to the window and says whether another one could still help.
+     */
+    private suspend fun repeatUntilVisible(
+        more: () -> Boolean,
+        argv: (sessionId: String) -> List<String>,
+        apply: (OpenCodeTranscriptFrame) -> Boolean,
+    ): ChatRead {
+        val generation = targetGeneration
+        val session = sessionId ?: return snapshot(ChatReadStatus.WaitingMetadata)
+        val known = items.mapTo(HashSet()) { it.id }
+        var execs = 0
+        while (more() && execs < MAX_EXECS_PER_REFRESH) {
+            when (val page = readPage(argv)) {
+                is Page.Stopped -> {
+                    // What earlier pages of this request brought is kept, unless the window now belongs to another target.
+                    val same = generation == targetGeneration && session == sessionId
+                    return if (execs > 0 && same) snapshot(ChatReadStatus.Ready) else page.read
+                }
+
+                is Page.Rows -> if (!apply(page.frame)) break
+            }
+            execs++
+            if (items.any { it.id !in known }) break
+        }
+        return snapshot(ChatReadStatus.Ready)
     }
 
     override suspend fun latest(): ChatRead {
@@ -258,11 +358,15 @@ class OpenCodeTranscriptReader(
             changed = true
         }
         if (detached && !changed) return snapshot(ChatReadStatus.Ready)
-        val received = frame.messages.minOfOrNull { it.seq }
+        // An old row changed below the window: joining it would leave a gap, and a page back reads it anyway.
+        val floor = if (initialFrame || changedSession) 0L else oldestSeq ?: 0L
+        val rows = frame.messages.filter { it.seq >= floor }
+        val received = rows.minOfOrNull { it.seq }
         if (received != null) {
             oldestSeq = minOf(oldestSeq ?: Long.MAX_VALUE, received)
+            newestSeq = maxOf(newestSeq, rows.maxOf { it.seq })
         }
-        for (message in frame.messages) {
+        for (message in rows) {
             if (message.data == null) continue
             val previous = messages[message.seq]
             if (previous == null || previous.fingerprint != message.fingerprint ||
@@ -305,40 +409,40 @@ class OpenCodeTranscriptReader(
                 mapped = mapper.mapDetailed(messages.values.toList())
             }
         }
-        val byteCap = if (paged) PAGED_WINDOW_BYTES else MAX_WINDOW_BYTES
-        val itemCap = if (paged) PAGED_ITEMS else MAX_ITEMS
-        if (rawBytes() <= byteCap && mapped.items.size <= itemCap) {
-            items = mapped.items
-            return
-        }
-        if (paged) {
-            // The user is reading history: keep the pages loaded and pause the feed.
-            detached = true
-            items = mapped.items
-            return
-        }
-        while (messages.size > 1 && (rawBytes() > MAX_WINDOW_BYTES || mapped.items.size > MAX_ITEMS)) {
-            messages.pollFirstEntry()
-            oldestSeq = messages.firstKeyOrNull()
-            hasEarlierFlag = true
-            mapped = mapper.mapDetailed(messages.values.toList())
-        }
         items = mapped.items
+        when {
+            !paged -> dropOldest(MAX_WINDOW_BYTES, MAX_ITEMS)
+            atTail -> dropOldest(PAGED_WINDOW_BYTES, PAGED_ITEMS)
+            // The person is reading history: keep the pages loaded and pause the feed.
+            isOver(PAGED_WINDOW_BYTES, PAGED_ITEMS) -> detached = true
+        }
     }
 
-    /** Bounds a backwards page, dropping the newest rows and pausing appends once history is very large. */
-    private fun trimPagedWindow() {
-        var mapped = mapper.map(messages.values.toList())
-        if (rawBytes() <= PAGED_WINDOW_BYTES && mapped.size <= PAGED_ITEMS) {
-            items = mapped
-            return
+    private fun sizes(): LongArray = messages.values.map { it.size + ROW_OVERHEAD_BYTES }.toLongArray()
+
+    private fun isOver(byteCap: Long, itemCap: Int): Boolean = sizes().sum() > byteCap || items.size > itemCap
+
+    /** Maps the window and applies the caps at its oldest edge. */
+    private fun dropOldest(byteCap: Long, itemCap: Int) {
+        val mapped = mapper.mapDetailed(messages.values.toList())
+        val drop = oldestDropCount(sizes(), mapped.perLine, byteCap, itemCap)
+        repeat(drop) { messages.pollFirstEntry() }
+        items = if (drop == 0) mapped.items else mapper.map(messages.values.toList())
+        if (drop > 0) {
+            oldestSeq = messages.firstKeyOrNull()
+            hasEarlierFlag = true
         }
+    }
+
+    /** Maps the window and applies the paged caps at its newest edge, pausing appends; a later page starts at the cut. */
+    private fun dropNewest() {
+        val mapped = mapper.mapDetailed(messages.values.toList())
+        items = mapped.items
+        if (messages.isEmpty() || !isOver(PAGED_WINDOW_BYTES, PAGED_ITEMS)) return
         detached = true
-        while (messages.size > 1 && (rawBytes() > PAGED_WINDOW_BYTES || mapped.size > PAGED_ITEMS)) {
-            messages.pollLastEntry()
-            mapped = mapper.map(messages.values.toList())
-        }
-        items = mapped
+        repeat(newestDropCount(sizes(), mapped.perLine, PAGED_WINDOW_BYTES, PAGED_ITEMS)) { messages.pollLastEntry() }
+        newestSeq = messages.lastKey()
+        items = mapper.map(messages.values.toList())
     }
 
     /** Drops the loaded conversation but keeps the session identity. */
@@ -347,15 +451,12 @@ class OpenCodeTranscriptReader(
         since = 0L
         sinceSeq = 0L
         oldestSeq = null
+        newestSeq = 0L
         items = emptyList()
         hasEarlierFlag = false
         paged = false
         detached = false
     }
-
-    /** The approximate payload bytes still held, including a per-row overhead. */
-    private fun rawBytes(): Long =
-        messages.values.sumOf { it.size + ROW_OVERHEAD_BYTES }
 
     /** The terminal's exact foreground directory, else its original one. */
     private fun foregroundDirectory(): String? = terminal.foreground?.cwd?.takeIf { it.isNotBlank() }
@@ -381,11 +482,6 @@ class OpenCodeTranscriptReader(
     /** Runs one poll; cancellation is rethrown, every other failure is a fixed value. */
     private suspend fun exchangePoll(request: OpenCodePollRequest): Outcome = exchange {
         OpenCodeTranscriptCommand.pollArgv(script, request)
-    }
-
-    /** Runs one backward page. */
-    private suspend fun exchangeEarlier(request: OpenCodeEarlierRequest): Outcome = exchange {
-        OpenCodeTranscriptCommand.earlierArgv(script, request)
     }
 
     /**
@@ -449,25 +545,22 @@ class OpenCodeTranscriptReader(
 
     private companion object {
         /** The newest tail's cap. */
-        const val MAX_WINDOW_BYTES: Long = 1024 * 1024
+        const val MAX_WINDOW_BYTES: Long = TranscriptWindow.MAX_WINDOW_BYTES
 
         /** The most normalized items kept while following the tail. */
-        const val MAX_ITEMS: Int = 200
+        const val MAX_ITEMS: Int = TranscriptWindow.MAX_ITEMS
 
         /** The paged window's cap before appends pause. */
-        const val PAGED_WINDOW_BYTES: Long = 3L * 1024 * 1024
+        const val PAGED_WINDOW_BYTES: Long = TranscriptWindow.PAGED_WINDOW_BYTES
 
         /** The most normalized items kept while paging. */
-        const val PAGED_ITEMS: Int = 600
+        const val PAGED_ITEMS: Int = TranscriptWindow.PAGED_ITEMS
 
         /** A row's key and metadata overhead, counted with its payload. */
         const val ROW_OVERHEAD_BYTES: Long = 128
 
         /** The terminal-creation skew allowance for the cwd/time fallback. */
         const val CLOCK_SKEW_MS: Long = 5_000L
-
-        /** Bounded incremental drain cap per refresh when `frame.more` signals additional rows. */
-        const val MAX_EXECS_PER_REFRESH: Int = 4
     }
 }
 

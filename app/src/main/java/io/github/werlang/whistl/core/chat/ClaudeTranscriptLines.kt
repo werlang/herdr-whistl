@@ -4,11 +4,14 @@ package io.github.werlang.whistl.core.chat
  * One complete transcript line inside a byte window.
  *
  * @property offset the line's first byte in the file.
- * @property bytes the line's bytes without the trailing `\n`.
+ * @property bytes the line's bytes without the trailing `\n`; a line larger than one read keeps only a clipped, still
+ *   valid JSON form of them (see [clipTranscriptLine]).
+ * @property end the offset just after the line's `\n` in the file, which a clipped line's [bytes] cannot tell.
  */
 internal data class ClaudeTranscriptLine(
     val offset: Long,
     val bytes: ByteArray,
+    val end: Long = offset + bytes.size + 1L,
 ) {
     /** The line as UTF-8 text; one line is decoded on its own so a byte cap can never split a character within it. */
     val text: String get() = bytes.toString(Charsets.UTF_8)

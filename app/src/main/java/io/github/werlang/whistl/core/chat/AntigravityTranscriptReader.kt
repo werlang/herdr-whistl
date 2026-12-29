@@ -17,10 +17,12 @@ import kotlinx.coroutines.CancellationException
  * path discards the loaded window instead of merging two conversations.
  *
  * A file whose inode changed, or whose size fell below the read cursor, is treated as truncated or replaced and is read
- * again from its tail. Lines are kept in a bounded window; a trailing partial line does not advance the cursor, and a line
- * larger than one read is skipped forward instead of stalling the feed. Item ids derive from the absolute byte offset of
- * their line, so a backward page never changes an id already on screen. A backward page uses the same 256 KiB cap and the
- * Claude reader's 200-item/1 MiB tail window, 600-item/3 MiB paged window and appends-pause rule.
+ * again from its tail.
+ *
+ * The loaded lines live in a [TranscriptWindow], shared by the JSONL readers: a trailing partial line stays pending, a line
+ * larger than one read is clipped instead of skipped, and item ids derive from the absolute byte offset of their line, so
+ * paging never changes the id of an item already on screen. [earlier], [later] and [seek] move that window through a
+ * [TranscriptPager]; [indexPrompts] scans the file beside it and never touches it.
  *
  * A fresh tail (the first read, a session change, a truncation or [latest]) starts at the most recent user prompt in the
  * bounded tail, so the chat opens on the current turn rather than on the oldest bytes that fit; [hasEarlier] then reports
@@ -30,42 +32,23 @@ import kotlinx.coroutines.CancellationException
  * @param terminal the terminal whose cwd and process identity name the conversation.
  * @param script the fixed shell body, read from the app's assets.
  * @param exec runs the fixed command on the machine.
+ * @param indexBlockBytes how much of the transcript one prompt-index call scans.
  * @param nowMillis the clock for relocation and staleness checks.
  */
 class AntigravityTranscriptReader(
     private var terminal: Terminal,
     private val script: String,
     private val exec: ChatExec,
+    private val indexBlockBytes: Long = INDEX_BLOCK_BYTES,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : ChatTranscriptReader {
     private val mapper = AntigravityTranscriptMapper()
-
-    /** The loaded window, oldest first. */
-    private val lines: ArrayList<ClaudeTranscriptLine> = ArrayList()
-
-    /** The window's bytes including each line's newline. */
-    private var rawBytes: Long = 0L
+    private val window = TranscriptWindow { lines -> mapper.mapDetailed(lines).let { MappedTranscript(it.items, it.perLine) } }
+    private val pager = TranscriptPager(window, { status, reason -> snapshot(status, reason = reason) }, ::readPage, ::reloadTail)
+    private val prompts = ChatPromptIndexer()
 
     /** The conversation the window belongs to. */
     private var session: AntigravitySessionRef? = null
-
-    /** The offset just after the last complete line read, or `null` when nothing is loaded. */
-    private var cursor: Long? = null
-
-    /** The file offset of the oldest loaded line. */
-    private var windowStart: Long = 0L
-
-    /** Whether the window shows history and refreshes no longer append new bytes. */
-    private var detached: Boolean = false
-
-    /** Whether the window was extended backwards; appends then use the paged caps. */
-    private var paged: Boolean = false
-
-    /** Whether the current window is inside a line larger than one read and must drop through its newline. */
-    private var skippingLongLine: Boolean = false
-
-    /** The last mapped items, kept across failed and waiting reads. */
-    private var items: List<ChatItem> = emptyList()
 
     /** When discovery last ran, or `0` before the first one. */
     private var lastLocateAt: Long = 0L
@@ -83,7 +66,7 @@ class AntigravityTranscriptReader(
     private var relocateNow: Boolean = false
 
     override val hasEarlier: Boolean
-        get() = windowStart > 0L
+        get() = window.hasEarlier
 
     override fun updateTarget(terminal: Terminal) {
         this.terminal = terminal
@@ -118,7 +101,7 @@ class AntigravityTranscriptReader(
                 }
 
                 Locate.Missing, Locate.Ambiguous -> Unit
-                is Locate.Failure -> if (lines.isEmpty()) {
+                is Locate.Failure -> if (window.isEmpty) {
                     return snapshot(ChatReadStatus.ReadError, changed, located.reason)
                 }
             }
@@ -126,54 +109,70 @@ class AntigravityTranscriptReader(
         return readFresh(now, changed)
     }
 
-    override suspend fun earlier(): ChatRead {
-        if (cursor == null || windowStart <= 0L) return snapshot(ChatReadStatus.Ready)
-        val current = session ?: return snapshot(ChatReadStatus.WaitingMetadata)
-        val offset = (windowStart - EARLIER_BYTES).coerceAtLeast(0L)
-        val maxBytes = (windowStart - offset).toInt()
-        val reply = exchangeRead(
-            AntigravityReadRequest(
-                relPath = current.relPath,
-                offset = offset,
-                maxBytes = maxBytes,
-                endOffset = null,
-            ),
-        )
-        val frame = when (reply) {
-            is Exchange.Failure -> return snapshot(ChatReadStatus.ReadError, reason = reply.reason)
-            is Exchange.Frame -> reply.frame
-        }
-        if (!frame.filePresent) {
-            relocateNow = true
-            return snapshot(ChatReadStatus.WaitingTranscript)
-        }
-        if (fileReplaced(frame.fileId)) {
-            resetWindow()
-            return refresh()
-        }
-        if (frame.size < windowStart) {
-            resetWindow()
-            return refresh()
-        }
-        val split = splitTranscriptLines(frame.start, frame.data, dropLeadingPartial = offset > 0L)
-        val older = split.lines.filter { it.offset < windowStart }
-        if (older.isNotEmpty()) {
-            lines.addAll(0, older)
-            rawBytes += older.sumOf { it.bytes.size + 1L }
-            windowStart = older.first().offset
-        } else {
-            // The whole page sits inside one line larger than a read: move the window so the next tap makes progress.
-            windowStart = offset
-        }
-        paged = true
-        trimPagedWindow()
-        return snapshot(ChatReadStatus.Ready)
+    override fun updateReading(atTail: Boolean) {
+        window.atTail = atTail
     }
+
+    override suspend fun earlier(): ChatRead = pager.earlier()
+
+    override suspend fun later(): ChatRead = pager.later()
+
+    override suspend fun seek(promptId: Long): ChatRead = pager.seek(promptId)
+
+    override suspend fun indexPrompts(): ChatPromptIndex = prompts.next(::indexKey, ::readIndex)
 
     override suspend fun latest(): ChatRead {
         resetWindow()
         relocateNow = true
         return refresh()
+    }
+
+    private suspend fun reloadTail(): ChatRead {
+        dropTruncated()
+        return refresh()
+    }
+
+    /** Reads one page of the loaded transcript, or recovers when the file was replaced under it. */
+    private suspend fun readPage(offset: Long, maxBytes: Int): TranscriptPage {
+        val current = session ?: return TranscriptPage.Failed(ChatReadStatus.WaitingMetadata)
+        val reply = exchangeRead(AntigravityReadRequest(relPath = current.relPath, offset = offset, maxBytes = maxBytes))
+        val frame = when (reply) {
+            is Exchange.Failure -> return TranscriptPage.Failed(ChatReadStatus.ReadError, reply.reason)
+            is Exchange.Frame -> reply.frame
+        }
+        if (!frame.filePresent) {
+            relocateNow = true
+            return TranscriptPage.Failed(ChatReadStatus.WaitingTranscript)
+        }
+        if (fileReplaced(frame.fileId) || frame.size < (window.cursor ?: 0L)) return TranscriptPage.Reloaded(reloadTail())
+        return TranscriptPage.Bytes(frame.start, frame.size, frame.data)
+    }
+
+    /** The session and file the prompt index belongs to, or `null` before one is known. */
+    private fun indexKey(): String? = session?.let { "${it.sessionId} ${it.relPath}" }
+
+    /** Scans one block for prompts. It leaves the window and the session to the reads that own them. */
+    private suspend fun readIndex(from: Long): ChatIndexPage {
+        val current = session ?: return ChatIndexPage.Failed
+        val reply = exchangeRead(
+            AntigravityReadRequest(
+                relPath = current.relPath,
+                offset = from,
+                maxBytes = INDEX_OUTPUT_BYTES,
+                indexBlock = indexBlockBytes,
+            ),
+        )
+        val frame = (reply as? Exchange.Frame)?.frame ?: return ChatIndexPage.Failed
+        // A replaced file is left to the next refresh, which resets the index together with the window.
+        if (!frame.filePresent || fileReplaced(frame.fileId)) return ChatIndexPage.Failed
+        if (frame.size < from) return ChatIndexPage.Truncated
+        return parseIndexPage(frame.data, mapper::map)
+    }
+
+    /** What was read is no longer what the path holds: the window and the index start over. */
+    private fun dropTruncated() {
+        resetWindow()
+        prompts.reset()
     }
 
     /**
@@ -187,15 +186,15 @@ class AntigravityTranscriptReader(
         val changed = knownChanged
         var execs = 0
         var appliedAny = false
-        var tail = cursor == null
+        var tail = window.cursor == null
         val target = session ?: return snapshot(ChatReadStatus.WaitingMetadata, changed)
         while (execs < MAX_EXECS_PER_REFRESH) {
             val reply = exchangeRead(
                 AntigravityReadRequest(
                     relPath = target.relPath,
-                    offset = if (tail) -1L else (cursor ?: -1L),
+                    offset = if (tail) -1L else (window.cursor ?: -1L),
                     // While detached the window is not appended: one byte is enough for the size and file checks.
-                    maxBytes = if (detached && !tail) DETACHED_PROBE_BYTES else MAX_BYTES,
+                    maxBytes = if (window.detached && !tail) DETACHED_PROBE_BYTES else MAX_BYTES,
                     endOffset = null,
                 ),
             )
@@ -213,34 +212,35 @@ class AntigravityTranscriptReader(
                 return snapshot(ChatReadStatus.WaitingTranscript, changed)
             }
             if (!tail) {
-                val position = cursor ?: 0L
+                val position = window.cursor ?: 0L
                 if (frame.size < position || fileReplaced(frame.fileId)) {
                     // The file was truncated or replaced: start again from its tail, never merge the two.
-                    resetWindow()
+                    dropTruncated()
                     lastFileId = frame.fileId
                     tail = true
                     continue
                 }
             }
             lastFileId = frame.fileId ?: lastFileId
-            if (detached && !tail) {
-                // The user is reading history; new bytes stay unread until latest().
+            if (window.detached && !tail) {
+                // The user is reading history; new bytes stay unread until later() or latest().
                 return snapshot(ChatReadStatus.Ready, changed)
             }
-            val previousCursor = cursor
-            applyData(frame, tail)
+            val previousCursor = window.cursor
+            if (tail) window.loadTail(frame.start, frame.data) else window.append(frame.start, frame.data)
             appliedAny = true
             lastSize = frame.size
             if (frame.data.isNotEmpty()) lastGrowthAt = now
-            val nextCursor = cursor
+            val nextCursor = window.cursor
             val hasMore = !tail &&
-                !detached &&
+                !window.detached &&
                 frame.start + frame.data.size < frame.size &&
                 nextCursor != null &&
                 (previousCursor == null || nextCursor > previousCursor)
             if (hasMore && execs < MAX_EXECS_PER_REFRESH) {
                 continue
             }
+            if (tail) pager.fillEmptyTail(MAX_EXECS_PER_REFRESH - execs)
             return snapshot(ChatReadStatus.Ready, changed)
         }
         return snapshot(if (appliedAny) ChatReadStatus.Ready else ChatReadStatus.ReadError, changed)
@@ -261,144 +261,6 @@ class AntigravityTranscriptReader(
             now - lastGrowthAt >= RELOCATE_STALE_MS &&
             now - lastLocateAt >= RELOCATE_INTERVAL_MS
 
-    /**
-     * Appends one tail or incremental window and trims the oldest lines to the byte and item caps.
-     *
-     * A tail read also applies the minimal initial window (SPEC §2.5); an increment at the cursor never drops the
-     * previous turn.
-     *
-     * @param frame the read whose [AntigravityTranscriptFrame.data] and start are applied.
-     * @param tail `true` for a bounded tail read, which replaces the window, or `false` for an increment at the cursor.
-     */
-    private fun applyData(frame: AntigravityTranscriptFrame, tail: Boolean) {
-        if (tail) {
-            lines.clear()
-            rawBytes = 0L
-            cursor = null
-            windowStart = 0L
-            detached = false
-            paged = false
-            skippingLongLine = false
-        }
-        val dropLeadingPartial = tail || skippingLongLine
-        val split = splitTranscriptLines(frame.start, frame.data, dropLeadingPartial)
-        if (split.lines.isEmpty()) {
-            val fragmented = frame.start > 0L && dropLeadingPartial &&
-                frame.data.isNotEmpty() && frame.data.indexOf(NEWLINE) < 0
-            if (frame.data.size >= MAX_BYTES || fragmented) {
-                // One line is larger than a read: skip forward instead of fetching the same fragment forever.
-                cursor = frame.start + frame.data.size
-                skippingLongLine = true
-            } else {
-                // A short trailing segment without a newline stays pending; the cursor does not move past it.
-                cursor = split.cursor
-                skippingLongLine = false
-            }
-        } else {
-            for (line in split.lines) {
-                lines += line
-                rawBytes += line.bytes.size + 1L
-            }
-            cursor = split.cursor
-            skippingLongLine = false
-        }
-        trimOldest(initialTail = tail)
-    }
-
-    /**
-     * Drops the oldest lines until the loaded window is within the byte and item caps, re-mapping after a drop.
-     *
-     * On a fresh tail the window is first moved to the line holding the most recent user prompt, so the first screen is
-     * the current turn instead of every entry the tail happened to contain.
-     *
-     * @param initialTail whether this is a fresh tail read rather than an increment at the cursor.
-     */
-    private fun trimOldest(initialTail: Boolean) {
-        if (lines.isEmpty()) {
-            items = emptyList()
-            return
-        }
-        var mapped = mapper.mapDetailed(lines)
-        if (initialTail && !paged) {
-            val initialDrop = initialTailDropCount(mapped.items, mapped.perLine)
-            if (initialDrop > 0) {
-                val droppedBytes = lines.subList(0, initialDrop).sumOf { it.bytes.size + 1L }
-                lines.subList(0, initialDrop).clear()
-                rawBytes -= droppedBytes
-                windowStart = lines.first().offset
-                mapped = mapper.mapDetailed(lines)
-            }
-        }
-        val byteCap = if (paged) PAGED_WINDOW_BYTES else MAX_WINDOW_BYTES
-        val itemCap = if (paged) PAGED_ITEMS else MAX_ITEMS
-        if (rawBytes <= byteCap && mapped.items.size <= itemCap) {
-            items = mapped.items
-            windowStart = lines.first().offset
-            return
-        }
-        if (paged) {
-            // The user is reading history: keep the pages that were loaded and pause the feed instead of dropping them.
-            detached = true
-            items = mapped.items
-            windowStart = lines.first().offset
-            return
-        }
-        var drop = 0
-        var droppedBytes = 0L
-        var droppedItems = 0
-        val keepAtLeast = lines.size - 1
-        while (drop < keepAtLeast) {
-            val line = lines[drop]
-            droppedBytes += line.bytes.size + 1L
-            droppedItems += mapped.perLine[drop]
-            drop++
-            if (rawBytes - droppedBytes <= MAX_WINDOW_BYTES && mapped.items.size - droppedItems <= MAX_ITEMS) {
-                break
-            }
-        }
-        if (drop == 0) {
-            items = mapped.items
-            windowStart = lines.first().offset
-            return
-        }
-        lines.subList(0, drop).clear()
-        rawBytes -= droppedBytes
-        windowStart = lines.first().offset
-        items = mapper.map(lines)
-    }
-
-    /** Bounds a backwards window: trims the newest lines and pauses appends once history is very large. */
-    private fun trimPagedWindow() {
-        if (lines.isEmpty()) {
-            items = emptyList()
-            return
-        }
-        val mapped = mapper.mapDetailed(lines)
-        if (rawBytes <= PAGED_WINDOW_BYTES && mapped.items.size <= PAGED_ITEMS) {
-            items = mapped.items
-            return
-        }
-        detached = true
-        var drop = 0
-        var droppedBytes = 0L
-        var droppedItems = 0
-        while (drop < lines.size - 1) {
-            val index = lines.size - 1 - drop
-            val line = lines[index]
-            droppedBytes += line.bytes.size + 1L
-            droppedItems += mapped.perLine[index]
-            drop++
-            if (rawBytes - droppedBytes <= PAGED_WINDOW_BYTES && mapped.items.size - droppedItems <= PAGED_ITEMS) {
-                break
-            }
-        }
-        if (drop > 0) {
-            lines.subList(lines.size - drop, lines.size).clear()
-            rawBytes -= droppedBytes
-        }
-        items = mapper.map(lines)
-    }
-
     /** Starts a new conversation: every byte, item, cursor and file identity of the previous one is discarded. */
     private fun adopt(next: AntigravitySessionRef, now: Long) {
         session = next
@@ -410,15 +272,8 @@ class AntigravityTranscriptReader(
 
     /** Drops the loaded conversation but keeps the session identity and cached path. */
     private fun resetWindow() {
-        lines.clear()
-        rawBytes = 0L
-        cursor = null
-        windowStart = 0L
-        detached = false
-        paged = false
-        skippingLongLine = false
+        window.reset()
         lastFileId = null
-        items = emptyList()
     }
 
     /** The current state as a [ChatRead], with [ChatReadStatus.Ready] by default. */
@@ -428,10 +283,10 @@ class AntigravityTranscriptReader(
         reason: ChatReadReason? = null,
     ): ChatRead = ChatRead(
         status = status,
-        items = items,
+        items = window.items,
         hasEarlier = hasEarlier,
         sessionId = session?.sessionId,
-        detached = detached,
+        detached = window.detached,
         sessionChanged = sessionChanged,
         reason = reason,
     )
@@ -546,35 +401,14 @@ class AntigravityTranscriptReader(
         /** The first read's window and each steady read's cap. */
         const val MAX_BYTES: Int = AntigravityTranscriptCommand.MAX_BYTES
 
-        /** One backward page. */
-        const val EARLIER_BYTES: Int = 256 * 1024
-
-        /** The loaded window's cap while following the tail. */
-        const val MAX_WINDOW_BYTES: Long = 1024 * 1024
-
-        /** The most normalized items kept while following the tail. */
-        const val MAX_ITEMS: Int = 200
-
-        /** The loaded window's cap while paging backwards, before appends pause. */
-        const val PAGED_WINDOW_BYTES: Long = 3L * 1024 * 1024
-
-        /** The most normalized items kept while paging backwards, before appends pause. */
-        const val PAGED_ITEMS: Int = 600
-
         /** The bytes one detached read requests: enough for the size and file checks, not for the transcript. */
         const val DETACHED_PROBE_BYTES: Int = 1
-
-        /** Bounded drain cap per refresh (up to 4 x 256 KiB = 1 MiB), also covering reset/truncation + tail. */
-        const val MAX_EXECS_PER_REFRESH: Int = 4
 
         /** How long a quiet transcript waits before discovery is tried again. */
         const val RELOCATE_STALE_MS: Long = 5_000L
 
         /** The shortest interval between discovery runs. */
         const val RELOCATE_INTERVAL_MS: Long = 10_000L
-
-        /** The line separator byte, used only to recognise a read wholly inside a giant line. */
-        const val NEWLINE: Byte = 10
     }
 }
 

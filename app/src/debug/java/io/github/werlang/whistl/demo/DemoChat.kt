@@ -5,6 +5,8 @@ import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
 import io.github.werlang.whistl.core.chat.ChatHarnessNames
 import io.github.werlang.whistl.core.chat.ChatNoticeKind
 import io.github.werlang.whistl.core.chat.ChatNoticeLevel
+import io.github.werlang.whistl.core.chat.ChatPrompt
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.core.chat.ChatToolStatus
@@ -87,6 +89,20 @@ class DemoChatTranscriptService : ChatTranscriptService {
                 sessionId = DEMO_SESSION_ID,
             )
         }
+
+        /** The demo's window always reaches its newest message. */
+        override suspend fun later(): ChatRead = refresh()
+
+        override suspend fun seek(promptId: Long): ChatRead {
+            if (conversation.items.none { it.id == promptId }) earlier()
+            val read = refresh()
+            return if (read.items.any { it.id == promptId }) read else read.copy(status = ChatReadStatus.ReadError)
+        }
+
+        override suspend fun indexPrompts(): ChatPromptIndex = ChatPromptIndex(
+            prompts = (conversation.earlier + conversation.items).filterIsInstance<ChatItem.User>().map { ChatPrompt(it.id, it.text) },
+            complete = true,
+        )
 
         override suspend fun latest(): ChatRead {
             earlierLoaded = false

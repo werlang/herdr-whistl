@@ -1,9 +1,13 @@
 #!/bin/sh
 # Fixed, read-only Antigravity CLI transcript locator and reader for machine.exec.
 #
-# Every value arrives as a positional parameter; nothing is interpolated into this body. Two modes:
+# Every value arrives as a positional parameter; nothing is interpolated into this body. Three modes:
 #   locate <cwd> <created_ms> <session_hint> <pid> <max_candidates> <current_rel_path> <hint_priority>
 #   read <relative transcript path> <offset> <max_bytes> <end_offset>
+#   index <relative transcript path> <offset> <max_bytes> <block_bytes>
+#
+# The index mode answers like read, but @data carries the prompt candidates found in the next block_bytes (see
+# index_block) instead of the bytes themselves.
 #
 # <hint_priority> is 1 for a strong resume hint and 0 for a caller that knows only a weak initial-argv reading; an
 # omitted value is read as 0. The reader sends 1: a valid hint whose transcript is not written yet waits for its UUID,
@@ -42,8 +46,9 @@
 #   @end
 #   @error nohome | @error nobase64 | @error badpath | @error badmode
 #
-# The command needs only sh builtins plus head, tail, wc, stat, base64 and sleep and, on Linux, readlink; lsof is used
-# only when /proc is absent and the program is installed. python3 is optional and only used for the metadata fallback.
+# The command needs only sh builtins plus head, tail, wc, stat, base64, sleep, dd and awk for the index and, on Linux,
+# readlink; lsof is used only when /proc is absent and the program is installed. python3 is optional and only used for the
+# metadata fallback.
 
 mode=$1
 
@@ -61,6 +66,55 @@ if ! command -v base64 >/dev/null 2>&1; then
 fi
 
 printf '@whistl-antigravity 1\n'
+
+# Scans $4 bytes of $1 from the line start $3 for prompts and prints the candidates: "<offset> <line start>" each, then
+# "@next <offset> <1 when the file goes on>". Only whole lines count: the scan stops before an unfinished last line and
+# before anything written after the file had $2 bytes, and a line that crosses the end of the block is read to its newline.
+# The output stays under $5 bytes. The fields a harness writes after the text are checked here, on the whole line, because
+# only its first 2 KiB are sent; a quote inside a JSON string is escaped, so a pattern with bare quotes matches keys only.
+# dd starts at a 64 KiB boundary and awk skips to $3, because the tail of macOS copies byte by byte.
+index_block() {
+    dd if="$1" bs=65536 skip=$(($3 / 65536)) 2>/dev/null |
+        LC_ALL=C awk -v pos=$(($3 / 65536 * 65536)) -v from="$3" -v size="$2" -v stop=$(($3 + $4)) -v cap="$5" '
+        function wanted() { return $0 ~ /"type" *: *"USER_INPUT"/ }
+        # Drops the context blocks the app hides, which could fill the kept start and leave the prompt out of it.
+        function visible(line,   kept, rest, end_tag, at) {
+            while (match(line, /<(system-reminder|local-command-[a-z]+|task-notification|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EXTREMELY_IMPORTANT|user_info|context)[ >]/)) {
+                rest = substr(line, RSTART)
+                end_tag = "</" substr(rest, 2, RLENGTH - 2) ">"
+                at = index(rest, end_tag)
+                if (at) {
+                    kept = kept substr(line, 1, RSTART - 1)
+                    line = substr(rest, at + length(end_tag))
+                } else {
+                    kept = kept substr(line, 1, RSTART + RLENGTH - 1)
+                    line = substr(rest, RLENGTH + 1)
+                }
+            }
+            return kept line
+        }
+        function emit(line) {
+            if (length(line) > 2048) {
+                # An image before the text would push it out of the kept start.
+                gsub(/"(data|image_url)":"[^"\\]*"/, "\"data\":\"\"", line)
+                line = substr(visible(line), 1, 2048)
+            }
+            line = sprintf("%.0f ", pos) line
+            if (used + length(line) + 1 > cap) return 0
+            used += length(line) + 1
+            print line
+            return 1
+        }
+        {
+            after = pos + length($0) + 1
+            if (pos < from) { pos = after; next }
+            if (after > size) { more = 0; exit }
+            if (wanted() && !emit($0)) { more = 1; exit }
+            pos = after
+            if (pos >= stop) { more = pos < size; exit }
+        }
+        END { printf "@next %.0f %d\n", pos, more }'
+}
 
 is_uuid() {
     case $1 in
@@ -488,7 +542,7 @@ EOF
     printf '@more %s\n' "$more"
     printf '@end\n'
     ;;
-read)
+read|index)
     rel=$2
     offset=$3
     max=$4
@@ -527,6 +581,15 @@ read)
     id=$(file_id "$file")
     [ -n "$id" ] && printf '@fileid %s\n' "$id"
 
+    if [ "$mode" = index ]; then
+        printf '@start %s\n' "$offset"
+        printf '@data\n'
+        if [ "$offset" -le "$size" ]; then
+            index_block "$file" "$size" "$offset" "$end" "$max" | base64
+        fi
+        printf '@end\n'
+        exit 0
+    fi
     if [ "$offset" = "-1" ]; then
         start=$((size - max))
         length=$max

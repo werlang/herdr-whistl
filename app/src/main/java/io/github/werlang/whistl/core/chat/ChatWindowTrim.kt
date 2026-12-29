@@ -22,3 +22,29 @@ internal fun initialTailDropCount(
     }
     return 0
 }
+
+/**
+ * How many of the oldest entries to drop so the rest fits both caps. The newest entry always stays.
+ *
+ * @param sizes each entry's bytes, oldest first.
+ * @param perEntry how many items each entry contributed, in the same order.
+ */
+internal fun oldestDropCount(sizes: LongArray, perEntry: IntArray, byteCap: Long, itemCap: Int): Int =
+    dropCount(sizes.indices, sizes, perEntry, byteCap, itemCap)
+
+/** The mirror of [oldestDropCount] at the newest edge. The oldest entry always stays. */
+internal fun newestDropCount(sizes: LongArray, perEntry: IntArray, byteCap: Long, itemCap: Int): Int =
+    dropCount(sizes.indices.reversed(), sizes, perEntry, byteCap, itemCap)
+
+private fun dropCount(order: IntProgression, sizes: LongArray, perEntry: IntArray, byteCap: Long, itemCap: Int): Int {
+    var bytes = sizes.sum()
+    var items = perEntry.sum()
+    var drop = 0
+    for (entry in order) {
+        if ((bytes <= byteCap && items <= itemCap) || drop >= sizes.size - 1) break
+        bytes -= sizes[entry]
+        items -= perEntry[entry]
+        drop++
+    }
+    return drop
+}

@@ -12,12 +12,13 @@ internal data class CodexLocateRequest(
     val metaMaxBytes: Int = CodexTranscriptCommand.MAX_META_BYTES,
 )
 
-/** One read request for the fixed Codex transcript command. */
+/** One read request for the fixed Codex transcript command. With [indexBlock] it scans that many bytes for prompts. */
 internal data class CodexReadRequest(
     val relPath: String,
     val offset: Long = -1L,
     val maxBytes: Int = CodexTranscriptCommand.MAX_BYTES,
     val endOffset: Long? = null,
+    val indexBlock: Long? = null,
 )
 
 /** Why a read produced no frame. These are fixed values, never the machine's message. */
@@ -147,17 +148,19 @@ internal object CodexTranscriptCommand {
         val end = request.endOffset
         require(end == null || end >= 0L) { "end offset must be non-negative" }
         require(end == null || request.offset < 0L || end >= request.offset) { "end offset must not precede the start" }
+        val block = request.indexBlock
+        require(block == null || (request.offset >= 0L && block > 0L)) { "an index scan needs a position and a block" }
         val maxBytes = request.maxBytes.coerceIn(1, MAX_BYTES)
         return listOf(
             "sh",
             "-c",
             script,
             POSITIONAL_NAME,
-            "read",
+            if (block != null) "index" else "read",
             request.relPath,
             request.offset.toString(),
             maxBytes.toString(),
-            end?.toString().orEmpty(),
+            (block ?: end)?.toString().orEmpty(),
             MAX_META_BYTES.toString(),
         )
     }

@@ -101,7 +101,7 @@ internal data class OpenCodeTranscriptFrame(
 /**
  * The fixed `machine.exec` command that reads an OpenCode session from its SQLite store (SPEC §2.5, §5).
  *
- * The Python body is an asset and is constant; [pollArgv] and [earlierArgv] only append separate positional parameters.
+ * The Python body is an asset and is constant; the argv builders only append separate positional parameters.
  * Values are bound with `?` in fixed statements, so a title or directory carrying quotes, `%`, `_` or SQL keywords is
  * data, never SQL. The command is read-only: `mode=ro`, a WAL database without sidecars is refused before SQLite can
  * create them, and nothing is written on the machine.
@@ -112,6 +112,9 @@ internal object OpenCodeTranscriptCommand {
 
     /** The newest rows an initial poll asks for. */
     const val DEFAULT_LIMIT: Int = 20
+
+    /** The most prompts one index page asks for. */
+    const val INDEX_LIMIT: Int = 200
 
     /** The asset path of the fixed Python body. */
     const val ASSET_PATH: String = "chat/opencode-transcript.py"
@@ -201,6 +204,39 @@ internal object OpenCodeTranscriptCommand {
             request.sessionId,
             request.beforeSeq.toString(),
             limit.toString(),
+        )
+    }
+
+    /**
+     * Builds the argv for one forward page that starts at a row.
+     *
+     * @throws IllegalArgumentException when the session id is not `ses_…` or the position is negative.
+     */
+    fun fromArgv(script: String, sessionId: String, firstSeq: Long): List<String> =
+        forwardArgv(script, "from", sessionId, firstSeq, DEFAULT_LIMIT)
+
+    /**
+     * Builds the argv for one page of prompts after a row.
+     *
+     * @throws IllegalArgumentException when the session id is not `ses_…` or the position is negative.
+     */
+    fun indexArgv(script: String, sessionId: String, afterSeq: Long, limit: Int = INDEX_LIMIT): List<String> =
+        forwardArgv(script, "index", sessionId, afterSeq, limit)
+
+    private fun forwardArgv(script: String, mode: String, sessionId: String, seq: Long, limit: Int): List<String> {
+        require(SESSION_ID.matches(sessionId)) { "session id is not valid" }
+        require(seq >= 0L) { "seq must be non-negative" }
+        return listOf(
+            "sh",
+            "-c",
+            TRAMPOLINE,
+            TRAMPOLINE_LABEL,
+            script,
+            DB_PATH,
+            mode,
+            sessionId,
+            seq.toString(),
+            limit.coerceIn(1, 1_000).toString(),
         )
     }
 

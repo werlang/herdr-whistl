@@ -419,16 +419,12 @@ class OpenCodeTranscriptReaderTest {
         assertEquals("u-42", (olderUsers.items.first() as ChatItem.User).text)
         assertTrue(olderUsers.hasEarlier)
 
-        val corruptPage = subject.earlier()
-
-        assertEquals(ChatReadStatus.Ready, corruptPage.status)
-        assertEquals("a corrupt page changed the visible window", 20, corruptPage.items.size)
-        assertEquals("u-42", (corruptPage.items.first() as ChatItem.User).text)
-        assertTrue("the corrupt page did not move to seq 21", corruptPage.hasEarlier)
-
+        // The next page is wholly corrupt: one request crosses it instead of answering with an unchanged window.
+        machine.clearCalls()
         val start = subject.earlier()
 
         assertEquals(ChatReadStatus.Ready, start.status)
+        assertEquals(2, machine.calls.size)
         assertEquals("hello world", (start.items.first() as ChatItem.User).text)
         assertTrue(start.items.any { it is ChatItem.User && it.text == "u-8" })
         assertFalse(start.hasEarlier)
@@ -745,6 +741,118 @@ class OpenCodeTranscriptReaderTest {
         assertEquals(ChatReadStatus.Ready, drained.status)
         assertTrue("expected more than one poll to drain frame.more", machine.calls.size >= 2)
         assertEquals("final drained reply", (drained.items.last() as ChatItem.Assistant).text)
+    }
+
+    /**
+     * Fills `ses_main` with [count] rows: a prompt every fifth one, one of them longer than an index row keeps, replies of
+     * 6 KB otherwise, a slash echo and a corrupt row. The update times run against the order of the rows.
+     */
+    private fun longTranscript(count: Int) {
+        clearMessages()
+        val code = """
+            import json, sqlite3, sys
+            c = sqlite3.connect(sys.argv[1])
+            for seq in range(1, int(sys.argv[2]) + 1):
+                kind = 'user' if seq % 5 == 1 else 'assistant'
+                text = 'p-%d' % seq
+                if seq == 11: text = '<context>' + 'c' * 5000 + '</context>' + text
+                if seq == 16: text = '/model'
+                if seq == 21: text = text + ' ' + 'é漢' * 3000
+                data = {'text': text, 'files': [{}]} if kind == 'user' else {'content': [{'type': 'text', 'text': 'r-%d-' % seq + 'z' * 6000}]}
+                raw = 'not json' if seq == 26 else json.dumps(data)
+                c.execute("insert into session_message values (?,?,?,?,?,?,?)", ('x%d' % seq, 'ses_main', kind, seq, 1, 900000 - seq, raw))
+            c.commit()
+            c.close()
+        """.trimIndent()
+        val (exit, output) = store.python(code, store.database.absolutePath, count.toString())
+        assertEquals(output, 0, exit)
+    }
+
+    private fun seqs(read: ChatRead): List<Long> = read.items.map { it.id / 4096L }
+
+    @Test
+    fun aJumpRunsOneCommandAndReadingOnReachesTheLiveEndWithoutGaps() = runBlocking {
+        longTranscript(700)
+        val subject = reader()
+        val initial = subject.refresh()
+        machine.clearCalls()
+
+        var read = subject.seek(41L * 4096L)
+
+        assertEquals(ChatReadStatus.Ready, read.status)
+        assertEquals(1, machine.calls.size)
+        assertEquals(41L * 4096L, read.items.first().id)
+        assertTrue(read.detached && read.hasEarlier)
+        assertEquals("a poll leaves the place alone", read.items, subject.refresh().items)
+
+        val seen = LinkedHashSet(seqs(read))
+        var pages = 0
+        while (read.detached && pages++ < 100) {
+            read = subject.later()
+            assertEquals(ChatReadStatus.Ready, read.status)
+            seen += seqs(read)
+        }
+        assertFalse("still detached after $pages pages", read.detached)
+        assertEquals((41L..700L).toList(), seen.toList())
+        assertTrue("the oldest rows left", read.hasEarlier && seqs(read).first() > 41L)
+
+        store.append(701, "user", """{"text":"fresh","files":[]}""", 900_001L)
+        subject.updateReading(atTail = true)
+        // The fixture's update times run backwards, so the polls first replay its older rows, a few pages each.
+        var live = subject.refresh()
+        var polls = 1
+        while (seqs(live).last() < 701L && polls++ < 12) live = subject.refresh()
+        assertEquals("fresh", (live.items.last() as ChatItem.User).text)
+        assertEquals("a live window has no gap", seqs(live), (seqs(live).first()..701L).toList())
+
+        for (bad in listOf(42L * 4096L, 41L * 4096L + 1, 9_999L * 4096L, -1L)) {
+            val refused = subject.seek(bad)
+            assertEquals("$bad", ChatReadStatus.ReadError, refused.status)
+            assertEquals(live.items, refused.items)
+        }
+        assertTrue(initial.items.isNotEmpty())
+    }
+
+    @Test
+    fun pagingBackPastTheCapsCutsTheEdgeNobodyIsReading() = runBlocking {
+        longTranscript(700)
+        val subject = reader()
+        var read = subject.refresh()
+        while (read.hasEarlier) read = subject.earlier()
+        assertTrue(read.detached)
+        assertEquals(1L, seqs(read).first())
+        val cut = seqs(read).last()
+        assertTrue("cut at $cut", cut < 700L)
+        assertTrue("the next page joins the cut", cut + 1 in seqs(subject.later()))
+    }
+
+    @Test
+    fun theIndexListsThePromptsPagingShowsOnBothSchemas() = runBlocking {
+        longTranscript(120)
+        for (parts in listOf(true, false)) {
+            if (!parts) store.dropPartsTable()
+            val subject = OpenCodeTranscriptReader(terminal(), script, machine, indexLimit = 3)
+            assertTrue("no session yet", subject.indexPrompts().failed)
+            var read = subject.refresh()
+            while (read.hasEarlier) read = subject.earlier()
+            val paged = read.items.filterIsInstance<ChatItem.User>()
+
+            var index = subject.indexPrompts()
+            assertFalse(index.complete)
+            while (!index.complete && !index.failed) index = subject.indexPrompts()
+
+            assertEquals(paged.map { it.id }, index.prompts.map { it.id })
+            assertEquals(listOf("p-1", "p-6", "p-11", "p-21 é漢é"), index.prompts.take(4).map { it.text.take(8) })
+            assertEquals(index, subject.indexPrompts())
+        }
+        val subject = reader()
+        subject.refresh()
+        assertEquals(22, subject.indexPrompts().prompts.size)
+        // The newest rows were reverted: the index starts over instead of keeping prompts that are gone.
+        clearMessages()
+        store.append(1, "user", """{"text":"p-1","files":[]}""", 1_000_000L)
+        subject.indexPrompts()
+        assertEquals(listOf("p-1"), subject.indexPrompts().prompts.map { it.text })
     }
 
     @Test

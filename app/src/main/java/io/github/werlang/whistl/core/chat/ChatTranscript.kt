@@ -254,6 +254,26 @@ data class ChatRead(
     val reason: ChatReadReason? = null,
 )
 
+/**
+ * One prompt of the whole session, loaded or not.
+ *
+ * @property id the id its [ChatItem.User] has in the window, which [ChatTranscriptReader.seek] opens.
+ * @property text the prompt, possibly cut short.
+ */
+data class ChatPrompt(val id: Long, val text: String)
+
+/**
+ * The prompts found so far, from the start of the session.
+ *
+ * @property complete whether the scan reached the end of the transcript.
+ * @property failed whether the last call could not read; [prompts] keeps what earlier calls found.
+ */
+data class ChatPromptIndex(
+    val prompts: List<ChatPrompt> = emptyList(),
+    val complete: Boolean = false,
+    val failed: Boolean = false,
+)
+
 /** Runs one command on the agent's machine; [machineExec] in production, a local process in the tests. */
 fun interface ChatExec {
     /**
@@ -311,6 +331,16 @@ interface ChatTranscriptReader {
     }
 
     /**
+     * Tells the reader which edge of a long window may be dropped. The caller reports it before each read.
+     *
+     * @param atTail `true` while the person reads the newest messages: a window over its caps drops the oldest lines and
+     *   stays live. `false`, the default, keeps the history being read: it drops the newest lines or pauses appends.
+     */
+    fun updateReading(atTail: Boolean) {
+        // Readers without a bounded window have no edge to drop.
+    }
+
+    /**
      * Reads the new bytes since the previous refresh.
      *
      * @return the current window and how far the read got.
@@ -318,11 +348,36 @@ interface ChatTranscriptReader {
     suspend fun refresh(): ChatRead
 
     /**
-     * Reads one bounded page before the oldest loaded byte and prepends it.
+     * Reads before the oldest loaded entry and prepends it, in a few bounded pages at most, until something new is visible
+     * or the conversation starts. Pages read before a failure are kept.
      *
-     * @return the window after the page.
+     * @return the window after the pages.
      */
     suspend fun earlier(): ChatRead
+
+    /**
+     * Reads after the newest loaded entry of a [ChatRead.detached] window, dropping the oldest entries beyond the caps.
+     * Reaching the end of the transcript makes the window live again. A window that is not detached is returned as is.
+     *
+     * @return the window after the pages.
+     */
+    suspend fun later(): ChatRead
+
+    /**
+     * Replaces the window with one that starts exactly at a prompt, in one command. A failure keeps the window.
+     *
+     * @param promptId the id of a [ChatItem.User], from the window or from [indexPrompts].
+     * @return the new window, detached unless it already reaches the end of the transcript.
+     */
+    suspend fun seek(promptId: Long): ChatRead
+
+    /**
+     * Scans one more block of the transcript for prompts, from its start. Once complete, a call scans only what was added.
+     * It neither reads nor changes the window, so it may run beside any other read.
+     *
+     * @return every prompt found so far.
+     */
+    suspend fun indexPrompts(): ChatPromptIndex
 
     /**
      * Drops the loaded history and reads a fresh tail, so new messages append again.

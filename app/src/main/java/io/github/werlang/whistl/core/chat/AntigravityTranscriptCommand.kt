@@ -20,12 +20,13 @@ internal data class AntigravityLocateRequest(
     val maxCandidates: Int = AntigravityTranscriptCommand.DEFAULT_MAX_CANDIDATES,
 )
 
-/** One read request for the fixed Antigravity transcript command. */
+/** One read request for the fixed Antigravity transcript command. With [indexBlock] it scans that many bytes for prompts. */
 internal data class AntigravityReadRequest(
     val relPath: String,
     val offset: Long = -1L,
     val maxBytes: Int = AntigravityTranscriptCommand.MAX_BYTES,
     val endOffset: Long? = null,
+    val indexBlock: Long? = null,
 )
 
 /** Why a locate or read produced no frame. These are fixed values, never the machine's message. */
@@ -177,17 +178,19 @@ internal object AntigravityTranscriptCommand {
         val end = request.endOffset
         require(end == null || end >= 0L) { "end offset must be non-negative" }
         require(end == null || request.offset < 0L || end >= request.offset) { "end offset must not precede the start" }
+        val block = request.indexBlock
+        require(block == null || (request.offset >= 0L && block > 0L)) { "an index scan needs a position and a block" }
         val maxBytes = request.maxBytes.coerceIn(1, MAX_BYTES)
         return listOf(
             "sh",
             "-c",
             script,
             POSITIONAL_NAME,
-            "read",
+            if (block != null) "index" else "read",
             request.relPath,
             request.offset.toString(),
             maxBytes.toString(),
-            end?.toString().orEmpty(),
+            (block ?: end)?.toString().orEmpty(),
         )
     }
 
