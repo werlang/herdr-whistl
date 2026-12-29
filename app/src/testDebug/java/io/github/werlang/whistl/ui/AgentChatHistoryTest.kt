@@ -36,6 +36,14 @@ import io.github.werlang.whistl.core.chat.ChatPrompt
 import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatToolAction
 import io.github.werlang.whistl.core.chat.ChatToolStatus
+import io.github.werlang.whistl.core.chat.ClaudeSession
+import io.github.werlang.whistl.core.chat.ClaudeTranscriptCommand
+import io.github.werlang.whistl.core.chat.ClaudeTranscriptReader
+import io.github.werlang.whistl.domain.Foreground
+import io.github.werlang.whistl.domain.Terminal
+import io.github.werlang.whistl.domain.TerminalState
+import io.github.werlang.whistl.support.Fixtures
+import io.github.werlang.whistl.support.LocalTranscriptExec
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_EARLIER_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_GROUP_TAG
 import io.github.werlang.whistl.ui.agent.AGENT_CHAT_OUTLINE_LIST_TAG
@@ -52,15 +60,20 @@ import io.github.werlang.whistl.ui.agent.ChatUiState
 import io.github.werlang.whistl.ui.components.MinTouchTarget
 import io.github.werlang.whistl.ui.theme.WhistlTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import kotlin.math.abs
 
 /**
@@ -72,6 +85,9 @@ import kotlin.math.abs
 @Config(qualifiers = "en-rUS-w411dp-h891dp-xxhdpi")
 class AgentChatHistoryTest : ScreenHarness() {
     private val app get() = RuntimeEnvironment.getApplication()
+
+    @get:Rule
+    val temp = TemporaryFolder()
 
     /** A history whose pages arrive a moment after they are asked for, as a machine's do. */
     private class History(initial: ChatUiState, val pages: ArrayDeque<List<ChatItem>> = ArrayDeque()) {
@@ -255,6 +271,111 @@ class AgentChatHistoryTest : ScreenHarness() {
         assertEquals("down", opening to 1, history.asked to history.later)
         scrollBy(-200f)
         assertEquals("up", opening + 8 to 1, history.asked to history.later)
+    }
+
+    /** A drag too short to hide the last row, so the tail is still followed. */
+    private fun dragUpALittle() {
+        composeRule.onNodeWithTag(AGENT_CHAT_TAG).performTouchInput {
+            down(center)
+            repeat(10) {
+                moveBy(Offset(0f, 30f))
+                advanceEventTime(30)
+            }
+            advanceEventTime(300)
+            up()
+        }
+        settle()
+    }
+
+    @Test
+    fun aGestureThatNeededNoPageIsOverAndNothingIsAskedForItLater() {
+        val tail = ChatItem.Assistant(9900, "tail" + "\nmore".repeat(60))
+        val history = History(ready(replies(9000, 60) + tail, hasEarlier = true), ArrayDeque(List(20) { emptyList() }))
+        show(history)
+        dragUpALittle()
+        assertEquals("the top was far", 0, history.asked)
+
+        // The live window drops its oldest text and what is left fits the screen.
+        composeRule.runOnIdle { history.state = history.state.copy(items = replies(9950, 3)) }
+        settle()
+        assertFalse("a past gesture asked for a page: ${history.askedByUser}", true in history.askedByUser)
+
+        swipeToOlder()
+        assertEquals("the next gesture has its pages", List(8) { true }, history.askedByUser)
+    }
+
+    /**
+     * The production Claude reader over a synthetic transcript, told where the user reads as the view model tells it. The
+     * agent works long after a short drag that loaded nothing: the chat stays live, with its last answer.
+     */
+    @Test
+    fun aLongRunOfToolsAfterAShortDragStaysLive() {
+        assumeTrue(LocalTranscriptExec.available())
+        fun user(text: String) = """{"type":"user","message":{"content":"$text"}}""" + "\n"
+        fun reply(text: String) = """{"type":"assistant","message":{"content":[{"type":"text","text":"$text"}]}}""" + "\n"
+        val command = "x".repeat(1_000)
+        fun call(id: Int) =
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t$id","name":"Bash","input":{"command":"$command"}}]}}""" + "\n"
+
+        val home = temp.newFolder()
+        File(home, ".claude/sessions").mkdirs()
+        File(home, ".claude/sessions/$READER_PID.json").writeText("""{"pid":$READER_PID,"sessionId":"sid1","cwd":"/home/u/project"}""")
+        val file = File(home, ".claude/projects/${ClaudeSession.projectDir("/home/u/project")}/sid1.jsonl")
+        file.parentFile!!.mkdirs()
+        val old = (0 until 400).joinToString("") { user("old prompt $it") + reply("old answer $it " + "y".repeat(600)) }
+        file.writeText(old + user("question") + reply("A long answer that wraps over the lines. ".repeat(80)))
+        val script = File(Fixtures.repoRoot(), "app/src/main/assets/${ClaudeTranscriptCommand.ASSET_PATH}").readText()
+        val reader = ClaudeTranscriptReader(READER_TERMINAL, script, LocalTranscriptExec(home))
+
+        var tail = true
+        var state by mutableStateOf(ready(emptyList()))
+        var requests by mutableIntStateOf(0)
+        val asked = mutableListOf<Boolean>()
+        fun read(earlier: Boolean) {
+            reader.updateReading(tail && !(earlier && asked.last()))
+            val result = runBlocking { if (earlier) reader.earlier() else reader.refresh() }
+            state = ready(result.items, result.hasEarlier).copy(detached = result.detached)
+        }
+        fun poll(lines: String) {
+            composeRule.runOnIdle {
+                file.appendText(lines)
+                read(earlier = false)
+            }
+            settle()
+        }
+        read(earlier = false)
+        composeRule.setContent {
+            WhistlTheme(darkTheme = true) {
+                LaunchedEffect(requests) {
+                    if (requests > 0) {
+                        delay(40)
+                        read(earlier = true)
+                    }
+                }
+                ChatTranscript(
+                    state = state,
+                    onLoadEarlier = {
+                        asked += it
+                        state = state.copy(loadingEarlier = true)
+                        requests++
+                    },
+                    onRetry = {},
+                    onJumpToLatest = {},
+                    onReadingTail = { tail = it },
+                )
+            }
+        }
+        settle()
+        dragUpALittle()
+        assertTrue("the drag left the tail, or loaded: $tail, $asked", tail && true !in asked)
+
+        poll(user("do the big job"))
+        for (batch in 0 until 40) poll((batch * 10 until batch * 10 + 10).joinToString("", transform = ::call))
+        poll(reply("FINAL ANSWER"))
+        assertFalse("a past gesture asked for a page: $asked", true in asked)
+        assertFalse("the live chat was detached", state.detached)
+        assertTrue("the last answer is not in the window", state.items.any { (it as? ChatItem.Assistant)?.text == "FINAL ANSWER" })
+        composeRule.onNodeWithText("FINAL ANSWER", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -590,5 +711,31 @@ class AgentChatHistoryTest : ScreenHarness() {
         composeRule.onNodeWithText(app.getString(R.string.agent_chat_retry)).performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(true, false, true), history.outline)
+    }
+
+    private companion object {
+        /** A PID no process of this host has. */
+        const val READER_PID: Long = 999_999_999L
+
+        val READER_TERMINAL: Terminal = Terminal(
+            address = "t1",
+            name = "claude",
+            argv = listOf("claude"),
+            cwd = "/home/u/project",
+            labels = emptyMap(),
+            state = TerminalState.Live,
+            status = null,
+            turn = 0,
+            exitCode = null,
+            createdMs = null,
+            finishedMs = null,
+            title = null,
+            pid = READER_PID,
+            signal = null,
+            reason = null,
+            keep = false,
+            agentApp = "claude-code",
+            foreground = Foreground(pid = READER_PID, name = "claude", argv = listOf("claude"), cwd = "/home/u/project"),
+        )
     }
 }

@@ -61,17 +61,18 @@ internal enum class ChatPageWay { Earlier, Later }
 /**
  * How many pages may still load without the user doing anything, and which way. Every scroll of theirs renews it, so
  * holding the top of the list never walks a long session by itself, and a jump to a prompt loads nothing until they move.
+ * What a gesture did not use ends with it: a page it did not need then must not leave the live tail later.
  *
  * Pages load only the way of the last scroll. A window at its caps may fit the screen, so both of its edges are near at
  * once; loading at both would make each page drop what the other one brought.
  */
 internal class ChatPageBudget {
-    /** The way of the last scroll, or `null` before the first one: then only earlier pages fill the screen. */
+    /** The way of the gesture whose pages may still load, or `null` without one: then only earlier pages fill the screen. */
     var way: ChatPageWay? by mutableStateOf(null)
         private set
 
     /** Whether the current gesture moved already, and how far it went against [way]. */
-    private var moved: Boolean = false
+    private var moved: Boolean by mutableStateOf(false)
     private var turned: Float = 0f
 
     /** Changes at every gesture, so an effect that spent its pages looks again. */
@@ -79,6 +80,9 @@ internal class ChatPageBudget {
         private set
     private var earlier: Int = CHAT_PAGES_UNASKED
     private var later: Int = 0
+
+    /** Whether the user let go of the list and the pages of that gesture may still load. */
+    val chaining: Boolean get() = way != null && !moved
 
     /** The list rests, or a new drag took over: the next movement is another gesture. */
     fun rest() {
@@ -123,7 +127,7 @@ internal class ChatPageBudget {
         way = null
     }
 
-    /** The window was placed at a prompt. */
+    /** Nothing more loads until the user moves: the window was placed at a prompt, or the last gesture needs no page. */
     fun hold() {
         earlier = 0
         later = 0

@@ -122,7 +122,8 @@ and image attachment cards); user turns, tool output and notices remain plain te
 The list draws **rows**, not items: `chatBlocks` (`ui/agent/ToolGroups.kt`) groups the window once per read, on the view
 model's `chatWork` dispatcher, and `chatRows` expands the open groups. Every scroll index counts rows, and
 `indexOfItem` finds the row, or the closed group, that shows an item. `ChatPageBudget` (`ui/agent/ChatPaging.kt`) caps
-the automatic pages: 8 per gesture and direction, 3 earlier ones unasked, none after a jump to a prompt. A `LazyColumn`
+the automatic pages: 8 per gesture and direction, 3 earlier ones unasked, none after a jump to a prompt or once the
+gesture is over (at rest, no page in flight or needed). A `LazyColumn`
 follows its first row by key only when the key survives and moved about a hundred rows or fewer, so `chatAnchor`
 computes the position for the other cases and a `SideEffect` requests it before the layout that shows the new rows.
 

@@ -1734,6 +1734,15 @@ internal fun ChatTranscript(
         withFrameNanos { }
         if (listState.layoutInfo.viewportsAfter() <= CHAT_PAGE_AHEAD_VIEWPORTS && pages.takeLater()) currentOnLoadLater()
     }
+    // A gesture is over once the list rests, no page is in flight and none is needed. What it left must not be spent when
+    // the live window changes later: that page would count as asked for, and leave the tail. The wait covers the moment
+    // between a request, or a page that landed, and the state and layout that show it.
+    val gestureOver = pages.chaining && !state.loadingEarlier && !state.loadingLater && !wantsEarlier && !wantsLater
+    LaunchedEffect(gestureOver) {
+        if (!gestureOver) return@LaunchedEffect
+        delay(GESTURE_GAP_MS)
+        pages.hold()
+    }
 
     val currentPinned = pinnedUser
     val fromStart = !state.hasEarlier

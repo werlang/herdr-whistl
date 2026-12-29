@@ -298,7 +298,9 @@ and the label **New agent**.
    at a time, and each published page looks again, so short pages chain until the top is far. A drag, fling, key or
    accessibility scroll loads pages only the way it goes, at most 8 in a row: earlier ones going up, newer ones going
    down. The way is the movement asked for, so it counts even when everything fits the screen and the list cannot move,
-   and a gesture that turns back by more than the touch slop loads the new way. With no scroll at all, only 3 earlier
+   and a gesture that turns back by more than the touch slop loads the new way. A gesture is over once the list rests, no
+   page is in flight and none is needed: the pages it did not use are gone, so a window that shrinks later asks for
+   nothing in its name and a live chat stays live. With no scroll at all, only 3 earlier
    pages load, to fill the screen when a conversation opens. Nothing loads by itself after a failure, during a jump to a
    prompt or under a session notice, nor unless the state is ready or finished. The page in flight ("Loading…") and
    its Retry after a failure float over the top of the list: they take no row and move nothing, and Retry both clears
