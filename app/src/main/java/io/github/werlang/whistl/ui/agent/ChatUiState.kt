@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 
 /** Which surface of the Agent screen is showing. Terminal is the default (SPEC §2.5). */
@@ -63,7 +64,14 @@ enum class ChatUnsupportedReason {
  * @property hasEarlier whether a backward page can be loaded.
  * @property loadingEarlier whether a backward page is in flight.
  * @property earlierFailed whether the last backward page failed; the pagination row offers Retry.
- * @property detached whether the window is showing history and new bytes are not appended until Jump to latest.
+ * @property loadingLater whether a forward page of a detached window is in flight.
+ * @property laterFailed whether the last forward page failed; it is not retried until asked again.
+ * @property seekingPrompt the prompt the window is being opened at, while that read runs.
+ * @property seekFailed whether the last attempt to open the window at a prompt failed; the window did not change.
+ * @property promptIndex every prompt of the session found so far, or `null` before the outline was opened.
+ * @property indexing whether the session is being scanned for prompts.
+ * @property detached whether the window is showing history and new bytes are not appended until the reader pages forward to
+ *   the end or jumps to latest.
  * @property sessionNotice whether to show the transient "the conversation started over" notice.
  * @property unsupportedReason why [ChatAvailability.Unsupported] is showing, when known.
  * @property unsupportedHarness the canonical or defensive harness name for [ChatUnsupportedReason.NoAdapter], or `null`
@@ -78,11 +86,32 @@ data class ChatUiState(
     val hasEarlier: Boolean = false,
     val loadingEarlier: Boolean = false,
     val earlierFailed: Boolean = false,
+    val loadingLater: Boolean = false,
+    val laterFailed: Boolean = false,
+    val seekingPrompt: Long? = null,
+    val seekFailed: Boolean = false,
+    val promptIndex: ChatPromptIndex? = null,
+    val indexing: Boolean = false,
     val detached: Boolean = false,
     val sessionNotice: Boolean = false,
     val answeringQuestionIds: Set<Long> = emptySet(),
     val reveal: ChatReveal? = null,
-)
+) {
+    /** The state once no page request is in flight any more, whatever its result was. */
+    internal fun withoutPaging(): ChatUiState = copy(loadingEarlier = false, loadingLater = false, seekingPrompt = null)
+
+    /** The state with the conversation dropped, for a window that belongs to another program or session. */
+    internal fun withoutWindow(): ChatUiState = withoutPaging().copy(
+        items = emptyList(),
+        hasEarlier = false,
+        earlierFailed = false,
+        laterFailed = false,
+        seekFailed = false,
+        promptIndex = null,
+        indexing = false,
+        detached = false,
+    )
+}
 
 /**
  * The id of the only question card that may be answered by tap: the last [ChatItem.Question] whose status is

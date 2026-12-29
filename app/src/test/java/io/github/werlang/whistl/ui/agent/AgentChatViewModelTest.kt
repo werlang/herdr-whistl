@@ -3,6 +3,8 @@ package io.github.werlang.whistl.ui.agent
 import io.github.werlang.whistl.core.chat.ChatItem
 import io.github.werlang.whistl.core.chat.ChatQuestionStatus
 import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
+import io.github.werlang.whistl.core.chat.ChatPrompt
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
@@ -75,6 +77,30 @@ class AgentChatViewModelTest {
         var gate: CompletableDeferred<Unit>? = null
         var earlierGate: CompletableDeferred<Unit>? = null
         var latestGate: CompletableDeferred<Unit>? = null
+        var laterCount = 0
+        var laterGate: CompletableDeferred<Unit>? = null
+        var nextLater: () -> ChatRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(1, "hello"))) }
+        var seeks = mutableListOf<Long>()
+        var seekGate: CompletableDeferred<Unit>? = null
+        var nextSeek: (Long) -> ChatRead = { id -> ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(id, "prompt")), detached = true) }
+        var indexCount = 0
+        var indexGate: CompletableDeferred<Unit>? = null
+        var nextIndex: () -> ChatPromptIndex = { ChatPromptIndex(complete = true) }
+
+        /** Every `updateReading` value, and how many window reads were inside the reader at once at most. */
+        var tails = mutableListOf<Boolean>()
+        var maxConcurrentReads = 0
+        private var reads = 0
+
+        private suspend fun <T> reading(block: suspend () -> T): T {
+            reads++
+            maxConcurrentReads = maxOf(maxConcurrentReads, reads)
+            return try {
+                block()
+            } finally {
+                reads--
+            }
+        }
 
         /** What the fake says the terminal runs; tests can change it to simulate an `exec` to another harness. */
         var identity: (Terminal) -> ChatHarnessIdentity = {
@@ -95,22 +121,44 @@ class AgentChatViewModelTest {
             return object : ChatTranscriptReader {
                 override val hasEarlier: Boolean = true
 
-                override suspend fun refresh(): ChatRead {
+                override fun updateReading(atTail: Boolean) {
+                    tails += atTail
+                }
+
+                override suspend fun refresh(): ChatRead = reading {
                     refreshCount++
                     gate?.await()
-                    return nextRead()
+                    nextRead()
                 }
 
-                override suspend fun earlier(): ChatRead {
+                override suspend fun earlier(): ChatRead = reading {
                     earlierCount++
                     earlierGate?.await()
-                    return nextEarlier()
+                    nextEarlier()
                 }
 
-                override suspend fun latest(): ChatRead {
+                override suspend fun later(): ChatRead = reading {
+                    laterCount++
+                    laterGate?.await()
+                    nextLater()
+                }
+
+                override suspend fun seek(promptId: Long): ChatRead = reading {
+                    seeks += promptId
+                    seekGate?.await()
+                    nextSeek(promptId)
+                }
+
+                override suspend fun indexPrompts(): ChatPromptIndex {
+                    indexCount++
+                    indexGate?.await()
+                    return nextIndex()
+                }
+
+                override suspend fun latest(): ChatRead = reading {
                     latestCount++
                     latestGate?.await()
-                    return nextLatest()
+                    nextLatest()
                 }
             }
         }
@@ -743,6 +791,209 @@ class AgentChatViewModelTest {
             if (it is ChatItem.User) it.text else (it as ChatItem.Assistant).text
         })
         assertEquals(false, vm.state.value.chat.hasEarlier)
+    }
+
+    @Test
+    fun aJumpWaitsForThePollInFlightAndItsWindowIsTheOneShown() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        val pollGate = CompletableDeferred<Unit>()
+        fake.gate = pollGate
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals("a poll is in flight", 2, fake.refreshCount)
+
+        vm.onSeekPrompt(40_960L)
+        runCurrent()
+        assertEquals(40_960L, vm.state.value.chat.seekingPrompt)
+        assertTrue("the reader is not entered twice", fake.seeks.isEmpty())
+
+        fake.gate = null
+        pollGate.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(40_960L), fake.seeks)
+        assertEquals(1, fake.maxConcurrentReads)
+        val chat = vm.state.value.chat
+        assertEquals(listOf<ChatItem>(ChatItem.User(40_960L, "prompt")), chat.items)
+        assertTrue(chat.detached)
+        assertNull(chat.seekingPrompt)
+        assertFalse(chat.seekFailed)
+    }
+
+    @Test
+    fun aPollWaitsForTheJumpInFlight() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        fake.seekGate = CompletableDeferred()
+        vm.onSeekPrompt(8_192L)
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals("the poll stands behind the jump", 1, fake.refreshCount)
+        // A page gets its own, longer limit than a poll.
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(8_192L, vm.state.value.chat.seekingPrompt)
+        advanceTimeBy(11_001)
+        runCurrent()
+        assertTrue("twenty seconds are the limit", vm.state.value.chat.seekFailed)
+        assertNull(vm.state.value.chat.seekingPrompt)
+        assertEquals(1, fake.maxConcurrentReads)
+        assertEquals(2, fake.refreshCount)
+    }
+
+    @Test
+    fun aPromptInTheWindowNeedsNoReadAndCancelKeepsTheWindow() = chatTest {
+        val fake = FakeChat().apply {
+            nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(1, "shown"), ChatItem.Assistant(2, "hello"))) }
+        }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        val before = vm.state.value.chat
+
+        vm.onSeekPrompt(1)
+        runCurrent()
+        assertTrue(fake.seeks.isEmpty())
+        assertEquals(before, vm.state.value.chat)
+
+        val gate = CompletableDeferred<Unit>()
+        fake.seekGate = gate
+        vm.onSeekPrompt(4_096L)
+        runCurrent()
+        vm.onCancelSeek()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(4_096L), fake.seeks)
+        assertEquals("a cancelled jump publishes nothing", before, vm.state.value.chat)
+
+        fake.nextSeek = { ChatRead(ChatReadStatus.ReadError) }
+        vm.onSeekPrompt(4_096L)
+        runCurrent()
+        assertEquals(before.copy(seekFailed = true), vm.state.value.chat)
+        vm.onCancelSeek()
+        runCurrent()
+        assertEquals(before, vm.state.value.chat)
+    }
+
+    @Test
+    fun aLaterPageIsReadOnlyWhileDetachedAndReportsTheReadingEdge() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        vm.onLoadLaterChat()
+        runCurrent()
+        assertEquals(0, fake.laterCount)
+
+        vm.onSeekPrompt(4_096L)
+        vm.onChatReadingTail(false)
+        runCurrent()
+        fake.nextLater = { ChatRead(ChatReadStatus.ReadError) }
+        val gate = CompletableDeferred<Unit>()
+        fake.laterGate = gate
+        vm.onLoadLaterChat()
+        runCurrent()
+        assertTrue(vm.state.value.chat.loadingLater)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(vm.state.value.chat.laterFailed)
+        assertFalse(vm.state.value.chat.loadingLater)
+        assertEquals("the reader is told where the person reads", false, fake.tails.last())
+
+        fake.nextLater = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.User(4_096L, "prompt"), ChatItem.Assistant(8_192L, "end"))) }
+        vm.onLoadLaterChat()
+        runCurrent()
+        val chat = vm.state.value.chat
+        assertEquals(2, chat.items.size)
+        assertFalse(chat.detached || chat.laterFailed || chat.loadingLater)
+    }
+
+    @Test
+    fun theOutlineScansUntilCompleteAndClosingItStopsTheScan() = chatTest {
+        val fake = FakeChat()
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        assertEquals("nothing is scanned before the outline opens", 0, fake.indexCount)
+
+        val found = mutableListOf<ChatPrompt>()
+        fake.nextIndex = {
+            found += ChatPrompt(found.size * 4_096L, "p-${found.size}")
+            ChatPromptIndex(found.toList(), complete = found.size == 3)
+        }
+        vm.onOutlineOpen(true)
+        runCurrent()
+        assertEquals(3, fake.indexCount)
+        assertEquals(3, vm.state.value.chat.promptIndex?.prompts?.size)
+        assertFalse(vm.state.value.chat.indexing)
+        advanceTimeBy(6_001)
+        runCurrent()
+        assertEquals("a complete index is not scanned again by polls", 3, fake.indexCount)
+        vm.onOutlineOpen(false)
+
+        val gate = CompletableDeferred<Unit>()
+        fake.indexGate = gate
+        vm.onOutlineOpen(true)
+        runCurrent()
+        assertTrue(vm.state.value.chat.indexing)
+        vm.onOutlineOpen(false)
+        gate.complete(Unit)
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals("closing cancels the call and starts no other", 4, fake.indexCount)
+        assertFalse(vm.state.value.chat.indexing)
+        assertEquals("what was found stays", 3, vm.state.value.chat.promptIndex?.prompts?.size)
+    }
+
+    @Test
+    fun aFailedScanIsTriedAgainByTheNextPollAndDoesNotHoldThePollBack() = chatTest {
+        val fake = FakeChat().apply { nextIndex = { ChatPromptIndex(failed = true) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        vm.onOutlineOpen(true)
+        runCurrent()
+        assertEquals(1, fake.indexCount)
+        assertEquals(true, vm.state.value.chat.promptIndex?.failed)
+
+        fake.indexGate = CompletableDeferred()
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(2, fake.indexCount)
+        val polls = fake.refreshCount
+        advanceTimeBy(6_001)
+        runCurrent()
+        assertEquals("the window is polled while a block is scanned", polls + 2, fake.refreshCount)
+        assertEquals("one scan at a time", 2, fake.indexCount)
+    }
+
+    @Test
+    fun aNewSessionDropsTheIndexAndScansTheNewOne() = chatTest {
+        val fake = FakeChat().apply { nextIndex = { ChatPromptIndex(listOf(ChatPrompt(0, "old")), complete = true) } }
+        val (_, vm) = openAgent(fake)
+        vm.startChat()
+        runCurrent()
+        vm.onOutlineOpen(true)
+        runCurrent()
+        assertEquals("old", vm.state.value.chat.promptIndex?.prompts?.single()?.text)
+
+        val gate = CompletableDeferred<Unit>()
+        fake.indexGate = gate
+        fake.nextIndex = { ChatPromptIndex(listOf(ChatPrompt(0, "new")), complete = true) }
+        var changed = true
+        fake.nextRead = { ChatRead(ChatReadStatus.Ready, listOf(ChatItem.Assistant(5, "hi")), sessionChanged = changed).also { changed = false } }
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertNull(vm.state.value.chat.promptIndex)
+        assertTrue(vm.state.value.chat.indexing)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("new", vm.state.value.chat.promptIndex?.prompts?.single()?.text)
     }
 
     @Test

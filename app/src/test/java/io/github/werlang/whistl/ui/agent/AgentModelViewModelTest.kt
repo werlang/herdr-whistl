@@ -1,6 +1,7 @@
 package io.github.werlang.whistl.ui.agent
 
 import io.github.werlang.whistl.core.chat.ChatHarnessIdentity
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadStatus
 import io.github.werlang.whistl.core.chat.ChatTranscriptReader
@@ -159,6 +160,12 @@ class AgentModelViewModelTest {
                 }
 
                 override suspend fun earlier(): ChatRead = refresh()
+
+                override suspend fun later(): ChatRead = refresh()
+
+                override suspend fun seek(promptId: Long): ChatRead = refresh()
+
+                override suspend fun indexPrompts(): ChatPromptIndex = ChatPromptIndex(complete = true)
 
                 override suspend fun latest(): ChatRead = refresh()
             }

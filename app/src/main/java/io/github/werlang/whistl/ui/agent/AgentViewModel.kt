@@ -5,6 +5,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.werlang.whistl.core.chat.ChatItem
+import io.github.werlang.whistl.core.chat.ChatPromptIndex
 import io.github.werlang.whistl.core.chat.ChatRead
 import io.github.werlang.whistl.core.chat.ChatReadReason
 import io.github.werlang.whistl.core.chat.ChatReadStatus
@@ -56,6 +57,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -73,7 +75,10 @@ import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 /** Why the screen cannot type or send, or why the last action did not go through. */
 enum class AgentNotice {
@@ -449,6 +454,22 @@ class AgentViewModel(
     private var chatJob: Job? = null
     private val chatWake = Channel<Unit>(Channel.CONFLATED)
 
+    /**
+     * Held by every read that moves the reader's window, from the read to its publication. Without it a poll in flight and
+     * a jump to another prompt would join bytes of two places of the file, or publish them in the wrong order.
+     */
+    private val chatReads = Mutex()
+
+    /** The pages, jumps and fresh tails asked for and not finished, in flight or waiting for [chatReads]. */
+    private val chatPages = HashSet<Job>()
+
+    /** The jump to a prompt in flight, so a second tap or Cancel can replace it. */
+    private var chatSeekJob: Job? = null
+
+    /** The scan for prompts; one at a time, and outside [chatReads] because it does not touch the window. */
+    private var chatIndexJob: Job? = null
+    private var outlineOpen: Boolean = false
+
     /** How long the loop waits before its next automatic read: three seconds, or the error backoff (V3). */
     private var chatPollDelayMs: Long = CHAT_POLL_MS
 
@@ -625,15 +646,10 @@ class AgentViewModel(
                     if (identity is ChatHarnessIdentity.Supported && !(target.openCodePlaceholder && target.state == TerminalState.Live)) {
                         // The previous harness's items belong to another program; never show them under the new one.
                         chatState.update {
-                            it.copy(
+                            it.withoutWindow().copy(
                                 availability = ChatAvailability.Loading,
                                 unsupportedReason = null,
                                 unsupportedHarness = null,
-                                items = emptyList(),
-                                hasEarlier = false,
-                                loadingEarlier = false,
-                                earlierFailed = false,
-                                detached = false,
                                 sessionNotice = false,
                             )
                         }
@@ -657,16 +673,13 @@ class AgentViewModel(
                     // first read, which shows its text whole.
                     finishReveal()
                     revealPrimed = false
+                    cancelChatPages()
+                    chatIndexJob?.cancel()
                     chatState.update {
-                        it.copy(
+                        it.withoutWindow().copy(
                             availability = ChatAvailability.WaitingMetadata,
                             unsupportedReason = null,
                             unsupportedHarness = null,
-                            items = emptyList(),
-                            hasEarlier = false,
-                            loadingEarlier = false,
-                            earlierFailed = false,
-                            detached = false,
                         )
                     }
                 }
@@ -828,7 +841,7 @@ class AgentViewModel(
         val current = chatState.value
         if (current.availability != ChatAvailability.ReadError &&
             current.availability != ChatAvailability.NoBase64 &&
-            !current.earlierFailed
+            !current.earlierFailed && !current.laterFailed
         ) {
             return
         }
@@ -837,59 +850,67 @@ class AgentViewModel(
             it.copy(
                 availability = if (it.availability == ChatAvailability.ReadError) ChatAvailability.Loading else it.availability,
                 earlierFailed = false,
+                laterFailed = false,
             )
         }
         chatPollDelayMs = CHAT_POLL_MS
         refreshChatActivity()
     }
 
-    /** Loads one bounded page before the oldest loaded entry, keeping the visible anchor. */
+    /** Loads what comes before the oldest loaded entry, keeping the visible anchor. */
     fun onLoadEarlierChat() {
-        val reader = chatReader ?: return
         val current = chatState.value
-        if ((chatHarness as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" && currentSignature() != chatSignature) return
-        if (!current.hasEarlier || current.loadingEarlier) return
+        if (!canPageChat() || !current.hasEarlier || current.loadingEarlier) return
         clearSessionNotice()
         chatState.update { it.copy(loadingEarlier = true, earlierFailed = false) }
-        val generation = chatGeneration
-        val windowGeneration = chatWindowGeneration
-        val signature = currentSignature()
-        viewModelScope.launch {
-            val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.earlier() }
-            if (generation != chatGeneration || windowGeneration != chatWindowGeneration || reader !== chatReader || !chatActive) {
-                return@launch
-            }
-            // The harness may change under the same PID while the page is in flight; its items belong to the old reader.
-            if (signature == null || currentSignature() != signature) {
-                chatState.update { it.copy(loadingEarlier = false) }
-                return@launch
-            }
-            if (read?.reason == ChatReadReason.MissingPython) {
-                chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
-                return@launch
-            }
-            if (read == null || read.status == ChatReadStatus.ReadError) {
-                chatState.update { it.copy(loadingEarlier = false, earlierFailed = true) }
-                return@launch
-            }
-            if (read.sessionChanged) {
-            clearAnsweringQuestions()
-            showSessionNotice()
-        }
-            chatPollDelayMs = CHAT_POLL_MS
-            // An earlier page shows everything at once, the reply being revealed included.
-            finishReveal()
-            chatState.update {
-                it.copy(
-                    availability = availabilityOf(read),
-                    items = withTurnChanges(read.items),
-                    hasEarlier = read.hasEarlier,
-                    loadingEarlier = false,
-                    earlierFailed = false,
-                    detached = read.detached,
-                )
-            }
-        }
+        launchChatRead(
+            timeoutMs = CHAT_PAGE_TIMEOUT_MS,
+            settle = { it.copy(loadingEarlier = false) },
+            fail = { state, _ -> state.copy(earlierFailed = true) },
+            read = { it.earlier() },
+        )
+    }
+
+    /** Loads what comes after the newest entry of a detached window; at the end of the transcript it follows live again. */
+    fun onLoadLaterChat() {
+        val current = chatState.value
+        if (!canPageChat() || !current.detached || current.loadingLater) return
+        clearSessionNotice()
+        chatState.update { it.copy(loadingLater = true, laterFailed = false) }
+        launchChatRead(
+            timeoutMs = CHAT_PAGE_TIMEOUT_MS,
+            settle = { it.copy(loadingLater = false) },
+            fail = { state, _ -> state.copy(laterFailed = true) },
+            read = { it.later() },
+        )
+    }
+
+    /**
+     * Opens the Chat at one prompt. A prompt already in the window needs no read; any other replaces the window with the
+     * conversation from that prompt on. A newer request replaces the one in flight.
+     *
+     * @param id the prompt's id, from the window or from [ChatUiState.promptIndex].
+     */
+    fun onSeekPrompt(id: Long) {
+        onCancelSeek()
+        if (chatState.value.items.any { it.id == id } || !canPageChat()) return
+        clearSessionNotice()
+        chatState.update { it.copy(seekingPrompt = id) }
+        chatSeekJob = launchChatRead(
+            timeoutMs = CHAT_PAGE_TIMEOUT_MS,
+            settle = { it.copy(seekingPrompt = null) },
+            fail = { state, _ -> state.copy(seekFailed = true) },
+            // The session or its file can be replaced under the jump, which then lands on the newest messages.
+            done = { state -> state.copy(seekFailed = state.items.none { it.id == id }) },
+            read = { it.seek(id) },
+        )
+    }
+
+    /** Gives up the jump in flight, or dismisses its failure. The window stays where it is. */
+    fun onCancelSeek() {
+        chatSeekJob?.cancel()
+        chatSeekJob = null
+        chatState.update { it.copy(seekingPrompt = null, seekFailed = false) }
     }
 
     /**
@@ -897,46 +918,146 @@ class AgentViewModel(
      * this from the button shown while [ChatUiState.detached].
      */
     fun onJumpToLatestChat() {
-        val reader = chatReader ?: return
-        if ((chatHarness as? ChatHarnessIdentity.Supported)?.adapterId == "opencode" && currentSignature() != chatSignature) return
+        if (!canPageChat()) return
         clearSessionNotice()
+        launchChatRead(
+            timeoutMs = CHAT_READ_TIMEOUT_MS,
+            settle = { it },
+            fail = { state, read ->
+                val noBase64 = read?.reason == ChatReadReason.NoBase64
+                state.copy(
+                    availability = if (noBase64) ChatAvailability.NoBase64 else ChatAvailability.ReadError,
+                    detached = false,
+                )
+            },
+            read = { it.latest() },
+        )
+    }
+
+    /**
+     * The list of every prompt was opened or closed. While it is open the session is scanned block by block, and
+     * [ChatUiState.promptIndex] grows; closing it stops the scan and keeps what was found for the next time.
+     *
+     * @param open whether the list is showing.
+     */
+    fun onOutlineOpen(open: Boolean) {
+        if (outlineOpen == open) return
+        outlineOpen = open
+        if (open) startIndexing() else stopIndexing()
+    }
+
+    /** Scans until the index is complete or fails. Neither needs a retry of its own: each poll calls [resumeIndexing]. */
+    private fun startIndexing() {
+        if (!outlineOpen || !chatActive || chatIndexJob?.isActive == true || !canPageChat()) return
+        val reader = chatReader ?: return
+        chatState.update { it.copy(indexing = true) }
+        chatIndexJob = viewModelScope.launch {
+            var scanning = true
+            while (scanning) {
+                val index = withTimeoutOrNull(CHAT_PAGE_TIMEOUT_MS) { reader.indexPrompts() }
+                    ?: (chatState.value.promptIndex ?: ChatPromptIndex()).copy(complete = false, failed = true)
+                ensureActive()
+                scanning = !index.complete && !index.failed
+                chatState.update { it.copy(promptIndex = index, indexing = scanning) }
+                yield()
+            }
+        }
+    }
+
+    private fun stopIndexing() {
+        chatIndexJob?.cancel()
+        chatState.update { it.copy(indexing = false) }
+    }
+
+    /** Goes on with an unfinished index after a poll, which also covers a failed scan and a session that just changed. */
+    private fun resumeIndexing(sessionChanged: Boolean) {
+        if (sessionChanged) {
+            stopIndexing()
+            chatState.update { it.copy(promptIndex = null) }
+        }
+        if (chatState.value.promptIndex?.complete != true) startIndexing()
+    }
+
+    /** Whether the open reader still belongs to the terminal's current conversation. OpenCode's follows the title. */
+    private fun canPageChat(): Boolean = chatReader != null &&
+        ((chatHarness as? ChatHarnessIdentity.Supported)?.adapterId != "opencode" || currentSignature() == chatSignature)
+
+    /**
+     * Runs one read the person asked for and publishes its window. It waits for the read in flight, and its result lands
+     * nowhere when the Chat, the reader or the conversation changed meanwhile.
+     *
+     * @param settle clears the request's own in-flight mark.
+     * @param fail what a failed read shows, after [settle]; the read is `null` when it timed out.
+     * @param done what a published window shows besides its own content.
+     */
+    private fun launchChatRead(
+        timeoutMs: Long,
+        settle: (ChatUiState) -> ChatUiState,
+        fail: (ChatUiState, ChatRead?) -> ChatUiState,
+        done: (ChatUiState) -> ChatUiState = { it },
+        read: suspend (ChatTranscriptReader) -> ChatRead,
+    ): Job? {
+        val reader = chatReader ?: return null
         val generation = chatGeneration
         val windowGeneration = chatWindowGeneration
         val signature = currentSignature()
-        viewModelScope.launch {
-            val read = withTimeoutOrNull(CHAT_READ_TIMEOUT_MS) { reader.latest() }
-            if (generation != chatGeneration || windowGeneration != chatWindowGeneration || reader !== chatReader || !chatActive) return@launch
-            if (signature == null || currentSignature() != signature) return@launch
-            if (read?.reason == ChatReadReason.MissingPython) {
-                chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
-                return@launch
-            }
-            if (read == null || read.status == ChatReadStatus.ReadError) {
-                chatState.update {
-                    it.copy(
-                        availability = if (read?.reason == ChatReadReason.NoBase64) {
-                            ChatAvailability.NoBase64
-                        } else {
-                            ChatAvailability.ReadError
-                        },
-                        detached = false,
-                    )
+        // Whoever invalidated the request also cleared its mark, which by now may belong to a newer request.
+        fun stale(): Boolean = generation != chatGeneration || windowGeneration != chatWindowGeneration ||
+            reader !== chatReader || !chatActive
+        // The harness may change under the same PID while the page is in flight; its items belong to the old reader.
+        fun retargeted(): Boolean = signature == null || currentSignature() != signature
+        val job = viewModelScope.launch {
+            chatReads.withLock {
+                if (stale()) return@withLock
+                if (retargeted()) {
+                    chatState.update(settle)
+                    return@withLock
                 }
-                return@launch
-            }
-            chatPollDelayMs = CHAT_POLL_MS
-            finishReveal()
-            chatState.update {
-                it.copy(
-                    availability = availabilityOf(read),
-                    items = withTurnChanges(read.items),
-                    hasEarlier = read.hasEarlier,
-                    loadingEarlier = false,
-                    earlierFailed = false,
-                    detached = read.detached,
-                )
+                reader.updateReading(chatReadingTail)
+                val result = withTimeoutOrNull(timeoutMs) { read(reader) }
+                if (stale()) return@withLock
+                if (retargeted()) {
+                    chatState.update(settle)
+                    return@withLock
+                }
+                if (result?.reason == ChatReadReason.MissingPython) {
+                    chatState.value = unsupportedChat(ChatUnsupportedReason.MissingPython)
+                    return@withLock
+                }
+                if (result == null || result.status == ChatReadStatus.ReadError) {
+                    chatState.update { fail(settle(it), result) }
+                    return@withLock
+                }
+                if (result.sessionChanged) {
+                    clearAnsweringQuestions()
+                    showSessionNotice()
+                }
+                chatPollDelayMs = CHAT_POLL_MS
+                // A page shows everything at once, the reply being revealed included.
+                finishReveal()
+                chatState.update {
+                    val next = settle(it).copy(
+                        availability = availabilityOf(result),
+                        items = withTurnChanges(result.items),
+                        hasEarlier = result.hasEarlier,
+                        earlierFailed = false,
+                        laterFailed = false,
+                        detached = result.detached,
+                    )
+                    done(next)
+                }
+                if (result.sessionChanged) resumeIndexing(sessionChanged = true)
             }
         }
+        chatPages += job
+        job.invokeOnCompletion { chatPages -= job }
+        return job
+    }
+
+    /** Drops every page asked for: its conversation is gone, and it must not hold back the read of the new one. */
+    private fun cancelChatPages() {
+        chatPages.toList().forEach { it.cancel() }
+        chatState.update { it.withoutPaging() }
     }
 
     /**
@@ -2418,7 +2539,9 @@ class AgentViewModel(
         revealPrimed = false
         clearSessionNotice()
         clearAnsweringQuestions()
-        chatState.update { it.copy(items = emptyList(), hasEarlier = false, loadingEarlier = false, earlierFailed = false, detached = false) }
+        cancelChatPages()
+        chatIndexJob?.cancel()
+        chatState.update { it.withoutWindow() }
     }
 
     /** Drops the open reader so the next read opens one for the current harness. In-flight results land nowhere. */
@@ -2428,7 +2551,9 @@ class AgentViewModel(
         revealPrimed = false
         finishedFinalReadDone = false
         clearAnsweringQuestions()
-        chatState.update { it.copy(loadingEarlier = false) }
+        cancelChatPages()
+        chatIndexJob?.cancel()
+        chatState.update { it.copy(promptIndex = null, indexing = false) }
         chatReaderPid = null
         openCodeTitleSignal = null
         chatSignature = null
@@ -2486,7 +2611,8 @@ class AgentViewModel(
         // read after returning is a first read again: what arrived meanwhile appears at once.
         finishReveal()
         revealPrimed = false
-        chatState.update { it.copy(loadingEarlier = false) }
+        stopIndexing()
+        cancelChatPages()
         chatJob?.cancel()
         chatJob = null
     }
@@ -2570,26 +2696,15 @@ class AgentViewModel(
                 while (chatWake.tryReceive().isSuccess) {
                     // Coalesce.
                 }
-                val generation = chatGeneration
-                var failed = false
-                val next = try {
-                    pollChatOnce()
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failed = true
-                    if (chatTarget.value.openCodePlaceholder) null
-                    else chatState.value.copy(availability = ChatAvailability.ReadError)
-                }
-                if (generation != chatGeneration || !chatActive) {
+                // A page of a conversation the terminal already left would only delay this read.
+                if (currentSignature() != chatSignature) cancelChatPages()
+                val outcome = chatReads.withLock { pollAndPublish() }
+                if (outcome == PollOutcome.Stale) {
                     if (!chatActive) return@launch
                     continue
                 }
-                if (next != null) {
-                    chatState.value = next
-                    revealPrimed = next.availability == ChatAvailability.Ready && !next.detached
-                    ensureRevealClock()
-                    failed = failed || next.availability in ERROR_AVAILABILITIES
+                if (outcome != PollOutcome.Discarded) {
+                    val failed = outcome == PollOutcome.Failed
                     // A successful read resets the three-second cadence; an error doubles the wait up to thirty seconds (V3).
                     chatPollDelayMs = if (failed) backoffAfter(chatPollDelayMs) else CHAT_POLL_MS
                     withTimeoutOrNull(chatPollDelayMs) { chatWake.receive() }
@@ -2600,6 +2715,43 @@ class AgentViewModel(
                 }
             }
         }
+    }
+
+    /** What became of one poll, which decides how long the loop waits. */
+    private enum class PollOutcome {
+        /** The state is current. */
+        Published,
+
+        /** The read failed; the state says so. */
+        Failed,
+
+        /** The conversation changed while the read was in flight, so nothing was published. */
+        Discarded,
+
+        /** Chat was left or its target changed: the loop decides again from the start. */
+        Stale,
+    }
+
+    /** Polls once and publishes the result, all under [chatReads]. */
+    private suspend fun pollAndPublish(): PollOutcome {
+        val generation = chatGeneration
+        var failed = false
+        val next = try {
+            pollChatOnce()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+            if (chatTarget.value.openCodePlaceholder) null
+            else chatState.value.copy(availability = ChatAvailability.ReadError)
+        }
+        if (generation != chatGeneration || !chatActive) return PollOutcome.Stale
+        if (next == null) return PollOutcome.Discarded
+        chatState.value = next
+        revealPrimed = next.availability == ChatAvailability.Ready && !next.detached
+        ensureRevealClock()
+        if (next.availability == ChatAvailability.Ready) resumeIndexing(sessionChanged = false)
+        return if (failed || next.availability in ERROR_AVAILABILITIES) PollOutcome.Failed else PollOutcome.Published
     }
 
     /**
@@ -2663,6 +2815,7 @@ class AgentViewModel(
             if (signal != null) openCodeTitleSignal = signal
         }
         reader.updateTarget(terminal)
+        reader.updateReading(chatReadingTail)
         val read = readWithTimeout(reader)
         if (reader !== chatReader || !chatActive) return null
         val after = currentTerminal()
@@ -2687,6 +2840,7 @@ class AgentViewModel(
         if (read.sessionChanged) {
             clearAnsweringQuestions()
             showSessionNotice()
+            resumeIndexing(sessionChanged = true)
         }
         val current = chatState.value
         val items = withTurnChanges(read.items)
@@ -2736,15 +2890,10 @@ class AgentViewModel(
     private fun unsupportedChat(
         reason: ChatUnsupportedReason,
         harness: String? = null,
-    ): ChatUiState = chatState.value.copy(
+    ): ChatUiState = chatState.value.withoutWindow().copy(
         availability = ChatAvailability.Unsupported,
         unsupportedReason = reason,
         unsupportedHarness = harness,
-        items = emptyList(),
-        hasEarlier = false,
-        loadingEarlier = false,
-        earlierFailed = false,
-        detached = false,
         sessionNotice = false,
         reveal = null,
     )
@@ -2931,6 +3080,9 @@ class AgentViewModel(
 
         /** One transcript read is bounded; a slow machine never holds the loop forever. */
         const val CHAT_READ_TIMEOUT_MS: Long = 8_000L
+
+        /** One page, one jump or one block of the prompt index: up to four reads, or a scan of tens of megabytes. */
+        const val CHAT_PAGE_TIMEOUT_MS: Long = 20_000L
 
         /** The availability values that make the loop back off. A machine without base64 cannot be fixed by polling. */
         val ERROR_AVAILABILITIES: Set<ChatAvailability> = setOf(
